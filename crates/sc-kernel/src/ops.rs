@@ -1256,6 +1256,12 @@ fn boolean_whole_with_refinement(a: &Body, b: &Body, op: BoolOp, refine: bool) -
     boolean_whole_with(a, b, op, refine, &truck_boolean)
 }
 
+#[cfg(test)]
+thread_local! {
+    static BOOLEAN_PREPARATION_WORK: std::cell::Cell<(usize, usize)> =
+        const { std::cell::Cell::new((0, 0)) };
+}
+
 /// The whole-body strategies with the numerical intersection supplied separately, so tests
 /// can reproduce an empty numerical attempt without depending on a particular ray seed.
 fn boolean_whole_with<F>(a: &Body, b: &Body, op: BoolOp, refine: bool, intersect: &F) -> Result<Option<Body>>
@@ -1267,18 +1273,18 @@ where
     }
     a.require_brep("a boolean")?;
     b.require_brep("a boolean")?;
-    let size = a.size().max(b.size());
-    let counts = record::counts(&[a, b]);
+    let operand_counts = || {
+        #[cfg(test)]
+        BOOLEAN_PREPARATION_WORK.with(|work| {
+            let (counts, bounds) = work.get();
+            work.set((counts + 1, bounds));
+        });
+        record::counts(&[a, b])
+    };
     if matches!(op, BoolOp::Cut | BoolOp::Intersect) && built_boxes_clearly_apart(a, b) {
-        return Ok(if op == BoolOp::Cut { Some(recorded::operand(a, 0, &counts)) } else { None });
+        return Ok(if op == BoolOp::Cut { Some(recorded::operand(a, 0, &operand_counts())) } else { None });
     }
-    // The checks mesh both bodies; where they meet in a region much thinner than they are (a
-    // thin part trimmed by a long one), a step from their size would facet the small faces
-    // there coarsely enough to fail the membership test on a correct result. The meshes are
-    // refined: a round side trimmed to a thin band (a short boss crossing a gently sloping
-    // floor) is otherwise spanned by triangles cutting through it, which reads as missing
-    // material.
-    let mut tol_m = (size * 5e-4).min(meeting_size(a, b) * 2e-3).max(size * 1e-5);
+    let size = a.size().max(b.size());
     // A prism pair (a plate and the tool through it) is decided exactly in 2D, with no mesh of
     // either operand. The sampled shortcuts below need a refined mesh of both, and that mesh is
     // most of what a boolean costs: a pattern or a multi-profile sketch rebuilds the whole
@@ -1300,6 +1306,9 @@ where
         // lineage and stable signed volume against its analytic section.
         return Ok(Some(body));
     }
+    // A certified far-corner result supplies its own lineage. Only routes
+    // that need ordinary history walk and deduplicate both operands' edges.
+    let counts = operand_counts();
     let early_prism = matches!(op, BoolOp::Cut | BoolOp::Intersect);
     let prism = early_prism.then(|| prism_result(a, b, op, size, &counts, crate::prism::prism_boolean)).flatten();
     if let Some(Ok(Some(body))) = &prism {
@@ -1316,6 +1325,18 @@ where
             return Ok(Some(body.clone()));
         }
     }
+    // The checks mesh both bodies; where they meet in a region much thinner than they are (a
+    // thin part trimmed by a long one), a step from their size would facet the small faces
+    // there coarsely enough to fail the membership test on a correct result. The meshes are
+    // refined: a round side trimmed to a thin band (a short boss crossing a gently sloping
+    // floor) is otherwise spanned by triangles cutting through it, which reads as missing
+    // material.
+    #[cfg(test)]
+    BOOLEAN_PREPARATION_WORK.with(|work| {
+        let (counts, bounds) = work.get();
+        work.set((counts, bounds + 1));
+    });
+    let mut tol_m = (size * 5e-4).min(meeting_size(a, b) * 2e-3).max(size * 1e-5);
     let mut meshes = (a.tessellate_with(tol_m, true).ok(), b.tessellate_with(tol_m, true).ok());
     // The vertex boxes above miss a curved operand's reach (a cylinder has only seam vertices),
     // so a thin meeting region of curved bodies kept the coarse step: a sliver 0.5 mm thick was
@@ -3067,6 +3088,102 @@ mod shortcut_tests {
 #[cfg(test)]
 mod certified_disjoint_boxes {
     use super::*;
+
+    #[test]
+    fn face_touching_does_not_use_certified_clear_gap() {
+        let cube = |x| crate::box_solid(Vec3::new(x, 0., 0.), Vec3::new(x + 10., 10., 10.)).unwrap();
+        let a = cube(0.);
+        let b = cube(10.);
+        assert!(!built_boxes_clearly_apart(&a, &b));
+        for (a, b) in [(&a, &b), (&b, &a)] {
+            // The fast no-material exit is justified only after the live
+            // touching geometry is inspected; this is not the clear gap.
+            BOOLEAN_PREPARATION_WORK.with(|work| work.set((0, 0)));
+            let shared = boolean_whole_with(a, b, BoolOp::Intersect, false, &truck_boolean).unwrap();
+            assert!(shared.is_none());
+            assert_eq!(BOOLEAN_PREPARATION_WORK.with(|work| work.replace((0, 0))), (1, 1));
+        }
+    }
+
+    #[test]
+    fn disjoint_cut_and_union_origins_follow_live_operand_identity() {
+        use crate::history::{Change, EdgeOrigin, FaceOrigin, History};
+
+        // Range-only History::check cannot detect swapped same-topology
+        // operands. Compare the recorded indices with independent live IDs.
+        fn identity_origins(result: &Body, operands: [&Body; 2], h: &History) -> bool {
+            let indexed_faces = operands.map(|b| b.solid.face_iter().map(|f| f.id()).collect::<Vec<_>>());
+            let indexed_edges = operands.map(|b| Body::unique_edges(&b.solid).into_iter().map(|e| e.id()).collect::<Vec<_>>());
+            let faces = result.solid.face_iter().zip(&h.faces).all(|(f, prov)| {
+                let [FaceOrigin::Face { operand, face }] = prov.origins.as_slice() else {
+                    return false;
+                };
+                prov.change == Change::Kept && indexed_faces.get(*operand).and_then(|ids| ids.get(*face)) == Some(&f.id())
+            });
+            let (edges, adjacency) = crate::body::edge_order(result.solid.face_iter());
+            let edges = edges.iter().zip(adjacency).zip(&h.edges).all(|((e, faces), prov)| {
+                let [EdgeOrigin::Edge { operand, edge }] = prov.origins.as_slice() else {
+                    return false;
+                };
+                prov.faces == faces && indexed_edges.get(*operand).and_then(|ids| ids.get(*edge)) == Some(&e.id())
+            });
+            faces && edges
+        }
+
+        let cube = |x| crate::box_solid(Vec3::new(x, 0., 0.), Vec3::new(x + 10., 10., 10.)).unwrap();
+        let a = cube(0.);
+        let b = cube(12.);
+        for (a, b) in [(&a, &b), (&b, &a)] {
+            for op in [BoolOp::Cut, BoolOp::Union] {
+                let result = boolean(a, b, op).unwrap().unwrap();
+                let h = result.history().expect("disjoint route preserves provenance");
+                h.check(&result, &[a, b]).unwrap();
+                assert!(identity_origins(&result, [a, b], h), "{op:?}");
+                if op == BoolOp::Cut {
+                    assert!(std::sync::Arc::ptr_eq(&result.solid, &a.solid));
+                }
+                let mut wrong = h.clone();
+                wrong.renumber(&[Some(1), Some(0)], 2).unwrap();
+                wrong.check(&result, &[a, b]).unwrap(); // Same counts; not the same sources.
+                assert!(!identity_origins(&result, [a, b], &wrong), "{op:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn certified_apart_routes_prepare_only_consumed_history_and_bounds() {
+        let cube = |x| crate::box_solid(Vec3::new(x, 0., 0.), Vec3::new(x + 10., 10., 10.)).unwrap();
+        let left = cube(0.);
+        let right = cube(12.);
+        for (a, b) in [(&left, &right), (&right, &left)] {
+            for op in [BoolOp::Intersect, BoolOp::Cut, BoolOp::Union] {
+                let no_numeric = |_: &Body, _: &Body, _, _, _| panic!("clearly disjoint boxes must not need Truck intersection");
+                BOOLEAN_PREPARATION_WORK.with(|work| work.set((0, 0)));
+                let result = boolean_whole_with(a, b, op, false, &no_numeric).unwrap();
+                let work = BOOLEAN_PREPARATION_WORK.with(|work| work.replace((0, 0)));
+                match op {
+                    BoolOp::Intersect => {
+                        assert!(result.is_none());
+                        assert_eq!(work, (0, 0));
+                    }
+                    BoolOp::Cut => {
+                        let kept = result.unwrap();
+                        assert_eq!(work, (1, 0));
+                        assert_eq!(kept.solid_id(), a.solid_id());
+                        kept.history().unwrap().check(&kept, &[a, b]).unwrap();
+                    }
+                    BoolOp::Union => {
+                        let joined = result.unwrap();
+                        assert_eq!(work, (1, 1));
+                        assert_eq!(joined.shell_count(), 2);
+                        assert!((volume(&joined) - 2000.).abs() < 1e-9);
+                        joined.history().unwrap().check(&joined, &[a, b]).unwrap();
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn certified_box_gap_accounts_for_large_coordinate_roundoff() {
         let pair = |x: f64, gap: f64| {
