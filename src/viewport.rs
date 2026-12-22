@@ -1986,7 +1986,30 @@ impl Viewport {
             && !touch.block_pointer
             && !gumball_used
         {
-            self.context_target = response.interact_pointer_pos().and_then(|at| self.pick(at));
+            let point = if response.long_touched() {
+                // Touch menus have no physical secondary-button release.
+                response.interact_pointer_pos()
+            } else {
+                let to_local = ui.ctx().layer_transform_from_global(response.layer_id);
+                ui.input(|input| {
+                    let mut releases = input.events.iter().filter_map(|event| match event {
+                        egui::Event::PointerButton {
+                            pos,
+                            button: PointerButton::Secondary,
+                            pressed: false,
+                            ..
+                        } => Some(*pos),
+                        _ => None,
+                    });
+                    let raw = releases.next()?;
+                    if releases.next().is_some() {
+                        return None;
+                    }
+                    let point = to_local.map_or(raw, |transform| transform * raw);
+                    (point.x.is_finite() && point.y.is_finite()).then_some(point)
+                })
+            };
+            self.context_target = point.and_then(|at| self.pick(at));
             self.pending_context_selection = self.context_target;
         }
         let target = self.context_target;
