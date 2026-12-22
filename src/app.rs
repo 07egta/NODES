@@ -4251,8 +4251,16 @@ impl NodesApp {
                     .checkbox(&mut marked, "操作盤に出す")
                     .on_hover_text("よく使う数値を「表示 → 操作盤」にまとめます")
                     .changed()
+                    && !self.project.try_toggle_control(id)
                 {
-                    self.project.toggle_control(id);
+                    marked = self.project.is_control(id);
+                    self.notify(
+                        format!(
+                            "操作盤の登録は {} 件までです。先に別の登録を外してください。",
+                            persistence::MAX_CONTROLS
+                        ),
+                        true,
+                    );
                 }
                 if marked && ui.small_button("操作盤を開く").clicked() {
                     self.control_panel.open = true;
@@ -9595,6 +9603,136 @@ mod startup_recovery_tests {
             Some(legacy),
         );
         assert!(app.recovery.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod control_limit_inspector_tests {
+    use super::*;
+
+    #[test]
+    fn inspector_refuses_a_control_mark_that_would_prevent_saving_and_recovery() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        fn checkbox_center(shape: &egui::Shape) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(text) if text.galley.text() == "操作盤に出す" => {
+                    Some(text.pos + text.galley.size() * 0.5)
+                }
+                egui::Shape::Vec(children) => children.iter().find_map(checkbox_center),
+                _ => None,
+            }
+        }
+
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = Scratch(std::env::temp_dir().join(format!(
+            "nodes-control-limit-inspector-{}-{now}",
+            std::process::id()
+        )));
+        std::fs::create_dir(&root.0).unwrap();
+        let source = root.0.join("操作盤.morph");
+        let mut original = Project::new("操作盤", Graph::default());
+        for i in 0..persistence::MAX_CONTROLS {
+            let id = original
+                .graph
+                .add(NodeKind::Number, [i as f32, 0.])
+                .unwrap();
+            original.controls.push(id);
+        }
+        let removable = *original.controls.last().unwrap();
+        let excess = original
+            .graph
+            .add(NodeKind::Number, [persistence::MAX_CONTROLS as f32, 0.])
+            .unwrap();
+        persistence::save(&source, &original).unwrap();
+        let original_bytes = std::fs::read(&source).unwrap();
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new_with_recovery_path(
+            &cc,
+            Some(source.clone()),
+            Some(root.0.join("unused.png")),
+            None,
+        );
+        app.workspace_mode = WorkspaceMode::Advanced;
+        assert_eq!(app.project, original);
+
+        let frame = |app: &mut NodesApp, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200., 800.),
+                    )),
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| app.inspector(ui));
+                },
+            )
+        };
+        let click_mark = |app: &mut NodesApp, node| {
+            app.canvas.select_only(node);
+            let _ = frame(app, vec![]);
+            let output = frame(app, vec![]);
+            let pos = output
+                .shapes
+                .iter()
+                .find_map(|clipped| {
+                    checkbox_center(&clipped.shape).filter(|&pos| clipped.clip_rect.contains(pos))
+                })
+                .expect("the real Number inspector must paint the operation-panel checkbox");
+            let _ = frame(app, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                let _ = frame(
+                    app,
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            }
+        };
+        // Verify both directions on the same real widget before the refusal check.
+        click_mark(&mut app, removable);
+        assert!(
+            !app.project.is_control(removable),
+            "unmark at the limit must work"
+        );
+        assert_eq!(app.project.controls.len(), persistence::MAX_CONTROLS - 1);
+        click_mark(&mut app, removable);
+        assert_eq!(app.project.controls, original.controls);
+
+        click_mark(&mut app, excess);
+        assert_eq!(
+            app.project.controls.len(),
+            persistence::MAX_CONTROLS,
+            "inspector accepted a control mark that prevents manual save and recovery"
+        );
+        assert_eq!(app.project.controls, original.controls);
+        assert!(!app.project.is_control(excess));
+        assert_eq!(std::fs::read(&source).unwrap(), original_bytes);
+        assert!(app.save(false), "the current document must still save");
+        assert_eq!(persistence::load(&source).unwrap(), original);
+
+        let recovery = persistence::RecoverySlot::new(&root.0.join("recovery.morph")).unwrap();
+        recovery.save(&app.project).unwrap();
+        assert_eq!(
+            persistence::load_recovery(recovery.path()).unwrap(),
+            original
+        );
     }
 }
 
