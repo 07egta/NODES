@@ -9,6 +9,12 @@ impl Scratch {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root =
             std::env::temp_dir().join(format!("nodes-save-copy-{}-{nonce}", std::process::id()));
         std::fs::create_dir(&root).unwrap();

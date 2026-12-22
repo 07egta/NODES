@@ -312,6 +312,12 @@ fn native_copy_ai_edit_cluster_and_normal_save_reopen() {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
+    // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let stamp = format!(
+        "{stamp}-{}",
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
     let scratch =
         Scratch(std::env::temp_dir().join(format!("nodes-quality-{}-{stamp}", std::process::id())));
     std::fs::create_dir(&scratch.0).unwrap();
