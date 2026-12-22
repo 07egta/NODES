@@ -610,7 +610,7 @@ fn cma_es(setup: &EvolutionSetup, f: &expr::Expr, budget: &Budget<'_>) -> Result
     let lambda = setup.population;
     let mu = (lambda / 2).max(1);
     let mut weights: Vec<f64> = (1..=mu)
-        .map(|i| ((mu as f64 + 0.5).ln() - (i as f64).ln()))
+        .map(|i| (mu as f64 + 0.5).ln() - (i as f64).ln())
         .collect();
     let total: f64 = weights.iter().sum();
     for w in &mut weights {
