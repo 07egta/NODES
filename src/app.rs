@@ -18,12 +18,14 @@ use crate::{
     viewport::{PreviewItem, Viewport, ViewportContextAction},
 };
 use eframe::egui::{self, Align, FontId, Layout, RichText, Sense, Stroke};
+#[cfg(test)]
+use nodes::graph_clipboard::duplicate_selection;
 use nodes::{
     annotations, cad_parameter_reference, cluster,
     diagnostics::{self, DiagnosticReport},
     engine::{Evaluation, Evaluator},
     gcode,
-    graph_clipboard::{GraphClipboard, duplicate_selection},
+    graph_clipboard::{GraphClipboard, duplicate_selection_in_project},
     latest_channel::{self, LatestReceiver, LatestSender},
     model::{DataType, Graph, InputSpec, Node, NodeId, NodeKind, Tree},
     persistence::{self, History, Project},
@@ -983,6 +985,9 @@ impl NodesApp {
     }
     fn notify(&mut self, message: impl Into<String>, error: bool) {
         self.toast.notify(message, error, Instant::now());
+    }
+    fn notify_latest_success(&mut self, message: impl Into<String>) {
+        self.toast.notify_latest_success(message, Instant::now());
     }
     fn stale(&self) -> bool {
         stale_state(
@@ -2245,13 +2250,13 @@ impl NodesApp {
             return;
         }
         let at = self.canvas.center_for_add(&self.project);
-        match self.clipboard.paste_at(&mut self.project.graph, at) {
+        match self.clipboard.paste_at_project(&mut self.project, at) {
             Ok(ids) => {
                 self.canvas.selected = ids;
-                self.notify(
-                    format!("{} ノードを貼り付けました", self.canvas.selected.len()),
-                    false,
-                );
+                self.notify_latest_success(format!(
+                    "{} ノードを貼り付けました",
+                    self.canvas.selected.len()
+                ));
             }
             Err(e) => self.notify(e, true),
         }
@@ -2260,7 +2265,7 @@ impl NodesApp {
         if self.canvas.selected.is_empty() {
             return;
         }
-        match duplicate_selection(&mut self.project.graph, &self.canvas.selected, [35., 40.]) {
+        match duplicate_selection_in_project(&mut self.project, &self.canvas.selected, [35., 40.]) {
             Ok(ids) => self.canvas.selected = ids,
             Err(e) => self.notify(e, true),
         }
@@ -12134,6 +12139,9 @@ mod coordinates_product_ui_tests;
 #[cfg(test)]
 #[path = "evaluation_cancel_recovery_tests.rs"]
 mod evaluation_cancel_recovery_tests;
+#[cfg(test)]
+#[path = "paste_size_preflight_tests.rs"]
+mod paste_size_preflight_tests;
 #[cfg(test)]
 mod save_copy_tests;
 #[cfg(test)]
