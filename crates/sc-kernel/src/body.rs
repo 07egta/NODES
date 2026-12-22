@@ -1741,7 +1741,7 @@ impl Body {
         if crate::watch::is_cancelled() {
             return Err(crate::watch::cancelled_error("tessellation"));
         }
-        let mut made = memo.made.lock().ok();
+        let made = memo.made.lock().ok();
         if crate::watch::is_cancelled() {
             return Err(crate::watch::cancelled_error("tessellation"));
         }
@@ -1789,7 +1789,7 @@ impl Body {
             return None;
         }
         {
-            let mut shells = memo.shells.lock().ok();
+            let shells = memo.shells.lock().ok();
             if crate::watch::is_cancelled() {
                 return None;
             }
