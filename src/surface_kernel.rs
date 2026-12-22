@@ -10,6 +10,7 @@ use std::sync::Arc;
 mod adaptive;
 pub mod certified_intersection;
 pub mod face_fillet;
+mod form;
 mod geodesic;
 #[path = "surface_projection.rs"]
 mod projection;

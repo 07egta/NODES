@@ -83,6 +83,7 @@ impl LibraryPurpose {
             | ExactArea
             | ExactCentroid
             | ExactContinuity
+            | CurveFormDeviation
             | ExactDiagnose
             | ExactDraftAnalysis
             | ExactZebra
@@ -99,6 +100,8 @@ impl LibraryPurpose {
             | ExactMirror
             | ExactFillet
             | ExactChamfer
+            | SurfaceFormMove
+            | SurfaceFormMatch
             | ExactShell
             | ExactOffsetSolid
             | MeshRemesh
