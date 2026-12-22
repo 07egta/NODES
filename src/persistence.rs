@@ -481,6 +481,12 @@ pub fn save_with_backup_checked(
     let _lease = SaveLease::acquire(path)?;
     require_source(path, expected)?;
     let bytes = encode_normal_copy(project)?;
+    if expected == Some(bytes.as_slice()) {
+        // Do not replace the last distinct backup with an identical save.
+        // Recheck after encoding; an external edit still refuses the save.
+        require_source(path, expected)?;
+        return Ok(bytes);
+    }
     if expected.is_none() {
         // An absent destination uses main's durable no-replace publication,
         // so a file created meanwhile is never backed up or replaced.
@@ -2337,6 +2343,73 @@ mod checked_save_tests {
         assert_eq!(source, saved);
         assert!(save_with_backup_checked(&path, &right, None).is_err());
         assert_eq!(fs::read(&path).unwrap(), saved);
+    }
+
+    #[test]
+    fn checked_identical_save_preserves_distinct_backup_and_destination() {
+        let scratch = Scratch::new();
+        let path = scratch.0.join("通常の作品.morph");
+        let mut project = Project::new("世代 A", Graph::default());
+        let first = save_with_backup_checked(&path, &project, None).unwrap();
+        project.name = "世代 B".into();
+        let second = save_with_backup_checked(&path, &project, Some(&first)).unwrap();
+        let backup = backup_directory(&path).unwrap().join("previous.morph");
+        assert_ne!(first, second);
+        assert_eq!(fs::read(&backup).unwrap(), first);
+
+        #[cfg(unix)]
+        let inode = |p: &Path| {
+            use std::os::unix::fs::MetadataExt;
+            fs::metadata(p).unwrap().ino()
+        };
+        #[cfg(unix)]
+        let previous_inodes = [inode(&path), inode(&backup)];
+        let repeated = save_with_backup_checked(&path, &project, Some(&second)).unwrap();
+        assert_eq!(repeated, second);
+        assert_eq!(fs::read(&path).unwrap(), second);
+        assert_eq!(fs::read(&backup).unwrap(), first);
+        #[cfg(unix)]
+        assert_eq!([inode(&path), inode(&backup)], previous_inodes);
+
+        let original_permissions = fs::metadata(&path).unwrap().permissions();
+        let mut readonly = original_permissions.clone();
+        readonly.set_readonly(true);
+        fs::set_permissions(&path, readonly).unwrap();
+        let rejected = save_with_backup_checked(&path, &project, Some(&second));
+        fs::set_permissions(&path, original_permissions).unwrap();
+        assert!(rejected.unwrap_err().contains("読み取り専用"));
+        assert_eq!(fs::read(&path).unwrap(), second);
+        assert_eq!(fs::read(&backup).unwrap(), first);
+
+        let external = Project::new("別の編集", Graph::default());
+        save(&path, &external).unwrap();
+        assert!(
+            save_with_backup_checked(&path, &project, Some(&second))
+                .unwrap_err()
+                .contains("保存競合")
+        );
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            encode_normal_copy(&external).unwrap()
+        );
+        assert_eq!(fs::read(&backup).unwrap(), first);
+    }
+
+    #[test]
+    fn checked_noncanonical_source_is_not_a_byte_identical_save() {
+        let scratch = Scratch::new();
+        let path = scratch.0.join("非正規形式.morph");
+        let project = Project::new("元の作品", Graph::default());
+        let canonical = encode_normal_copy(&project).unwrap();
+        let mut source = canonical.clone();
+        source.extend_from_slice(b"\r\n  ");
+        fs::write(&path, &source).unwrap();
+        let (reopened, bytes) = load_with_bytes(&path).unwrap();
+        assert_eq!(bytes, source);
+        let written = save_with_backup_checked(&path, &reopened, Some(&source)).unwrap();
+        assert_eq!(written, canonical);
+        let backup = backup_directory(&path).unwrap().join("previous.morph");
+        assert_eq!(fs::read(&backup).unwrap(), source);
     }
 
     #[test]
