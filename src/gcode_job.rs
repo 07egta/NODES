@@ -902,7 +902,7 @@ impl GcodeJob {
 /// Samples near both ends are ignored, as in the safety check.
 fn crosses_wall(grid: &WallGrid, from: [f64; 3], to: [f64; 3]) -> bool {
     let len = dist3(from, to);
-    let steps = ((len / TRAVEL_SAMPLE_MM).ceil() as usize).max(1);
+    let steps = ((len / TRAVEL_SAMPLE_MM).ceil().min(MAX_TRAVEL_SAMPLES) as usize).max(1);
     for i in 1..steps {
         let t = i as f64 / steps as f64;
         let x = from[0] + (to[0] - from[0]) * t;
@@ -1078,6 +1078,8 @@ pub fn gradient_layers(from: u32, to: u32, count: u32) -> Result<Vec<u32>, Strin
 
 const GRID_CELL_MM: f64 = 2.0;
 const MAX_GRID_CELLS: usize = 2_000_000;
+/// Samples per travel move when testing whether it crosses printed material.
+const MAX_TRAVEL_SAMPLES: f64 = 4096.0;
 /// Spacing of the wall samples and of the travel samples, mm.
 const WALL_SAMPLE_MM: f64 = 0.5;
 const TRAVEL_SAMPLE_MM: f64 = 0.25;
@@ -1333,9 +1335,14 @@ impl GcodeJob {
                 Op::Travel if !m.hop => {
                     let len = dist3(m.from, m.to);
                     if len > 2.0 * GRID_CELL_MM {
-                        let steps = (len / 1.0).ceil() as usize;
+                        // Cap the sample count so a very long or non-finite travel
+                        // cannot run unbounded, and poll cancel while sampling.
+                        let steps = len.ceil().min(MAX_TRAVEL_SAMPLES) as usize;
                         let mut hit = false;
                         for i in 1..steps {
+                            if i.is_multiple_of(CANCEL_EVERY) && cancel() {
+                                return Err(STOPPED.into());
+                            }
                             let t = i as f64 / steps as f64;
                             let x = m.from[0] + (m.to[0] - m.from[0]) * t;
                             let y = m.from[1] + (m.to[1] - m.from[1]) * t;
