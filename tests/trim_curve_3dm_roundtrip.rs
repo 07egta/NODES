@@ -61,6 +61,12 @@ fn fitted_closed_loop_trim_is_not_meshed_or_written_over_an_existing_3dm() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
+    // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nonce = format!(
+        "{nonce}-{}",
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
     let name = format!("nodes-trim-3dm-{}-{nonce}", std::process::id());
     let path = std::env::temp_dir().join(name);
     std::fs::create_dir(&path).expect("test directory");
