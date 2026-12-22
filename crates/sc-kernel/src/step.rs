@@ -31,7 +31,10 @@ where
     C: mt::ParametricCurve<Point = mt::Point3, Vector = mt::Vector3> + mt::BoundedCurve + mt::ParameterDivision1D<Point = mt::Point3>,
 {
     use mt::{InnerSpace, MetricSpace};
-    let (_, pts) = c.parameter_division(c.range_tuple(), tol);
+    let range = c.range_tuple();
+    let (_, pts) = c.parameter_division(range, tol);
+    #[cfg(panic = "unwind")]
+    let endpoints_only = pts.len() == 2;
     let pts: Vec<mt::Point3> = pts.into_iter().fold(Vec::new(), |mut v: Vec<mt::Point3>, p| {
         if v.last().is_none_or(|q| q.distance(p) > tol * 1e-3) {
             v.push(p);
@@ -39,6 +42,15 @@ where
         v
     });
     let n = pts.len().checked_sub(1).filter(|n| *n >= 1 && *n < 1_000_000)?;
+    // Truck's exact projection can panic after the sampler has returned
+    // fallback points. On panic-abort targets preserve the previous fit.
+    #[cfg(panic = "unwind")]
+    if endpoints_only
+        && n == 1
+        && let Some(short) = short_intersection_tangent_cubic(c, range, pts[0], pts[1])
+    {
+        return Some(short);
+    }
     let mut u = vec![0.0; n + 1];
     for i in 1..=n {
         u[i] = u[i - 1] + pts[i].distance(pts[i - 1]);
@@ -60,6 +72,65 @@ where
         return None;
     }
     mt::BSplineCurve::try_new(mt::KnotVec::from(knots), ctrl).ok()
+}
+
+/// A two-sample fit with chord-derived endpoint tangents collapses to a line.
+/// Try native endpoint tangents only on this path and keep the previous fit
+/// unless independent interior evaluations verify an improvement.
+#[cfg(panic = "unwind")]
+fn short_intersection_tangent_cubic<C>(curve: &C, (t0, t1): (f64, f64), a: mt::Point3, d: mt::Point3) -> Option<mt::BSplineCurve<mt::Point3>>
+where
+    C: mt::ParametricCurve<Point = mt::Point3, Vector = mt::Vector3>,
+{
+    use mt::MetricSpace;
+    const SAMPLE_BUDGET_MM: f64 = 1e-6;
+    let dt = t1 - t0;
+    if !dt.is_finite() || dt <= 0. {
+        return None;
+    }
+    guard("STEP short intersection fit", || {
+        let b = a + curve.der(t0) * (dt / 3.);
+        if crate::watch::is_cancelled() {
+            return Ok(None);
+        }
+        let c = d - curve.der(t1) * (dt / 3.);
+        let points = [a, b, c, d];
+        if points.iter().any(|p| !p.x.is_finite() || !p.y.is_finite() || !p.z.is_finite()) {
+            return Ok(None);
+        }
+        let h = a.distance(d);
+        if !h.is_finite() || h <= 0. {
+            return Ok(None);
+        }
+        let lerp = |p: mt::Point3, q: mt::Point3, u: f64| p + (q - p) * u;
+        let mut old_error = 0.0_f64;
+        let mut new_error = 0.0_f64;
+        for k in 1..8 {
+            if crate::watch::is_cancelled() {
+                return Ok(None);
+            }
+            let u = f64::from(k) / 8.0;
+            let exact = curve.subs(t0 + dt * u);
+            let p = lerp(a, b, u);
+            let q = lerp(b, c, u);
+            let r = lerp(c, d, u);
+            let fitted = lerp(lerp(p, q, u), lerp(q, r, u), u);
+            let old = exact.distance(lerp(a, d, u));
+            let new = exact.distance(fitted);
+            if !old.is_finite() || !new.is_finite() {
+                return Ok(None);
+            }
+            old_error = old_error.max(old);
+            new_error = new_error.max(new);
+        }
+        if old_error <= SAMPLE_BUDGET_MM || new_error > SAMPLE_BUDGET_MM || new_error >= old_error * 0.5 {
+            return Ok(None);
+        }
+        let knot = mt::KnotVec::from(vec![0., 0., 0., 0., h, h, h, h]);
+        Ok(mt::BSplineCurve::try_new(knot, points.to_vec()).ok())
+    })
+    .ok()
+    .flatten()
 }
 
 /// A sheet exporter may only tag a connected, oriented manifold shell with
@@ -140,4 +211,185 @@ pub fn step_export(bodies: &[&Body], system: &str) -> Result<String> {
         bodies.iter().enumerate().map(|(i, b)| crate::ExportBody { name: format!("Body{}", i + 1), body: b, color: b.color() }).collect();
     let header = crate::StepHeader { organization: system.to_string(), ..Default::default() };
     crate::step_out::step_export_bodies(&list, &header)
+}
+
+#[cfg(all(test, panic = "unwind"))]
+mod short_intersection_tests {
+    use super::*;
+    use crate::step_in::p21::{self, Exchange, Param};
+    use mt::{BoundedCurve, ParameterDivision1D, ParametricCurve};
+    use solidcraft_geom::Vec3;
+
+    #[derive(Clone)]
+    struct TwoSamples {
+        mode: FitControl,
+        derivative_calls: std::cell::Cell<usize>,
+    }
+
+    #[derive(Clone, Copy)]
+    enum FitControl {
+        FailedProjection,
+        NearStraight,
+        BadTangents,
+    }
+
+    impl ParametricCurve for TwoSamples {
+        type Point = mt::Point3;
+        type Vector = mt::Vector3;
+
+        fn subs(&self, t: f64) -> Self::Point {
+            let s = if matches!(self.mode, FitControl::NearStraight) { 1e-6 } else { 0.01 };
+            mt::Point3::new(t, s * t * (1.0 - t), 0.0)
+        }
+
+        fn der(&self, t: f64) -> Self::Vector {
+            self.derivative_calls.set(self.derivative_calls.get() + 1);
+            assert!(!matches!(self.mode, FitControl::FailedProjection), "exact projection failed");
+            let s = if matches!(self.mode, FitControl::NearStraight) { 1e-6 } else { -0.01 };
+            mt::Vector3::new(1.0, s * (1.0 - 2.0 * t), 0.0)
+        }
+
+        fn der2(&self, _: f64) -> Self::Vector {
+            unreachable!("short fit only uses first derivatives")
+        }
+
+        fn parameter_range(&self) -> (std::ops::Bound<f64>, std::ops::Bound<f64>) {
+            (std::ops::Bound::Included(0.0), std::ops::Bound::Included(1.0))
+        }
+    }
+
+    impl BoundedCurve for TwoSamples {}
+    impl ParameterDivision1D for TwoSamples {
+        type Point = mt::Point3;
+
+        fn parameter_division(&self, _: (f64, f64), _: f64) -> (Vec<f64>, Vec<Self::Point>) {
+            (vec![0.0, 1.0], vec![self.subs(0.0), self.subs(1.0)])
+        }
+    }
+
+    fn assert_original_chord(fit: &mt::BSplineCurve<mt::Point3>) {
+        assert_eq!(
+            fit.control_points().as_slice(),
+            &[
+                mt::Point3::new(0.0, 0.0, 0.0),
+                mt::Point3::new(1.0 / 3.0, 0.0, 0.0),
+                mt::Point3::new(1.0 - 1.0 / 3.0, 0.0, 0.0),
+                mt::Point3::new(1.0, 0.0, 0.0),
+            ],
+        );
+    }
+
+    #[test]
+    fn two_sample_controls_keep_the_original_chord() {
+        for (mode, expected_calls) in [(FitControl::FailedProjection, 1), (FitControl::NearStraight, 2), (FitControl::BadTangents, 2)] {
+            let curve = TwoSamples { mode, derivative_calls: 0.into() };
+            assert_original_chord(&hermite_through(&curve, 0.1).unwrap());
+            assert_eq!(curve.derivative_calls.get(), expected_calls);
+        }
+    }
+
+    #[test]
+    fn cancellation_avoids_both_optional_derivatives() {
+        let curve = TwoSamples { mode: FitControl::FailedProjection, derivative_calls: 0.into() };
+        let fallback = crate::watch::cancellable(std::sync::Arc::new(|| true), || hermite_through(&curve, 0.1)).unwrap();
+        assert_original_chord(&fallback);
+        assert_eq!(curve.derivative_calls.get(), 0);
+    }
+
+    fn xyz(ex: &Exchange, id: u64) -> Option<Vec3> {
+        let e = ex.get(id)?;
+        if e.name() != "CARTESIAN_POINT" {
+            return None;
+        }
+        let [x, y, z] = e.params().get(1)?.as_list()? else { return None };
+        Some(Vec3::new(x.as_f64()?, y.as_f64()?, z.as_f64()?))
+    }
+    fn vertex(ex: &Exchange, id: u64) -> Option<Vec3> {
+        let e = ex.get(id)?;
+        (e.name() == "VERTEX_POINT").then_some(())?;
+        xyz(ex, e.params().get(1)?.as_ref_id()?)
+    }
+
+    #[test]
+    fn real_short_intersection_export_preserves_cylindrical_radius() {
+        let r = 5.;
+        let tilt = 0.4_f64;
+        let at = |a: f64| Vec3::new(r * a.cos(), r * a.sin(), 20. + r * a.sin() * tilt.tan());
+        let pos = |p: mt::Point3| Vec3::new(p.x, p.y, p.z);
+        let cyl = crate::cylinder(Vec3::ZERO, Vec3::Z, r, 40.).unwrap();
+        let a = crate::box_solid(Vec3::new(-20., -20., 20.), Vec3::new(20., 20., 60.)).unwrap();
+        let a = crate::ops::transform(&a, Vec3::ZERO, Vec3::new(0., 0., 20.), Vec3::X, tilt).unwrap();
+        let cut = crate::boolean(&cyl, &a, crate::BoolOp::Cut).unwrap().unwrap();
+        assert!(crate::boolean_checked::has_closed_native_shells(&cut));
+        let mid = cut
+            .solid
+            .edge_iter()
+            .find_map(|e| {
+                let mt::Curve::IntersectionCurve(c) = e.curve() else { return None };
+                let (a, b) = c.range_tuple();
+                let p = pos(c.subs((a + b) * 0.5));
+                (p.dist(pos(e.front().point())) > 0.5 && p.dist(pos(e.back().point())) > 0.5).then_some(p)
+            })
+            .expect("interior point of real native intersection");
+        let angle = mid.y.atan2(mid.x);
+        assert!(mid.dist(at(angle)) < 5e-6);
+        let (lo, hi) = (at(angle - 0.01), at(angle + 0.01));
+        let same = |a: Vec3, b: Vec3| (a.dist(lo) < 1e-5 && b.dist(hi) < 1e-5) || (a.dist(hi) < 1e-5 && b.dist(lo) < 1e-5);
+        let split = crate::splitface::split_edges_at(&cut, &[lo, hi]).unwrap();
+        assert!(crate::boolean_checked::has_closed_native_shells(&split));
+        assert_eq!(split.edge_count(), cut.edge_count() + 2);
+        assert_eq!(split.face_count(), cut.face_count());
+        let mut seen = std::collections::HashSet::new();
+        let target: Vec<_> =
+            split.solid.edge_iter().filter(|e| seen.insert(e.id())).filter(|e| same(pos(e.front().point()), pos(e.back().point()))).collect();
+        assert_eq!(target.len(), 1);
+        let mt::Curve::IntersectionCurve(c) = target[0].curve() else { panic!("not a true short intersection") };
+        let (t0, t1) = c.range_tuple();
+        let p = pos(c.subs((t0 + t1) * 0.5));
+        assert!((p.x.hypot(p.y) - r).abs() < 5e-6);
+        assert_eq!(c.parameter_division((t0, t1), split.size() * 1e-4).1.len(), 2);
+        let text = step_export(&[&split], "short intersection witness").unwrap();
+        if let Some(path) = std::env::var_os("NODES_SHORT_INTERSECTION_STEP_RECEIPT") {
+            use std::io::Write as _;
+            let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).unwrap();
+            file.write_all(text.as_bytes()).unwrap();
+            file.sync_all().unwrap();
+            drop(file);
+            assert_eq!(std::fs::read(path).unwrap(), text.as_bytes());
+        }
+        let ex = p21::parse(&text).unwrap();
+        let selected: Vec<_> = ex
+            .entities
+            .iter()
+            .filter_map(|(id, e)| {
+                if e.name() != "EDGE_CURVE" {
+                    return None;
+                }
+                let a = vertex(&ex, e.params().get(1)?.as_ref_id()?)?;
+                let b = vertex(&ex, e.params().get(2)?.as_ref_id()?)?;
+                same(a, b).then(|| (*id, a, b, e.params()[3].as_ref_id().unwrap()))
+            })
+            .collect();
+        assert_eq!(selected.len(), 1);
+        let (edge, start, end, spline) = selected[0];
+        let curve = ex.get(spline).unwrap();
+        assert_eq!(curve.name(), "B_SPLINE_CURVE_WITH_KNOTS");
+        assert_eq!(curve.params()[1].as_i64(), Some(3));
+        let poles: Vec<_> = curve.params()[2].as_list().unwrap().iter().filter_map(Param::as_ref_id).filter_map(|id| xyz(&ex, id)).collect();
+        let [a, b, c, d] = poles[..] else { panic!("not a four-pole cubic") };
+        let mut radial = 0.0_f64;
+        let mut plane = 0.0_f64;
+        for i in 0..=32 {
+            let t = f64::from(i) / 32.;
+            let u = 1. - t;
+            let p = a * (u * u * u) + b * (3. * u * u * t) + c * (3. * u * t * t) + d * (t * t * t);
+            radial = radial.max((p.x.hypot(p.y) - r).abs());
+            plane = plane.max((p.z - 20. - p.y * tilt.tan()).abs());
+        }
+        println!("STEP edge {edge} endpoints {start:?} {end:?}: radial {radial:.12} mm; tilted plane {plane:.12} mm");
+        assert!(radial <= 1e-6 && plane <= 1e-6, "short STEP intersection has excessive sampled residual: {radial} / {plane}");
+        let imported = crate::step_import(&text).unwrap();
+        assert_eq!(imported.bodies.len(), 1);
+        assert!(imported.bodies[0].closed && imported.warnings.is_empty());
+    }
 }
