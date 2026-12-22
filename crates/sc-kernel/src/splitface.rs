@@ -707,6 +707,11 @@ fn face_like(like: &mt::Face, wires: Vec<mt::Wire>) -> mt::Face {
     f
 }
 
+/// Points taken along each edge when a loop is projected into the surface's parameters.
+const LOOP_POINTS_PER_EDGE: usize = 8;
+/// A closed tensor face has four boundary edges, so its UV loop has this many samples.
+const TENSOR_LOOP_EDGES: usize = 4;
+
 /// Polygon of a loop in the surface's parameters (for inside tests).
 fn loop_uv(s: &mt::Surface, w: &mt::Wire) -> Vec<(f64, f64)> {
     let mut out = Vec::new();
@@ -714,8 +719,8 @@ fn loop_uv(s: &mt::Surface, w: &mt::Wire) -> Vec<(f64, f64)> {
     for e in w.edge_iter() {
         let c = e.oriented_curve();
         let (t0, t1) = c.range_tuple();
-        for k in 0..8 {
-            let p = c.subs(t0 + (t1 - t0) * k as f64 / 8.0);
+        for k in 0..LOOP_POINTS_PER_EDGE {
+            let p = c.subs(t0 + (t1 - t0) * k as f64 / LOOP_POINTS_PER_EDGE as f64);
             if let Some(uv) = s.search_nearest_parameter(p, hint, 50) {
                 hint = Some(uv);
                 out.push(uv);
@@ -755,13 +760,18 @@ fn tensor_host_contains(face: &mt::Face, s: &mt::Surface, uv: &[(f64, f64)], que
     let in_range = |&(u, v): &(f64, f64)| (u0..=u1).contains(&u) && (v0..=v1).contains(&v);
     let [wire] = face.absolute_boundaries().as_slice() else { return Err(unresolved()) };
     let old = loop_uv(s, wire);
-    if old.len() == 4 * 8 && old.iter().all(in_range) {
+    if old.len() == TENSOR_LOOP_EDGES * LOOP_POINTS_PER_EDGE && old.iter().all(in_range) {
         return Ok(inside(&old, query));
     }
     let info = crate::face_params::FaceLoops::of(face, 1e-6, "splitting")?;
     let [boundary] = info.loops.as_slice() else { return Err(unresolved()) };
     let poly: Vec<_> = boundary.polygon().into_iter().map(|[u, v]| (u, v)).collect();
     let area = signed_loop_area2(&poly);
+    // This is the certified whole-chart path, not the generic host search below.
+    // Skipping an unresolved boundary here would silently drop the closed cut (or
+    // leave its new loop without a host) while the split still reports success.
+    // An error therefore goes back to the caller of `split_one`, which surfaces
+    // the unresolved tensor boundary instead of accepting an incomplete result.
     if !area.is_finite() || area <= 0.0 || !poly.iter().all(in_range) {
         return Err(unresolved());
     }
