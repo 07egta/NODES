@@ -81,6 +81,20 @@ fn publish_bytes(
     destination: &Path,
     before_publish: impl FnOnce(&Path) -> Result<(), CopyError>,
 ) -> Result<(), CopyError> {
+    publish_bytes_with(
+        bytes,
+        destination,
+        before_publish,
+        nodes::persistence::publish_staged_file_no_replace,
+    )
+}
+
+fn publish_bytes_with(
+    bytes: &[u8],
+    destination: &Path,
+    before_publish: impl FnOnce(&Path) -> Result<(), CopyError>,
+    publish_new: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> Result<(), CopyError> {
     let name = destination.file_name().ok_or_else(|| {
         CopyError::Stage(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -139,9 +153,11 @@ fn publish_bytes(
         drop(file); // close the file before a Windows cleanup could run
         written.map_err(CopyError::Stage)?;
         before_publish(&temporary.payload)?;
-        // Existing files never replaced, even files raced into existence.
-        // Unsupported FS => safe refusal, not a replacement/direct-write fallback.
-        match fs::hard_link(&temporary.payload, destination) {
+        // Existing files are never replaced, even files raced into existence.
+        // Filesystems without hard links use an atomic no-replace rename;
+        // publication otherwise fails closed without exposing a partial final
+        // destination or deleting a competing file.
+        match publish_new(&temporary.payload, destination) {
             Ok(()) => {
                 drop(temporary);
                 #[cfg(unix)]
@@ -201,5 +217,110 @@ mod manual_backup_publication_tests {
         assert!(matches!(result, Err(CopyError::Existing)));
         assert_eq!(fs::read(&target).unwrap(), b"competing file");
         assert_eq!(fs::read_dir(&root.0).unwrap().count(), 1);
+    }
+
+    fn fallback_scratch(label: &str) -> (PathBuf, Project) {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "nodes-manual-backup-{label}-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir(&root).unwrap();
+        (root, Project::new("編集", Graph::default()))
+    }
+
+    #[test]
+    fn fallback_publish_succeeds_without_hard_link_and_cleans_stage() {
+        let (root, project) = fallback_scratch("fallback");
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = Scratch(root);
+        let bytes = persistence::encode_normal_copy(&project).unwrap();
+        let target = root.0.join("fallback.morph");
+        let mut publish_called = false;
+        let result = publish_bytes_with(
+            &bytes,
+            &target,
+            |staged| {
+                assert_eq!(fs::read(staged).unwrap(), bytes);
+                Ok(())
+            },
+            |staged, destination| {
+                publish_called = true;
+                let mut output = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(destination)?;
+                output.write_all(&fs::read(staged)?)?;
+                output.sync_all()
+            },
+        );
+        assert!(result.is_ok());
+        assert!(publish_called);
+        assert_eq!(fs::read(&target).unwrap(), bytes);
+        assert_eq!(fs::read_dir(&root.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn fallback_publish_existing_maps_to_existing_and_preserves_file() {
+        let (root, project) = fallback_scratch("fallback-existing");
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = Scratch(root);
+        let bytes = persistence::encode_normal_copy(&project).unwrap();
+        let target = root.0.join("existing.morph");
+        let result = publish_bytes_with(
+            &bytes,
+            &target,
+            |_| {
+                fs::write(&target, b"competing file").unwrap();
+                Ok(())
+            },
+            |_, destination| {
+                let mut options = OpenOptions::new();
+                options.write(true).create_new(true);
+                let _ = options.open(destination)?;
+                Ok(())
+            },
+        );
+        assert!(matches!(result, Err(CopyError::Existing)));
+        assert_eq!(fs::read(&target).unwrap(), b"competing file");
+        assert_eq!(fs::read_dir(&root.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn fallback_publish_failure_maps_to_publish_and_cleans_stage() {
+        let (root, project) = fallback_scratch("fallback-failure");
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = Scratch(root);
+        let bytes = persistence::encode_normal_copy(&project).unwrap();
+        let target = root.0.join("failed.morph");
+        let result = publish_bytes_with(
+            &bytes,
+            &target,
+            |_| Ok(()),
+            |_, _| Err(io::Error::other("injected copy failure")),
+        );
+        let error = result.unwrap_err();
+        assert!(matches!(error, CopyError::Publish(_)));
+        assert!(error.notice().contains("injected copy failure"));
+        assert!(!target.exists());
+        assert_eq!(fs::read_dir(&root.0).unwrap().count(), 0);
     }
 }

@@ -9,12 +9,14 @@ use crate::model::{Graph, Mesh, NodeId, Tree, Value};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufWriter, Read, Write};
+use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub mod ports;
+mod publication;
+pub use publication::publish_staged_file_no_replace;
 pub(crate) mod unique_json;
 
 pub const SCHEMA_VERSION: u32 = 1;
@@ -312,9 +314,10 @@ fn save_after_staging(
 }
 
 /// Publish a restored document at a NEW path. The ordinary v1 codec is reused;
-/// the final hard link is an atomic no-replace operation, even if a competing
-/// process creates the destination after staging. Filesystems without hard
-/// links fail closed rather than exposing a partial or overwritten document.
+/// publication is an atomic no-replace operation where the filesystem supports
+/// one (hard link, or a Windows no-replace rename), even if a competing process
+/// creates the destination after staging. Other filesystems copy into an
+/// exclusive `create_new` destination and never expose a partial replacement.
 pub fn save_recovered_copy(path: &Path, project: &Project) -> Result<(), String> {
     let bytes = encode_normal_copy(project)?;
     publish_after_staging(path, |file| file.write_all(&bytes), || Ok(()), false)
@@ -332,7 +335,8 @@ pub fn save_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 /// An unsuccessful staging write never rotates the backup. If the backup
 /// cannot be written, the manual save still fails before replacement.
 /// A target observed absent at entry is published without replacing any
-/// competing file; filesystems without hard-link support fail safely.
+/// competing file; filesystems without hard-link support use a no-replace
+/// rename or an exclusive copy instead of failing.
 pub fn save_with_backup(path: &Path, project: &Project) -> Result<(), String> {
     save_with_backup_before_publish(path, project, || Ok(()))
 }
@@ -388,25 +392,887 @@ fn backup_project_bytes(path: &Path, previous: &[u8]) -> Result<(), String> {
         .map_err(|e| format!("バックアップに失敗しました: {e}"))
 }
 
-/// One cooperating GUI writer per destination. Never remove another writer's
-/// lease, including a stale lease left after an unclean process exit.
-struct SaveLease(PathBuf);
+const SAVE_LOCK_HEADER: &str = "nodes-save-lock-v2";
+const SAVE_LOCK_RECOVERY_NAME: &str = "save.lock.recover";
+const INVALID_LOCK_READ_ATTEMPTS: u32 = 5;
+const INVALID_LOCK_RETRY_DELAY: Duration = Duration::from_millis(10);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SaveLockOwner {
+    pid: u32,
+    timestamp_ns: u128,
+    nonce: u64,
+    host: Option<String>,
+    boot_id: Option<String>,
+    process_start: Option<u64>,
+}
+
+fn encode_lock_token(value: Option<&str>) -> String {
+    match value {
+        Some(value) if !value.is_empty() => {
+            const HEX: &[u8; 16] = b"0123456789abcdef";
+            let mut encoded = String::with_capacity(value.len() * 2);
+            for byte in value.as_bytes() {
+                encoded.push(HEX[(byte >> 4) as usize] as char);
+                encoded.push(HEX[(byte & 0x0f) as usize] as char);
+            }
+            encoded
+        }
+        _ => "-".to_string(),
+    }
+}
+
+fn decode_lock_token(value: &str) -> Option<Option<String>> {
+    if value == "-" {
+        return Some(None);
+    }
+    if value.is_empty() || value.len() > 512 || !value.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(value.len() / 2);
+    for pair in value.as_bytes().as_chunks::<2>().0 {
+        let hi = match pair[0] {
+            byte @ b'0'..=b'9' => byte - b'0',
+            byte @ b'a'..=b'f' => byte - b'a' + 10,
+            byte @ b'A'..=b'F' => byte - b'A' + 10,
+            _ => return None,
+        };
+        let lo = match pair[1] {
+            byte @ b'0'..=b'9' => byte - b'0',
+            byte @ b'a'..=b'f' => byte - b'a' + 10,
+            byte @ b'A'..=b'F' => byte - b'A' + 10,
+            _ => return None,
+        };
+        bytes.push((hi << 4) | lo);
+    }
+    let text = String::from_utf8(bytes).ok()?;
+    if text.is_empty() {
+        return None;
+    }
+    Some(Some(text))
+}
+
+impl SaveLockOwner {
+    fn current() -> Self {
+        let timestamp_ns = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let pid = std::process::id();
+        let boot_id = local_boot_id();
+        let process_start = owner_process_start(pid, boot_id.as_deref());
+        Self {
+            pid,
+            timestamp_ns,
+            nonce: TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed),
+            host: local_host_identity(),
+            boot_id,
+            process_start,
+        }
+    }
+
+    fn encode(&self) -> String {
+        format!(
+            "{SAVE_LOCK_HEADER}\npid={}\ntimestamp_ns={}\nnonce={}\nhost={}\nboot={}\nproc_start={}\n",
+            self.pid,
+            self.timestamp_ns,
+            self.nonce,
+            encode_lock_token(self.host.as_deref()),
+            encode_lock_token(self.boot_id.as_deref()),
+            self.process_start
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| "-".to_string()),
+        )
+    }
+
+    fn parse(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() > 1024 {
+            return None;
+        }
+        let text = std::str::from_utf8(bytes).ok()?;
+        let mut lines = text.lines();
+        if lines.next()? != SAVE_LOCK_HEADER {
+            return None;
+        }
+        let mut pid = None;
+        let mut timestamp_ns = None;
+        let mut nonce = None;
+        let mut host = None;
+        let mut boot_id = None;
+        let mut process_start = None;
+        for line in lines {
+            let (key, value) = line.split_once('=')?;
+            match key {
+                "pid" => {
+                    if pid.is_some() {
+                        return None;
+                    }
+                    let value: u32 = value.parse().ok()?;
+                    if value == 0 {
+                        return None;
+                    }
+                    pid = Some(value);
+                }
+                "timestamp_ns" => {
+                    if timestamp_ns.is_some() {
+                        return None;
+                    }
+                    timestamp_ns = Some(value.parse().ok()?);
+                }
+                "nonce" => {
+                    if nonce.is_some() {
+                        return None;
+                    }
+                    nonce = Some(value.parse().ok()?);
+                }
+                "host" => {
+                    if host.is_some() {
+                        return None;
+                    }
+                    host = Some(decode_lock_token(value)?);
+                }
+                "boot" => {
+                    if boot_id.is_some() {
+                        return None;
+                    }
+                    boot_id = Some(decode_lock_token(value)?);
+                }
+                "proc_start" => {
+                    if process_start.is_some() {
+                        return None;
+                    }
+                    let value = if value == "-" {
+                        None
+                    } else {
+                        Some(value.parse().ok()?)
+                    };
+                    process_start = Some(value);
+                }
+                _ => return None,
+            }
+        }
+        Some(Self {
+            pid: pid?,
+            timestamp_ns: timestamp_ns?,
+            nonce: nonce?,
+            host: host?,
+            boot_id: boot_id?,
+            process_start: process_start?,
+        })
+    }
+}
+
+#[cfg(windows)]
+fn local_host_identity() -> Option<String> {
+    use windows_sys::Win32::System::SystemInformation::{
+        ComputerNameDnsHostname, GetComputerNameExW,
+    };
+
+    let mut size = 0u32;
+    // SAFETY: the first call queries the required size with a null buffer.
+    let _ = unsafe { GetComputerNameExW(ComputerNameDnsHostname, std::ptr::null_mut(), &mut size) };
+    if size == 0 {
+        return None;
+    }
+    let mut buffer = vec![0u16; size as usize];
+    // SAFETY: buffer has `size` elements and size points to a valid length.
+    let ok = unsafe { GetComputerNameExW(ComputerNameDnsHostname, buffer.as_mut_ptr(), &mut size) };
+    if ok == 0 {
+        return None;
+    }
+    let len = buffer
+        .iter()
+        .position(|&character| character == 0)
+        .unwrap_or(buffer.len());
+    String::from_utf16(&buffer[..len])
+        .ok()
+        .filter(|host| !host.is_empty())
+}
+
+#[cfg(unix)]
+fn local_host_identity() -> Option<String> {
+    use core::ffi::{c_char, c_int};
+
+    // SAFETY: declares the POSIX gethostname(2) C ABI; buffer is writable for
+    // its full length for the duration of the call.
+    unsafe extern "C" {
+        fn gethostname(name: *mut c_char, len: usize) -> c_int;
+    }
+    let mut buffer = [0u8; 256];
+    // SAFETY: buffer points to 256 writable bytes and the length matches.
+    let result = unsafe { gethostname(buffer.as_mut_ptr().cast::<c_char>(), buffer.len()) };
+    if result != 0 {
+        return std::env::var("HOSTNAME")
+            .ok()
+            .filter(|host| !host.is_empty());
+    }
+    let len = buffer
+        .iter()
+        .position(|&byte| byte == 0)
+        .unwrap_or(buffer.len());
+    std::str::from_utf8(&buffer[..len])
+        .ok()
+        .filter(|host| !host.is_empty())
+        .map(str::to_owned)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn local_host_identity() -> Option<String> {
+    std::env::var("HOSTNAME")
+        .ok()
+        .filter(|host| !host.is_empty())
+}
+
+#[cfg(target_os = "linux")]
+fn local_boot_id() -> Option<String> {
+    let value = fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    let trimmed = value.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn local_boot_id() -> Option<String> {
+    None
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProcessProbe {
+    Dead,
+    Alive(Option<u64>),
+    Unverifiable,
+}
+
+#[cfg(windows)]
+fn probe_process(pid: u32) -> ProcessProbe {
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, ERROR_INVALID_PARAMETER, FILETIME, STILL_ACTIVE, WAIT_FAILED, WAIT_OBJECT_0,
+        WAIT_TIMEOUT,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    };
+
+    if pid == 0 {
+        return ProcessProbe::Dead;
+    }
+    // SYNCHRONIZE is required for WaitForSingleObject; query-limited access is
+    // enough for GetExitCodeProcess and GetProcessTimes. Failures to open the
+    // process (including access denied) stay unverifiable, never dead.
+    let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
+    // SAFETY: query-only access, no handle inheritance; the returned handle is
+    // checked for null and closed on every non-null path below.
+    let handle = unsafe { OpenProcess(access, 0, pid) };
+    if handle.is_null() {
+        let error = io::Error::last_os_error();
+        // ERROR_INVALID_PARAMETER means no such process. Access denied and
+        // every other open failure stay unverifiable (never treated as dead).
+        return if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) {
+            ProcessProbe::Dead
+        } else {
+            ProcessProbe::Unverifiable
+        };
+    }
+    // SAFETY: handle is live and zero timeout checks the signaled state.
+    let waited = unsafe { WaitForSingleObject(handle, 0) };
+    let mut exit_code = 0u32;
+    // SAFETY: handle is live and exit_code is a valid out-pointer.
+    let exit_queried = unsafe { GetExitCodeProcess(handle, &mut exit_code) };
+    let mut creation = FILETIME::default();
+    let mut exit_time = FILETIME::default();
+    let mut kernel_time = FILETIME::default();
+    let mut user_time = FILETIME::default();
+    // SAFETY: handle is live and all pointers are valid out-pointers.
+    let times_queried = unsafe {
+        GetProcessTimes(
+            handle,
+            &mut creation,
+            &mut exit_time,
+            &mut kernel_time,
+            &mut user_time,
+        )
+    };
+    // SAFETY: handle is owned by this function and is not used afterwards.
+    let _ = unsafe { CloseHandle(handle) };
+    if waited == WAIT_FAILED || exit_queried == 0 {
+        return ProcessProbe::Unverifiable;
+    }
+    if waited == WAIT_OBJECT_0 {
+        // WaitForSingleObject distinguishes a terminated process even when its
+        // exit code is the ambiguous STILL_ACTIVE value 259.
+        return ProcessProbe::Dead;
+    }
+    if waited != WAIT_TIMEOUT {
+        return ProcessProbe::Unverifiable;
+    }
+    if exit_code != STILL_ACTIVE as u32 {
+        // The process exited between the wait check and exit-code query.
+        return ProcessProbe::Dead;
+    }
+    let start = if times_queried != 0 {
+        Some(((creation.dwHighDateTime as u64) << 32) | creation.dwLowDateTime as u64)
+    } else {
+        None
+    };
+    ProcessProbe::Alive(start)
+}
+
+#[cfg(unix)]
+// SAFETY: declares the standard POSIX kill(2) signature; signal 0 only checks
+// process existence and permissions and sends no signal.
+unsafe extern "C" {
+    fn kill(pid: i32, sig: i32) -> i32;
+}
+
+#[cfg(unix)]
+fn unix_kill_probe(pid: u32) -> ProcessProbe {
+    let Ok(pid) = i32::try_from(pid) else {
+        return ProcessProbe::Dead;
+    };
+    if pid <= 0 {
+        return ProcessProbe::Dead;
+    }
+    // SAFETY: kill(2) is called with signal 0, which performs only existence
+    // and permission checks; it has no memory-safety preconditions.
+    let result = unsafe { kill(pid, 0) };
+    if result == 0 {
+        return ProcessProbe::Alive(None);
+    }
+    // ESRCH is 3 on Unix platforms supported here: the process is gone.
+    // EPERM (and any unknown errno) means the process may still exist.
+    let errno = io::Error::last_os_error().raw_os_error();
+    if errno == Some(3) {
+        ProcessProbe::Dead
+    } else {
+        ProcessProbe::Unverifiable
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn parse_linux_process_start(stat: &str) -> Option<u64> {
+    // Field 22 (starttime) follows the parenthesized command name. The command
+    // name can contain spaces or parentheses, so split at the last ')'.
+    let after_comm = stat.rsplit_once(')')?.1;
+    after_comm.split_whitespace().nth(19)?.parse().ok()
+}
+
+#[cfg(target_os = "linux")]
+fn probe_process(pid: u32) -> ProcessProbe {
+    if pid == 0 || i32::try_from(pid).is_err() {
+        return ProcessProbe::Dead;
+    }
+    // Avoid interpreting a missing /proc mount as every process being dead.
+    if fs::metadata("/proc/self/stat").is_err() {
+        return unix_kill_probe(pid);
+    }
+    match fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => match parse_linux_process_start(&stat) {
+            Some(start) => ProcessProbe::Alive(Some(start)),
+            None => match unix_kill_probe(pid) {
+                ProcessProbe::Dead => ProcessProbe::Dead,
+                ProcessProbe::Alive(_) | ProcessProbe::Unverifiable => ProcessProbe::Unverifiable,
+            },
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => ProcessProbe::Dead,
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => ProcessProbe::Unverifiable,
+        Err(_) => ProcessProbe::Unverifiable,
+    }
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn probe_process(pid: u32) -> ProcessProbe {
+    unix_kill_probe(pid)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn probe_process(pid: u32) -> ProcessProbe {
+    if pid == 0 {
+        ProcessProbe::Dead
+    } else {
+        ProcessProbe::Unverifiable
+    }
+}
+
+fn owner_process_start(pid: u32, _boot_id: Option<&str>) -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    _boot_id?;
+    match probe_process(pid) {
+        ProcessProbe::Alive(start) => start,
+        ProcessProbe::Dead | ProcessProbe::Unverifiable => None,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OwnerStatus {
+    Live,
+    DeadVerified,
+    Unverifiable,
+}
+
+fn owner_status(owner: &SaveLockOwner) -> OwnerStatus {
+    let Some(local_host) = local_host_identity() else {
+        return OwnerStatus::Unverifiable;
+    };
+    let Some(owner_host) = owner.host.as_deref() else {
+        return OwnerStatus::Unverifiable;
+    };
+    // A lock written by another computer cannot be proven stale with local
+    // PID checks alone. Never steal it automatically.
+    if owner_host != local_host {
+        return OwnerStatus::Unverifiable;
+    }
+    let local_boot = local_boot_id();
+    match (owner.boot_id.as_deref(), local_boot.as_deref()) {
+        (Some(owner_boot), Some(local_boot)) if owner_boot != local_boot => {
+            return OwnerStatus::DeadVerified;
+        }
+        (Some(_), None) => {
+            return match probe_process(owner.pid) {
+                ProcessProbe::Dead => OwnerStatus::DeadVerified,
+                ProcessProbe::Alive(_) | ProcessProbe::Unverifiable => OwnerStatus::Unverifiable,
+            };
+        }
+        _ => {}
+    }
+    match probe_process(owner.pid) {
+        ProcessProbe::Dead => OwnerStatus::DeadVerified,
+        ProcessProbe::Unverifiable => OwnerStatus::Unverifiable,
+        ProcessProbe::Alive(current_start) => {
+            #[cfg(target_os = "linux")]
+            if owner.boot_id.is_none() || local_boot.is_none() {
+                return OwnerStatus::Unverifiable;
+            }
+            match (owner.process_start, current_start) {
+                (Some(recorded), Some(actual)) if recorded == actual => OwnerStatus::Live,
+                (Some(_), Some(_)) => OwnerStatus::DeadVerified,
+                _ => OwnerStatus::Unverifiable,
+            }
+        }
+    }
+}
+
+enum SaveLockState {
+    Missing,
+    Owner(SaveLockOwner),
+    Invalid,
+}
+
+fn read_save_lock_state(lock: &Path) -> io::Result<SaveLockState> {
+    for attempt in 0..INVALID_LOCK_READ_ATTEMPTS {
+        match fs::read(lock) {
+            Ok(bytes) => {
+                if let Some(owner) = SaveLockOwner::parse(&bytes) {
+                    return Ok(SaveLockState::Owner(owner));
+                }
+                if attempt + 1 == INVALID_LOCK_READ_ATTEMPTS {
+                    return Ok(SaveLockState::Invalid);
+                }
+                // Tolerate only a transient incomplete write from an older
+                // non-atomic writer; after the bounded retries this fails
+                // closed instead of deleting unverifiable content.
+                std::thread::sleep(INVALID_LOCK_RETRY_DELAY);
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(SaveLockState::Missing);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(SaveLockState::Invalid)
+}
+
+fn cleanup_staged_after_error(path: &Path, error: io::Error) -> io::Error {
+    match fs::remove_file(path) {
+        Ok(()) => error,
+        Err(cleanup) if cleanup.kind() == io::ErrorKind::NotFound => error,
+        Err(cleanup) => io::Error::new(
+            error.kind(),
+            format!("{error} (一時ファイルを削除できませんでした: {cleanup})"),
+        ),
+    }
+}
+
+fn staging_cleanup_note(path: &Path) -> String {
+    match fs::remove_file(path) {
+        Ok(()) => String::new(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(error) => format!(" (一時ファイルを削除できませんでした: {error})"),
+    }
+}
+
+fn publish_owner_record(
+    directory: &Path,
+    destination: &Path,
+    owner: &SaveLockOwner,
+) -> io::Result<()> {
+    let content = owner.encode();
+    let mut staged = None;
+    for _ in 0..32 {
+        let candidate = directory.join(format!(
+            ".save-lock-{}-{}.tmp",
+            std::process::id(),
+            TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => {
+                staged = Some((candidate, file));
+                break;
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    let Some((staged_path, mut file)) = staged else {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "保存ロック用の一時ファイル名を確保できませんでした",
+        ));
+    };
+    let written = file
+        .write_all(content.as_bytes())
+        .and_then(|()| file.flush())
+        .and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(error) = written {
+        return Err(cleanup_staged_after_error(&staged_path, error));
+    }
+    // The destination never exposes an empty or partial owner record: the
+    // fully written and synced staging file is published atomically without
+    // replacement.
+    let published = publish_staged_file_no_replace(&staged_path, destination);
+    match published {
+        Ok(()) => {
+            // If hard-link publication kept the staging alias, a cleanup
+            // failure does not invalidate the complete visible record.
+            let _ = fs::remove_file(&staged_path);
+            Ok(())
+        }
+        Err(error) => Err(cleanup_staged_after_error(&staged_path, error)),
+    }
+}
+
+fn unique_quarantine_path(path: &Path) -> PathBuf {
+    let directory = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    directory.join(format!(
+        ".nodes-save-quarantine-{}-{}-{}.tmp",
+        std::process::id(),
+        now,
+        TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
+fn restore_quarantined_file(quarantine: &Path, destination: &Path) -> io::Result<()> {
+    publish_staged_file_no_replace(quarantine, destination).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!(
+                "退避した保存ロックを元の場所へ戻せませんでした (戻し先 {}、退避先 {}): {error}",
+                destination.display(),
+                quarantine.display()
+            ),
+        )
+    })?;
+    match fs::remove_file(quarantine) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(io::Error::new(
+            error.kind(),
+            format!(
+                "復元後の一時ファイルを削除できませんでした ({}): {error}",
+                quarantine.display()
+            ),
+        )),
+    }
+}
+
+/// Remove `path` only if its exact current contents still identify `owner`.
+/// The file is atomically detached to a private quarantine name and re-read;
+/// a different identity is restored without overwriting any competing file.
+fn remove_file_matching_owner(
+    path: &Path,
+    owner: &SaveLockOwner,
+    require_dead: bool,
+) -> io::Result<bool> {
+    match fs::read(path) {
+        Ok(bytes) => {
+            if SaveLockOwner::parse(&bytes).as_ref() != Some(owner) {
+                return Ok(false);
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
+        Err(error) => return Err(error),
+    }
+    if require_dead && owner_status(owner) != OwnerStatus::DeadVerified {
+        return Ok(false);
+    }
+    let quarantine = loop {
+        let candidate = unique_quarantine_path(path);
+        match fs::rename(path, &candidate) {
+            Ok(()) => break candidate,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    };
+    let verified = match fs::read(&quarantine) {
+        Ok(bytes) => {
+            SaveLockOwner::parse(&bytes).as_ref() == Some(owner)
+                && (!require_dead || owner_status(owner) == OwnerStatus::DeadVerified)
+        }
+        Err(error) => {
+            let restored = restore_quarantined_file(&quarantine, path);
+            return Err(match restored {
+                Ok(()) => io::Error::new(
+                    error.kind(),
+                    format!("保存ロックの内容を再確認できませんでした: {error}"),
+                ),
+                Err(restore_error) => io::Error::new(
+                    error.kind(),
+                    format!(
+                        "保存ロックの内容を再確認できず、元の場所への復元にも失敗しました: {error}; {restore_error}"
+                    ),
+                ),
+            });
+        }
+    };
+    if verified {
+        match fs::remove_file(&quarantine) {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
+            Err(error) => Err(error),
+        }
+    } else {
+        restore_quarantined_file(&quarantine, path)?;
+        Ok(false)
+    }
+}
+
+fn remove_owned_save_lock(path: &Path, owner: &SaveLockOwner) -> io::Result<()> {
+    remove_file_matching_owner(path, owner, false).map(|_| ())
+}
+
+fn invalid_lock_error(path: &Path) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!(
+            "保存ロック {} は旧形式または破損しているため安全に確認できません。旧バージョンの NODES が保存中の可能性があるため自動では削除しません。他の NODES が保存していないことを確認してから、このファイルを手動で削除してください。",
+            path.display()
+        ),
+    )
+}
+
+fn invalid_guard_error(path: &Path) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!(
+            "保存ロック回復ガード {} は旧形式または破損しているため安全に確認できません。自動では削除しません。他の NODES が保存していないことを確認してから、このファイルを手動で削除してください。",
+            path.display()
+        ),
+    )
+}
+
+fn unverifiable_owner_error(path: &Path, owner: &SaveLockOwner, role: &str) -> io::Error {
+    let host = owner.host.as_deref().unwrap_or("不明");
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        format!(
+            "{role} {} の所有者（ホスト {host}、PID {}）が生存中かどうかを安全に確認できません。別のコンピューター上の保存や PID 再利用の可能性があるため自動では削除しません。他の NODES が保存していないことを確認してから、このファイルを手動で削除してください。",
+            path.display(),
+            owner.pid
+        ),
+    )
+}
+
+struct RecoveryGuard {
+    path: PathBuf,
+    owner: SaveLockOwner,
+}
+
+impl Drop for RecoveryGuard {
+    fn drop(&mut self) {
+        let _ = remove_owned_save_lock(&self.path, &self.owner);
+    }
+}
+
+/// Serialize stale-lock recovery so two processes cannot both remove a dead
+/// lock and then race to delete each other's newly acquired live lock. The
+/// guard itself is published atomically with full ownership content, and its
+/// stale removal uses the same detach-and-reverify identity check as the lock.
+fn acquire_recovery_guard(directory: &Path) -> io::Result<RecoveryGuard> {
+    let path = directory.join(SAVE_LOCK_RECOVERY_NAME);
+    let owner = SaveLockOwner::current();
+    let mut last_problem = None;
+    for attempt in 0..100u32 {
+        match publish_owner_record(directory, &path, &owner) {
+            Ok(()) => return Ok(RecoveryGuard { path, owner }),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                if attempt >= 5 {
+                    match read_save_lock_state(&path) {
+                        Ok(SaveLockState::Missing) => continue,
+                        Ok(SaveLockState::Owner(existing)) => match owner_status(&existing) {
+                            OwnerStatus::DeadVerified => {
+                                match remove_file_matching_owner(&path, &existing, true) {
+                                    Ok(true) => continue,
+                                    Ok(false) => {
+                                        last_problem = Some(io::Error::new(
+                                            io::ErrorKind::AlreadyExists,
+                                            format!(
+                                                "保存ロック回復ガードの状態を確認できませんでした: {}",
+                                                path.display()
+                                            ),
+                                        ));
+                                    }
+                                    Err(error) => return Err(error),
+                                }
+                            }
+                            OwnerStatus::Live => {
+                                last_problem = Some(io::Error::new(
+                                    io::ErrorKind::AlreadyExists,
+                                    format!(
+                                        "別のプロセスが保存ロックを回復中です: {}",
+                                        path.display()
+                                    ),
+                                ));
+                            }
+                            OwnerStatus::Unverifiable => {
+                                return Err(unverifiable_owner_error(
+                                    &path,
+                                    &existing,
+                                    "保存ロック回復ガード",
+                                ));
+                            }
+                        },
+                        Ok(SaveLockState::Invalid) => return Err(invalid_guard_error(&path)),
+                        Err(error) => return Err(error),
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Err(last_problem.unwrap_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("別のプロセスが保存ロックを回復中です: {}", path.display()),
+        )
+    }))
+}
+
+fn recover_stale_save_lock(directory: &Path, lock: &Path) -> io::Result<bool> {
+    let _guard = acquire_recovery_guard(directory)?;
+    match read_save_lock_state(lock)? {
+        SaveLockState::Missing => Ok(true),
+        SaveLockState::Owner(owner) => match owner_status(&owner) {
+            OwnerStatus::DeadVerified => remove_file_matching_owner(lock, &owner, true),
+            OwnerStatus::Live => Ok(false),
+            OwnerStatus::Unverifiable => Err(unverifiable_owner_error(lock, &owner, "保存ロック")),
+        },
+        SaveLockState::Invalid => Err(invalid_lock_error(lock)),
+    }
+}
+
+fn lease_error(error: io::Error) -> String {
+    format!("保存ロックを取得できません。別名で保存してください: {error}")
+}
+
+fn lock_conflict_error() -> io::Error {
+    io::Error::new(io::ErrorKind::AlreadyExists, "別のプロセスが保存中です")
+}
+
+/// One cooperating GUI writer per destination. The lease carries an owner PID,
+/// timestamp, nonce, host identity, boot identity and process start time; a
+/// dead lease on the same host is recovered under an atomic recovery guard,
+/// while a live, foreign-host, reused-PID-ambiguous or legacy/corrupt lease is
+/// never removed automatically.
+#[derive(Debug)]
+struct SaveLease(PathBuf, SaveLockOwner);
 
 impl SaveLease {
     fn acquire(path: &Path) -> Result<Self, String> {
-        let lock = backup_directory(path)?.join("save.lock");
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&lock)
-            .map_err(|e| format!("保存ロックを取得できません。別名で保存してください: {e}"))?;
-        Ok(Self(lock))
+        let directory = backup_directory(path)?;
+        let lock = directory.join("save.lock");
+        let owner = SaveLockOwner::current();
+        let mut last_conflict: Option<io::Error> = None;
+        for _ in 0..16 {
+            match publish_owner_record(&directory, &lock, &owner) {
+                Ok(()) => match read_save_lock_state(&lock) {
+                    Ok(SaveLockState::Owner(found)) if found == owner => {
+                        return Ok(Self(lock, owner));
+                    }
+                    Ok(SaveLockState::Owner(_)) => {
+                        return Err(lease_error(io::Error::new(
+                            io::ErrorKind::AlreadyExists,
+                            "別のプロセスが保存ロックを取得しました",
+                        )));
+                    }
+                    Ok(SaveLockState::Missing) | Ok(SaveLockState::Invalid) => {
+                        let _ = remove_owned_save_lock(&lock, &owner);
+                        continue;
+                    }
+                    Err(error) => {
+                        let _ = remove_owned_save_lock(&lock, &owner);
+                        return Err(lease_error(error));
+                    }
+                },
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    last_conflict = Some(error);
+                    match read_save_lock_state(&lock) {
+                        Ok(SaveLockState::Owner(existing)) => match owner_status(&existing) {
+                            OwnerStatus::Live => {
+                                return Err(lease_error(lock_conflict_error()));
+                            }
+                            OwnerStatus::DeadVerified => {
+                                match recover_stale_save_lock(&directory, &lock) {
+                                    Ok(true) => continue,
+                                    Ok(false) => {
+                                        return Err(lease_error(
+                                            last_conflict
+                                                .take()
+                                                .unwrap_or_else(lock_conflict_error),
+                                        ));
+                                    }
+                                    Err(error) => return Err(lease_error(error)),
+                                }
+                            }
+                            OwnerStatus::Unverifiable => {
+                                return Err(lease_error(unverifiable_owner_error(
+                                    &lock,
+                                    &existing,
+                                    "保存ロック",
+                                )));
+                            }
+                        },
+                        Ok(SaveLockState::Missing) => continue,
+                        Ok(SaveLockState::Invalid) => {
+                            return Err(lease_error(invalid_lock_error(&lock)));
+                        }
+                        Err(error) => return Err(lease_error(error)),
+                    }
+                }
+                Err(error) => return Err(lease_error(error)),
+            }
+        }
+        Err(lease_error(
+            last_conflict.unwrap_or_else(lock_conflict_error),
+        ))
     }
 }
 
 impl Drop for SaveLease {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        let _ = remove_owned_save_lock(&self.0, &self.1);
     }
 }
 
@@ -512,6 +1378,22 @@ fn publish_after_staging(
     after_staging: impl FnOnce() -> Result<(), String>,
     replace: bool,
 ) -> Result<(), String> {
+    publish_after_staging_with(
+        path,
+        write,
+        after_staging,
+        replace,
+        publish_staged_file_no_replace,
+    )
+}
+
+fn publish_after_staging_with(
+    path: &Path,
+    write: impl FnOnce(&mut BufWriter<File>) -> std::io::Result<()>,
+    after_staging: impl FnOnce() -> Result<(), String>,
+    replace: bool,
+    publish_new: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> Result<(), String> {
     path.file_name()
         .ok_or_else(|| "保存先のファイル名を指定してください。".to_string())?;
     let check_target = || -> Result<(), String> {
@@ -562,9 +1444,9 @@ fn publish_after_staging(
         .and_then(|_| file.get_ref().sync_all());
     drop(file);
     if let Err(e) = written {
-        let _ = fs::remove_file(&temporary_path);
+        let cleanup = staging_cleanup_note(&temporary_path);
         return Err(format!(
-            "書き込みに失敗しました。元のファイルは保持されています: {e}"
+            "書き込みに失敗しました。元のファイルは保持されています: {e}{cleanup}"
         ));
     }
     // Rotate backups only once the replacement bytes are durable and a
@@ -574,26 +1456,27 @@ fn publish_after_staging(
         .and_then(|()| after_staging())
         .and_then(|()| check_target());
     if let Err(e) = before_rename {
-        let _ = fs::remove_file(&temporary_path);
-        return Err(e);
+        let cleanup = staging_cleanup_note(&temporary_path);
+        return Err(format!("{e}{cleanup}"));
     }
     // A normal save uses rename without removing the old destination first.
-    // A recovery copy uses a no-replace hard link at the publication boundary;
-    // the earlier existence checks alone would leave a race between processes.
+    // A recovery copy uses a no-replace publication at the boundary (hard link,
+    // or an atomic platform no-replace rename); the earlier existence checks
+    // alone would leave a race between processes.
     let published = if replace {
         fs::rename(&temporary_path, path)
     } else {
-        fs::hard_link(&temporary_path, path)
+        publish_new(&temporary_path, path)
     };
     if let Err(e) = published {
-        let _ = fs::remove_file(&temporary_path);
+        let cleanup = staging_cleanup_note(&temporary_path);
         return Err(if replace {
             format!(
-                "保存先を更新できませんでした。別のアプリで開いていないか確認してください。元のファイルは保持されています: {e}"
+                "保存先を更新できませんでした。別のアプリで開いていないか確認してください。元のファイルは保持されています: {e}{cleanup}"
             )
         } else {
             format!(
-                "復元先を作成できませんでした。新しい名前・対応するファイルシステムを選んでください。元のファイルは保持されています: {e}"
+                "復元先を作成できませんでした。新しい名前を指定するか、保存先の状態を確認してください。元のファイルは保持されています: {e}{cleanup}"
             )
         });
     }
@@ -2311,5 +3194,381 @@ mod checked_save_tests {
         drop(lease);
         assert!(!lock.exists());
         assert!(save_with_backup_checked(&path, &project, Some(&source)).is_ok());
+    }
+
+    fn dead_lock_owner() -> SaveLockOwner {
+        SaveLockOwner {
+            pid: u32::MAX - 1,
+            timestamp_ns: 1,
+            nonce: 7,
+            host: local_host_identity(),
+            boot_id: local_boot_id(),
+            process_start: Some(1),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_process_start_parses_field_22_after_command_name() {
+        let stat =
+            "123 (name with ) parens) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 98765 20";
+        assert_eq!(parse_linux_process_start(stat), Some(98765));
+        assert_eq!(parse_linux_process_start("not a stat line"), None);
+    }
+
+    #[cfg(any(windows, unix))]
+    #[test]
+    fn current_process_probe_reports_alive_and_dead_pids_are_dead() {
+        match probe_process(std::process::id()) {
+            ProcessProbe::Alive(start) => {
+                #[cfg(any(windows, target_os = "linux"))]
+                assert!(start.is_some(), "process creation time should be available");
+                #[cfg(not(any(windows, target_os = "linux")))]
+                let _ = start;
+            }
+            other => panic!("current process must probe alive, got {other:?}"),
+        }
+        assert_eq!(probe_process(u32::MAX - 1), ProcessProbe::Dead);
+    }
+
+    #[test]
+    fn save_lock_owner_metadata_round_trips_and_rejects_corrupt_records() {
+        let owner = SaveLockOwner {
+            pid: 42,
+            timestamp_ns: 123_456_789,
+            nonce: 9,
+            host: Some("host-1".into()),
+            boot_id: Some("boot-1".into()),
+            process_start: Some(987_654_321),
+        };
+        assert_eq!(
+            SaveLockOwner::parse(owner.encode().as_bytes()),
+            Some(owner.clone())
+        );
+        let without_optional = SaveLockOwner {
+            host: None,
+            boot_id: None,
+            process_start: None,
+            ..owner.clone()
+        };
+        assert_eq!(
+            SaveLockOwner::parse(without_optional.encode().as_bytes()),
+            Some(without_optional)
+        );
+        assert!(SaveLockOwner::parse(b"").is_none());
+        assert!(SaveLockOwner::parse(b"legacy empty lock").is_none());
+        assert!(
+            SaveLockOwner::parse(b"nodes-save-lock-v1\npid=42\ntimestamp_ns=1\nnonce=2\n")
+                .is_none()
+        );
+        assert!(
+            SaveLockOwner::parse(
+                b"nodes-save-lock-v2\npid=0\ntimestamp_ns=1\nnonce=2\nhost=-\nboot=-\nproc_start=-\n"
+            )
+            .is_none()
+        );
+        assert!(
+            SaveLockOwner::parse(
+                b"nodes-save-lock-v2\npid=42\ntimestamp_ns=1\nnonce=2\nhost=-\nboot=-\n"
+            )
+            .is_none()
+        );
+        assert!(
+            SaveLockOwner::parse(
+                b"nodes-save-lock-v2\npid=42\ntimestamp_ns=1\nnonce=2\nhost=-\nboot=-\nproc_start=-\nextra=3\n"
+            )
+            .is_none()
+        );
+        assert!(
+            SaveLockOwner::parse(
+                b"nodes-save-lock-v2\npid=42\ntimestamp_ns=1\nnonce=2\nhost=zz\nboot=-\nproc_start=-\n"
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn stale_dead_process_lease_is_recovered() {
+        let scratch = Scratch::new();
+        let path = scratch.0.join("stale.morph");
+        let lock = backup_directory(&path).unwrap().join("save.lock");
+        let stale = dead_lock_owner();
+        fs::write(&lock, stale.encode()).unwrap();
+        let lease = SaveLease::acquire(&path).unwrap();
+        let written = SaveLockOwner::parse(&fs::read(&lock).unwrap()).unwrap();
+        assert_eq!(written, lease.1);
+        assert_eq!(written.pid, std::process::id());
+        assert_ne!(written.nonce, stale.nonce);
+        drop(lease);
+        assert!(!lock.exists());
+    }
+
+    #[test]
+    fn malformed_and_legacy_leases_fail_closed_without_deleting() {
+        let scratch = Scratch::new();
+        let path = scratch.0.join("corrupt.morph");
+        let directory = backup_directory(&path).unwrap();
+        let lock = directory.join("save.lock");
+        let guard = directory.join(SAVE_LOCK_RECOVERY_NAME);
+        for contents in [
+            b"".as_slice(),
+            b"legacy".as_slice(),
+            b"nodes-save-lock-v1\npid=0\ntimestamp_ns=1\nnonce=2\n".as_slice(),
+            b"nodes-save-lock-v2\npid=42\ntimestamp_ns=1\n".as_slice(),
+        ] {
+            fs::write(&lock, contents).unwrap();
+            let error = SaveLease::acquire(&path).unwrap_err();
+            assert!(error.contains("手動で削除"), "unexpected error: {error}");
+            assert_eq!(fs::read(&lock).unwrap(), contents);
+            assert!(!guard.exists());
+        }
+    }
+
+    #[test]
+    fn foreign_host_lock_is_not_stolen() {
+        let scratch = Scratch::new();
+        let path = scratch.0.join("shared.morph");
+        let directory = backup_directory(&path).unwrap();
+        let lock = directory.join("save.lock");
+        let mut stale = dead_lock_owner();
+        stale.host = Some("definitely-not-local-host.invalid".into());
+        fs::write(&lock, stale.encode()).unwrap();
+        let error = SaveLease::acquire(&path).unwrap_err();
+        assert!(error.contains("手動で削除"), "unexpected error: {error}");
+        assert_eq!(fs::read(&lock).unwrap(), stale.encode().as_bytes());
+        assert!(!directory.join(SAVE_LOCK_RECOVERY_NAME).exists());
+    }
+
+    #[test]
+    fn live_same_host_owner_is_not_stolen() {
+        let scratch = Scratch::new();
+        let path = scratch.0.join("live.morph");
+        let lease = SaveLease::acquire(&path).unwrap();
+        let lock = lease.0.clone();
+        let before = fs::read(&lock).unwrap();
+        let error = SaveLease::acquire(&path).unwrap_err();
+        // Platforms without a process start time cannot distinguish a live
+        // owner from PID reuse, so they fail closed with manual guidance.
+        assert!(
+            error.contains("保存中です") || error.contains("手動で削除"),
+            "unexpected error: {error}"
+        );
+        assert_eq!(fs::read(&lock).unwrap(), before);
+        drop(lease);
+        assert!(!lock.exists());
+    }
+
+    #[test]
+    fn reused_pid_with_different_start_is_recovered_or_fails_closed() {
+        let scratch = Scratch::new();
+        let path = scratch.0.join("reused.morph");
+        let directory = backup_directory(&path).unwrap();
+        let lock = directory.join("save.lock");
+        let current = SaveLockOwner::current();
+        let stale = SaveLockOwner {
+            pid: current.pid,
+            timestamp_ns: 1,
+            nonce: 7,
+            host: current.host.clone(),
+            boot_id: current.boot_id.clone(),
+            process_start: Some(
+                current
+                    .process_start
+                    .map(|start| start.wrapping_add(1))
+                    .unwrap_or(1),
+            ),
+        };
+        fs::write(&lock, stale.encode()).unwrap();
+        if current.host.is_some() && current.process_start.is_some() {
+            let lease = SaveLease::acquire(&path).unwrap();
+            assert_eq!(lease.1.pid, current.pid);
+            assert_ne!(lease.1.nonce, stale.nonce);
+            drop(lease);
+            assert!(!lock.exists());
+        } else {
+            let error = SaveLease::acquire(&path).unwrap_err();
+            assert!(error.contains("手動で削除"), "unexpected error: {error}");
+            assert_eq!(fs::read(&lock).unwrap(), stale.encode().as_bytes());
+        }
+    }
+
+    #[test]
+    fn stale_recovery_guard_does_not_block_lease_recovery() {
+        let scratch = Scratch::new();
+        let path = scratch.0.join("guard.morph");
+        let directory = backup_directory(&path).unwrap();
+        let lock = directory.join("save.lock");
+        let guard = directory.join(SAVE_LOCK_RECOVERY_NAME);
+        let stale = dead_lock_owner();
+        fs::write(&lock, stale.encode()).unwrap();
+        fs::write(&guard, stale.encode()).unwrap();
+        let lease = SaveLease::acquire(&path).unwrap();
+        assert!(!guard.exists());
+        assert!(SaveLockOwner::parse(&fs::read(&lock).unwrap()).is_some());
+        drop(lease);
+        assert!(!lock.exists());
+    }
+
+    #[test]
+    fn invalid_or_foreign_guard_fails_closed_without_deleting() {
+        let scratch = Scratch::new();
+        let path = scratch.0.join("bad-guard.morph");
+        let directory = backup_directory(&path).unwrap();
+        let lock = directory.join("save.lock");
+        let guard = directory.join(SAVE_LOCK_RECOVERY_NAME);
+        let stale_lock = dead_lock_owner();
+        for guard_contents in [
+            b"".as_slice(),
+            b"legacy guard".as_slice(),
+            b"nodes-save-lock-v1\npid=1\ntimestamp_ns=1\nnonce=2\n".as_slice(),
+        ] {
+            fs::write(&lock, stale_lock.encode()).unwrap();
+            fs::write(&guard, guard_contents).unwrap();
+            let error = SaveLease::acquire(&path).unwrap_err();
+            assert!(error.contains("手動で削除"), "unexpected error: {error}");
+            assert_eq!(fs::read(&lock).unwrap(), stale_lock.encode().as_bytes());
+            assert_eq!(fs::read(&guard).unwrap(), guard_contents);
+        }
+        let foreign = SaveLockOwner {
+            host: Some("definitely-not-local-host.invalid".into()),
+            ..stale_lock.clone()
+        };
+        fs::write(&lock, stale_lock.encode()).unwrap();
+        fs::write(&guard, foreign.encode()).unwrap();
+        let error = SaveLease::acquire(&path).unwrap_err();
+        assert!(error.contains("手動で削除"), "unexpected error: {error}");
+        assert_eq!(fs::read(&lock).unwrap(), stale_lock.encode().as_bytes());
+        assert_eq!(fs::read(&guard).unwrap(), foreign.encode().as_bytes());
+    }
+
+    #[test]
+    fn live_recovery_guard_is_not_stolen() {
+        let scratch = Scratch::new();
+        let path = scratch.0.join("live-guard.morph");
+        let directory = backup_directory(&path).unwrap();
+        let lock = directory.join("save.lock");
+        let guard = directory.join(SAVE_LOCK_RECOVERY_NAME);
+        let stale_lock = dead_lock_owner();
+        let live_guard = SaveLockOwner::current();
+        fs::write(&lock, stale_lock.encode()).unwrap();
+        fs::write(&guard, live_guard.encode()).unwrap();
+        let error = SaveLease::acquire(&path).unwrap_err();
+        assert!(
+            error.contains("回復中") || error.contains("手動で削除"),
+            "unexpected error: {error}"
+        );
+        assert_eq!(fs::read(&lock).unwrap(), stale_lock.encode().as_bytes());
+        assert_eq!(fs::read(&guard).unwrap(), live_guard.encode().as_bytes());
+    }
+
+    #[test]
+    fn drop_removes_only_own_lock_and_guard_identity() {
+        let scratch = Scratch::new();
+        let path = scratch.0.join("own.morph");
+        let lease = SaveLease::acquire(&path).unwrap();
+        let lock = lease.0.clone();
+        let other = SaveLockOwner {
+            nonce: lease.1.nonce.wrapping_add(1),
+            ..lease.1.clone()
+        };
+        fs::write(&lock, other.encode()).unwrap();
+        drop(lease);
+        assert_eq!(fs::read(&lock).unwrap(), other.encode().as_bytes());
+        fs::remove_file(&lock).unwrap();
+
+        let directory = backup_directory(&path).unwrap();
+        let guard = acquire_recovery_guard(&directory).unwrap();
+        let guard_path = guard.path.clone();
+        let other_guard = SaveLockOwner {
+            nonce: guard.owner.nonce.wrapping_add(1),
+            ..guard.owner.clone()
+        };
+        fs::write(&guard_path, other_guard.encode()).unwrap();
+        drop(guard);
+        assert_eq!(
+            fs::read(&guard_path).unwrap(),
+            other_guard.encode().as_bytes()
+        );
+        fs::remove_file(&guard_path).unwrap();
+    }
+
+    #[test]
+    fn concurrent_stale_lock_recovery_has_single_winner() {
+        use std::sync::{Arc, Barrier};
+        let scratch = Scratch::new();
+        let path = scratch.0.join("concurrent.morph");
+        let lock = backup_directory(&path).unwrap().join("save.lock");
+        fs::write(&lock, dead_lock_owner().encode()).unwrap();
+        let workers = 8;
+        let barrier = Arc::new(Barrier::new(workers));
+        let mut handles = Vec::new();
+        for _ in 0..workers {
+            let path = path.clone();
+            let barrier = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                SaveLease::acquire(&path)
+            }));
+        }
+        let mut leases = Vec::new();
+        let mut failures = 0;
+        for handle in handles {
+            match handle.join().unwrap() {
+                Ok(lease) => leases.push(lease),
+                Err(_) => failures += 1,
+            }
+        }
+        assert_eq!(leases.len(), 1);
+        assert_eq!(failures, workers - 1);
+        let current = SaveLockOwner::parse(&fs::read(&lock).unwrap()).unwrap();
+        assert_eq!(current.pid, std::process::id());
+        assert_eq!(leases[0].1, current);
+        drop(leases);
+        assert!(!lock.exists());
+    }
+
+    #[test]
+    fn recovery_publication_fallback_publishes_and_cleans_staging() {
+        let scratch = Scratch::new();
+        let path = scratch.0.join("recovered.morph");
+        let bytes = b"restored document";
+        let result = publish_after_staging_with(
+            &path,
+            |file| file.write_all(bytes),
+            || Ok(()),
+            false,
+            |staged, destination| {
+                let mut output = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(destination)?;
+                output.write_all(&fs::read(staged)?)?;
+                output.sync_all()
+            },
+        );
+        assert!(result.is_ok());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn recovery_publication_fallback_failure_preserves_existing_file() {
+        let scratch = Scratch::new();
+        let path = scratch.0.join("recovered.morph");
+        let result = publish_after_staging_with(
+            &path,
+            |file| file.write_all(b"restored"),
+            || Ok(()),
+            false,
+            |_, destination| {
+                fs::write(destination, b"competing")?;
+                Err(io::Error::other("injected publish failure"))
+            },
+        );
+        let error = result.unwrap_err();
+        assert!(error.contains("復元先を作成できませんでした"), "{error}");
+        assert!(error.contains("injected publish failure"), "{error}");
+        assert_eq!(fs::read(&path).unwrap(), b"competing");
+        assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 1);
     }
 }

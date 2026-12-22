@@ -5,7 +5,7 @@
 //! secondary output into that API implicitly.
 use super::{
     TEMP_SEQUENCE, atomic_write, atomic_write_after_staging, backup_project_bytes,
-    encode_normal_copy, read_project_bytes, writable_target,
+    encode_normal_copy, publish_staged_file_no_replace, read_project_bytes, writable_target,
 };
 use crate::multi_port::{PORT_SCHEMA_VERSION, PortProject};
 use serde::Deserialize;
@@ -153,6 +153,15 @@ pub(super) fn publish_new_after_staging(
     bytes: &[u8],
     after_staging: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
+    publish_new_after_staging_with(bytes, path, after_staging, publish_staged_file_no_replace)
+}
+
+fn publish_new_after_staging_with(
+    bytes: &[u8],
+    path: &Path,
+    after_staging: impl FnOnce() -> Result<(), String>,
+    publish_new: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> Result<(), String> {
     let name = path.file_name().ok_or("保存先の名前がありません。")?;
     if name
         .to_string_lossy()
@@ -194,12 +203,14 @@ pub(super) fn publish_new_after_staging(
             payload: directory.join("payload"),
             directory,
         };
-        // Reuse the normal bounded bytes / durable atomic-write path. A hard
-        // link publishes the completed payload without a check-then-rename
-        // overwrite race. Unsupported filesystems fail closed.
+        // Reuse the normal bounded bytes / durable atomic-write path. Publish
+        // the completed payload without a check-then-rename overwrite race;
+        // filesystems without hard links use an atomic no-replace rename and
+        // otherwise fail closed instead of overwriting or copying into the
+        // final name.
         atomic_write(&stage.payload, |file| file.write_all(bytes))?;
         after_staging()?;
-        match fs::hard_link(&stage.payload, path) {
+        match publish_new(&stage.payload, path) {
             Ok(()) => {
                 drop(stage);
                 #[cfg(unix)]
@@ -240,5 +251,104 @@ mod tests {
         assert!(err.is_err());
         assert_eq!(fs::read(&path).unwrap(), b"competing");
         assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn fallback_publish_publishes_new_copy_and_cleans_stage() {
+        let directory = std::env::temp_dir().join(format!(
+            "nodes-port-fallback-{}-{}",
+            std::process::id(),
+            TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&directory).unwrap();
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let scratch = Scratch(directory);
+        let path = scratch.0.join("copy.morph");
+        let mut publish_called = false;
+        let result = publish_new_after_staging_with(
+            b"new",
+            &path,
+            || Ok(()),
+            |staged, dest| {
+                publish_called = true;
+                assert_eq!(fs::read(staged).unwrap(), b"new");
+                let mut output = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(dest)?;
+                output.write_all(&fs::read(staged)?)?;
+                output.sync_all()
+            },
+        );
+        assert!(result.is_ok());
+        assert!(publish_called);
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn fallback_publish_never_replaces_a_competing_copy() {
+        let directory = std::env::temp_dir().join(format!(
+            "nodes-port-fallback-race-{}-{}",
+            std::process::id(),
+            TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&directory).unwrap();
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let scratch = Scratch(directory);
+        let path = scratch.0.join("copy.morph");
+        let result = publish_new_after_staging_with(
+            b"new",
+            &path,
+            || fs::write(&path, b"competing").map_err(|e| e.to_string()),
+            |_, dest| {
+                let mut options = fs::OpenOptions::new();
+                options.write(true).create_new(true);
+                let _ = options.open(dest)?;
+                Ok(())
+            },
+        );
+        assert!(result.unwrap_err().contains("コピーを公開できませんでした"));
+        assert_eq!(fs::read(&path).unwrap(), b"competing");
+        assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn fallback_publish_failure_cleans_stage() {
+        let directory = std::env::temp_dir().join(format!(
+            "nodes-port-fallback-failure-{}-{}",
+            std::process::id(),
+            TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&directory).unwrap();
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let scratch = Scratch(directory);
+        let path = scratch.0.join("copy.morph");
+        let result = publish_new_after_staging_with(
+            b"new",
+            &path,
+            || Ok(()),
+            |_, _| Err(io::Error::other("injected publish failure")),
+        );
+        let error = result.unwrap_err();
+        assert!(error.contains("コピーを公開できませんでした"));
+        assert!(error.contains("injected publish failure"));
+        assert!(!path.exists());
+        assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 0);
     }
 }
