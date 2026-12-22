@@ -1233,6 +1233,10 @@ fn zz_quadrature_trace() {
     eprintln!("=== side hole: quadrature {quad:?}");
 
     let far = kb::sphere([1e6 - 10., 10. - 1e6, 1e6 - 10.], 5., &go).unwrap();
+    eprintln!(
+        "=== far: tessellated {:?}",
+        ko::mass_properties(&far, &go).map(|m| (m.area, m.volume))
+    );
     solidcraft_geom::green_mass::set_trace(true);
     let quad = far
         .body()

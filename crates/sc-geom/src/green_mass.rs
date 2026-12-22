@@ -25,12 +25,14 @@ use std::cell::Cell;
 
 thread_local! {
     static TRACE_ON: Cell<bool> = const { Cell::new(false) };
+    static TRACE_FAR: Cell<u32> = const { Cell::new(0) };
 }
 
 /// Temporary diagnostics: print every face, level and trim piece of the quadrature of this
 /// thread.
 pub fn set_trace(on: bool) {
     TRACE_ON.with(|flag| flag.set(on));
+    TRACE_FAR.with(|count| count.set(0));
 }
 
 /// Whether [`set_trace`] is on.
@@ -498,6 +500,16 @@ fn trace<'a>(
 fn uv_at(chart: &Chart<'_>, piece: &Piece<'_>, t: f64, work: &mut Work<'_>) -> Result<([f64; 2], f64, Jet, P3), &'static str> {
     let (p, d) = curve_at(piece.curve, t)?;
     let (uv, distance, jet) = project(chart, p, piece.guess(t), work)?;
+    if tracing() && distance > 1e-6 * chart.size {
+        let n = TRACE_FAR.with(|c| {
+            let v = c.get();
+            c.set(v + 1);
+            v
+        });
+        if n < 40 {
+            eprintln!("[gm] far t {t} dist {:e} uv {uv:?}", distance / chart.size);
+        }
+    }
     Ok((uv, distance, jet, d))
 }
 
@@ -1119,6 +1131,9 @@ impl<'a> SurfaceIntersection<'a> {
             let c = [cross(normals[1], along), cross(along, normals[0]), cross(normals[0], normals[1])];
             let det = dot(normals[0], c[0]);
             if !(det.abs() > 1e-9 * al) {
+                if tracing() {
+                    eprintln!("[gm] fb solve det {:e}", det.abs() / al);
+                }
                 return None;
             }
             let delta: P3 = std::array::from_fn(|k| (rhs[0] * c[0][k] + rhs[1] * c[1][k] + rhs[2] * c[2][k]) / det);
@@ -1131,6 +1146,9 @@ impl<'a> SurfaceIntersection<'a> {
         // Rounding itself limits the residual when the coordinates are large; what is left is
         // still orders finer than the stored curve the leader came from.
         if !(residual <= 1e-9 * self.size) || len(sub(p, start)) > 1e-3 * self.size {
+            if tracing() {
+                eprintln!("[gm] fb solve reject residual {:e} move {:e}", residual / self.size, len(sub(p, start)) / self.size);
+            }
             return None;
         }
         Some((guesses, normals, p))
@@ -1153,9 +1171,15 @@ impl<'a> SurfaceIntersection<'a> {
                 return false;
             };
             if !(len(cross(normals[0], normals[1])) > 0.2) {
+                if tracing() {
+                    eprintln!("[gm] fb sound angle {:e}", len(cross(normals[0], normals[1])));
+                }
                 return false;
             }
             if (0..3).any(|d| (p[d] - start[d]).abs() > 1e-4 * self.size) {
+                if tracing() {
+                    eprintln!("[gm] fb sound move {:e} at {k}", len(sub(p, start)));
+                }
                 return false;
             }
         }
@@ -1189,6 +1213,9 @@ impl TrimCurve for SurfaceIntersection<'_> {
         }
         let Some((guesses, normals, p)) = solved else {
             // The two surfaces do not determine this point; the stored curve is the answer.
+            if tracing() {
+                eprintln!("[gm] fb jet solved t {t}");
+            }
             return Some((start, step_along));
         };
         self.last.set(Some(guesses));
@@ -1199,6 +1226,9 @@ impl TrimCurve for SurfaceIntersection<'_> {
         // direction: dividing by it would turn rounding into a huge tangent, so the stored
         // curve stays the answer.
         if !(dl > 0.2) || !(den.abs() > 1e-3 * dl * al) {
+            if tracing() {
+                eprintln!("[gm] fb jet angle t {t} dl {dl:e} den {:e}", den.abs() / (dl * al));
+            }
             return Some((start, step_along));
         }
         let speed = (dot(along, step_along) - dot(sub(p, start), bend)) / den;
