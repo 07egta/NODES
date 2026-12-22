@@ -8493,6 +8493,10 @@ mod file_path_prevalidation_tests {
         let ctx = egui::Context::default();
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
         let mut app = NodesApp::new(&cc, Some(current.clone()), Some(root.join("unused.png")));
+        // The screenshot argument keeps this fixture from writing user settings,
+        // but it also asks the canvas to fit on its first frame. These tests
+        // compare the whole project across a drop, so settle the camera first.
+        app.canvas.fit_requested = false;
         app.recovery.clear();
         app.last_autosave = Instant::now();
         while app.toast.active().is_some() {
