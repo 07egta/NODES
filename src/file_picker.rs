@@ -56,6 +56,8 @@ impl FileTask {
             Self::ExportStl
                 | Self::ExportObj
                 | Self::ExportPly
+                | Self::ExportGltf
+                | Self::ExportGlb
                 | Self::ExportGcode
                 | Self::ExportThreeMf
                 | Self::ExportStep
@@ -778,9 +780,7 @@ impl FilePicker {
             return Some(PickerEvent::Chosen(path));
         }
         if self.task.is_geometry_export() {
-            return match export_destination_metadata(&path)
-                .and_then(|m| m.map(|m| export_overwrite_snapshot(&path, m)).transpose())
-            {
+            return match export_destination_snapshot(&path) {
                 Ok(Some(snapshot)) => {
                     self.export_overwrite_snapshot = Some(snapshot);
                     self.overwrite = Some(path);
@@ -847,9 +847,7 @@ impl FilePicker {
         let path = self.overwrite.take()?;
         if self.task.is_geometry_export() {
             let expected = self.export_overwrite_snapshot.take();
-            match export_destination_metadata(&path)
-                .and_then(|m| m.map(|m| export_overwrite_snapshot(&path, m)).transpose())
-            {
+            match export_destination_snapshot(&path) {
                 Ok(Some(current)) if expected.as_ref() == Some(&current) => {}
                 recheck => {
                     self.error = Some(recheck.err().unwrap_or_else(|| {
@@ -925,12 +923,13 @@ fn export_access_error(path: &Path, error: &std::io::Error) -> String {
 
 /// Read-only GUI preflight; the caller still owns the actual write and its errors.
 /// Unlike Path::is_file, a dangling symlink is not mistaken for a new destination.
+#[cfg(test)]
 pub(crate) fn export_destination_exists(path: &Path) -> Result<bool, String> {
     export_destination_metadata(path).map(|metadata| metadata.is_some())
 }
 
 #[derive(PartialEq, Eq)]
-struct ExportOverwriteSnapshot {
+pub(crate) struct ExportOverwriteSnapshot {
     len: u64,
     modified: std::time::SystemTime,
     #[cfg(unix)]
@@ -952,6 +951,16 @@ fn export_overwrite_snapshot(
             .map_err(|error| export_access_error(path, &error))?,
         #[cfg(unix)]
         identity: (metadata.dev(), metadata.ino()),
+    })
+}
+
+pub(crate) fn export_destination_snapshot(
+    path: &Path,
+) -> Result<Option<ExportOverwriteSnapshot>, String> {
+    export_destination_metadata(path).and_then(|metadata| {
+        metadata
+            .map(|m| export_overwrite_snapshot(path, m))
+            .transpose()
     })
 }
 
@@ -1294,6 +1303,12 @@ mod directory_listing_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let path = std::env::temp_dir().join(format!(
             "nodes-picker-{label}-{}-{nonce}",
             std::process::id()
@@ -1617,6 +1632,12 @@ mod directory_listing_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = format!(
+            "{id}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let path = std::env::temp_dir().join(format!("nodes-picker-{}-{id}", std::process::id()));
         fs::create_dir(&path).unwrap();
         let directory = TempDirectory(path);
@@ -1707,6 +1728,12 @@ mod directory_listing_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = format!(
+            "{id}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let path =
             std::env::temp_dir().join(format!("nodes-picker-ext-{}-{id}", std::process::id()));
         fs::create_dir(&path).unwrap();
@@ -1781,6 +1808,74 @@ mod directory_listing_tests {
             }
         }
         assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn gltf_picker_refuses_readonly_target_before_offering_overwrite() {
+        let directory = temp_directory("gltf-readonly-picker");
+        for (task, name) in [
+            (FileTask::ExportGltf, "model.GLTF"),
+            (FileTask::ExportGlb, "model.GLB"),
+        ] {
+            let path = directory.0.join(name);
+            fs::write(&path, b"existing bytes").unwrap();
+            let writable = fs::metadata(&path).unwrap().permissions();
+            let mut readonly = writable.clone();
+            readonly.set_readonly(true);
+            fs::set_permissions(&path, readonly).unwrap();
+            let mut picker = FilePicker::new(task, directory.0.clone(), name.to_owned());
+            assert!(picker.choose().is_none());
+            let asked_overwrite = picker.overwrite.is_some();
+            let asks_for_permissions = picker
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("読み取り専用"));
+            fs::set_permissions(&path, writable).unwrap();
+            assert!(
+                !asked_overwrite && asks_for_permissions,
+                "glTF geometry picker must reject a read-only destination before confirmation"
+            );
+            assert_eq!(fs::read(&path).unwrap(), b"existing bytes");
+            assert!(picker.choose().is_none());
+            assert_eq!(picker.overwrite.as_deref(), Some(path.as_path()));
+            assert!(
+                matches!(picker.confirm_overwrite(), Some(PickerEvent::Chosen(chosen)) if chosen == path)
+            );
+            assert_eq!(fs::read(&path).unwrap(), b"existing bytes");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gltf_picker_distinguishes_missing_file_from_dangling_link() {
+        let directory = temp_directory("gltf-dangling-picker");
+        for (task, bad, good) in [
+            (FileTask::ExportGltf, "link.gltf", "new.GLTF"),
+            (FileTask::ExportGlb, "link.glb", "new.GLB"),
+        ] {
+            let path = directory.0.join(bad);
+            let missing = directory.0.join("absent-target");
+            std::os::unix::fs::symlink(&missing, &path).unwrap();
+            let mut picker = FilePicker::new(task, directory.0.clone(), bad.into());
+            assert!(
+                picker.choose().is_none(),
+                "a dangling glTF link is not a fresh export destination"
+            );
+            assert!(picker.overwrite.is_none());
+            assert!(
+                picker
+                    .error
+                    .as_deref()
+                    .is_some_and(|x| x.contains("通常のファイル"))
+            );
+            assert_eq!(fs::read_link(&path).unwrap(), missing);
+            let mut clean = FilePicker::new(task, directory.0.clone(), good.into());
+            let expected = directory.0.join(good);
+            assert!(
+                matches!(clean.choose(), Some(PickerEvent::Chosen(chosen)) if chosen == expected)
+            );
+            assert!(!expected.exists());
+        }
     }
 
     #[test]
@@ -1885,6 +1980,12 @@ mod directory_listing_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = format!(
+            "{id}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let path =
             std::env::temp_dir().join(format!("nodes-picker-enter-{}-{id}", std::process::id()));
         fs::create_dir(&path).unwrap();
@@ -2467,6 +2568,12 @@ mod directory_listing_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = format!(
+            "{id}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let path = std::env::temp_dir().join(format!("nodes-picker-{}-{id}", std::process::id()));
         fs::create_dir(&path).unwrap();
         let directory = TempDirectory(path);

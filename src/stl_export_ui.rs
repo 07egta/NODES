@@ -1,6 +1,6 @@
 //! The Japanese STL / 3MF / OBJ export dialog. Logic lives in `nodes::stl_export`.
 
-use crate::file_picker::{FileTask, export_destination_exists};
+use crate::file_picker::{ExportOverwriteSnapshot, FileTask, export_destination_snapshot};
 use crate::theme;
 use eframe::egui::{self, Align2, Color32, RichText};
 use nodes::model::{Mesh, NodeId, Tree};
@@ -68,6 +68,8 @@ struct SplitOverwrite {
     key: ExportKey,
     base: PathBuf,
     existing: Vec<PathBuf>,
+    stamps: Vec<ExportOverwriteSnapshot>,
+    destinations_changed: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -375,13 +377,13 @@ impl StlExportUi {
         sources: &StlSources,
         base: &Path,
         include_single_base: bool,
-    ) -> Result<Vec<PathBuf>, String> {
+    ) -> Result<Vec<(PathBuf, ExportOverwriteSnapshot)>, String> {
         let mut existing = Vec::new();
         if !self.options.split_bodies {
             // Ordinary picker approval covers this exact base. Quick export
             // bypasses the picker and must check even a single-file destination.
-            if include_single_base && export_destination_exists(base)? {
-                existing.push(base.to_path_buf());
+            if include_single_base && let Some(stamp) = export_destination_snapshot(base)? {
+                existing.push((base.to_path_buf(), stamp));
             }
             return Ok(existing);
         }
@@ -393,8 +395,8 @@ impl StlExportUi {
         }
         for index in 1..=bodies.len() {
             let target = numbered_path(base, index, bodies.len());
-            if export_destination_exists(&target)? {
-                existing.push(target);
+            if let Some(stamp) = export_destination_snapshot(&target)? {
+                existing.push((target, stamp));
             }
         }
         Ok(existing)
@@ -414,6 +416,7 @@ impl StlExportUi {
                 return;
             }
         };
+        let (existing, stamps): (Vec<_>, Vec<_>) = existing.into_iter().unzip();
         let previously_written = if quick && !existing.is_empty() {
             let last_files: std::collections::HashSet<_> =
                 self.last_files.iter().map(PathBuf::as_path).collect();
@@ -431,6 +434,8 @@ impl StlExportUi {
                 key,
                 base: base.to_owned(),
                 existing,
+                stamps,
+                destinations_changed: false,
             });
         }
     }
@@ -444,11 +449,19 @@ impl StlExportUi {
             return;
         }
         match self.existing_split_destinations(sources, &review.base, true) {
-            Ok(existing) if existing == review.existing || existing.is_empty() => {
-                self.export_to(sources, &review.base);
-            }
-            Ok(existing) => {
-                self.split_overwrite = Some(SplitOverwrite { existing, ..review });
+            Ok(snapshots) => {
+                let (existing, stamps): (Vec<_>, Vec<_>) = snapshots.into_iter().unzip();
+                if (existing == review.existing && stamps == review.stamps) || existing.is_empty() {
+                    self.export_to(sources, &review.base);
+                } else {
+                    self.split_overwrite = Some(SplitOverwrite {
+                        existing,
+                        stamps,
+                        destinations_changed: true,
+                        ..review
+                    });
+                    self.say("書き出し先が変わりました。もう一度確認してください。", true);
+                }
             }
             Err(error) => self.say(error, true),
         }
@@ -636,6 +649,12 @@ impl StlExportUi {
     fn body(&mut self, ui: &mut egui::Ui, sources: &StlSources) -> Option<UiRequest> {
         if let Some(review) = &self.split_overwrite {
             ui.heading("書き出し先を上書きしますか？");
+            if review.destinations_changed {
+                ui.colored_label(
+                    warning_color(),
+                    "書き出し先が変わりました。もう一度確認してください。",
+                );
+            }
             ui.label(format!(
                 "既存の {} 個のファイルが置き換わります。",
                 review.existing.len()
@@ -807,7 +826,13 @@ impl StlExportUi {
         );
         ui.horizontal_wrapped(|ui| {
             ui.label("単位");
-            ui.label(RichText::new("mm で書き出します").strong());
+            let unit_label =
+                if matches!(self.options.format, OutputFormat::Gltf | OutputFormat::Glb) {
+                    "作業単位: mm / ファイル内: m（Y-up）"
+                } else {
+                    "mm で書き出します"
+                };
+            ui.label(RichText::new(unit_label).strong());
             ui.label("倍率");
             ui.add(
                 egui::DragValue::new(&mut self.options.scale)
@@ -834,9 +859,14 @@ impl StlExportUi {
                 );
             }
         });
-        ui.label(theme::small(
-            "STL には単位が書かれないため、スライサーは mm と見なします。cm のデータなら ×10、inch なら ×25.4 を押してください。",
-        ));
+        if matches!(
+            self.options.format,
+            OutputFormat::StlAscii | OutputFormat::StlBinary
+        ) {
+            ui.label(theme::small(
+                "STL には単位が書かれないため、スライサーは mm と見なします。cm のデータなら ×10、inch なら ×25.4 を押してください。",
+            ));
+        }
         ui.horizontal_wrapped(|ui| {
             ui.label("印刷できる最大の大きさ");
             ui.add(
@@ -1001,6 +1031,64 @@ mod tests {
     }
 
     #[test]
+    fn export_placement_draws_units_for_selected_file_format() {
+        fn collect(shape: &egui::Shape, labels: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => labels.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect(shape, labels);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        for format in [OutputFormat::Gltf, OutputFormat::Glb].into_iter().chain(
+            OutputFormat::ALL
+                .into_iter()
+                .filter(|format| !matches!(format, OutputFormat::Gltf | OutputFormat::Glb)),
+        ) {
+            let ctx = egui::Context::default();
+            let mut dialog = StlExportUi::new();
+            dialog.options.format = format;
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(950.0, 700.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        dialog.placement_options(ui);
+                    });
+                },
+            );
+            let mut labels = Vec::new();
+            for clipped in output.shapes {
+                collect(&clipped.shape, &mut labels);
+            }
+            let gltf = matches!(format, OutputFormat::Gltf | OutputFormat::Glb);
+            let expected = if gltf {
+                "作業単位: mm / ファイル内: m（Y-up）"
+            } else {
+                "mm で書き出します"
+            };
+            assert!(
+                labels.iter().any(|label| label == expected),
+                "placement must display correct file units for {format:?}; expected {expected}"
+            );
+            assert_eq!(
+                labels.iter().any(|label| label.starts_with("STL には単位")),
+                matches!(format, OutputFormat::StlAscii | OutputFormat::StlBinary),
+                "STL-only note should only appear for STL: {format:?}"
+            );
+        }
+    }
+
+    #[test]
     fn export_settings_are_lazy_and_loaded_only_once() {
         let mut dialog = StlExportUi::new();
         assert!(!dialog.settings_loaded);
@@ -1015,6 +1103,12 @@ mod tests {
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let serial = format!(
+            "{serial}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let dir =
             std::env::temp_dir().join(format!("nodes-export-lazy-{}-{serial}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
@@ -1173,6 +1267,16 @@ mod split_overwrite_tests {
         ui
     }
 
+    fn assert_binary_stl_triangles(path: &Path, triangles: usize) {
+        let bytes = std::fs::read(path).unwrap();
+        assert!(bytes.starts_with(b"NODES binary STL"));
+        assert_eq!(bytes.len(), 84 + 50 * triangles);
+        assert_eq!(
+            u32::from_le_bytes(bytes[80..84].try_into().unwrap()) as usize,
+            triangles
+        );
+    }
+
     #[test]
     fn normal_split_picker_waits_to_replace_the_actual_numbered_files() {
         let dir = Temp::new("confirm");
@@ -1204,6 +1308,43 @@ mod split_overwrite_tests {
                     .starts_with(b"NODES binary STL")
             );
         }
+        assert!(ui.take_output_stl_success());
+        assert!(!base.exists());
+    }
+
+    #[test]
+    fn replaced_numbered_destination_requires_a_new_approval() {
+        let dir = Temp::new("same-path-new-numbered");
+        let base = dir.0.join("part.stl");
+        let first = dir.0.join("part_01.stl");
+        let second = dir.0.join("part_02.stl");
+        std::fs::write(&first, b"first old file").unwrap();
+        std::fs::write(&second, b"second original").unwrap();
+        let src = split_sources(&dir.0);
+        let mut ui = split_ui();
+        assert!(ui.pick_request(&src).is_some());
+        ui.finish_picker(&src, &base);
+        assert!(ui.split_overwrite.is_some());
+        std::fs::remove_file(&second).unwrap();
+        std::fs::write(&second, b"new same-path target with different bytes").unwrap();
+
+        ui.approve_split_overwrite(&src);
+        assert!(
+            ui.split_overwrite.is_some(),
+            "same-path numbered replacement must require a fresh confirmation"
+        );
+        assert!(ui.split_overwrite.as_ref().unwrap().destinations_changed);
+        assert_eq!(std::fs::read(&first).unwrap(), b"first old file");
+        assert_eq!(
+            std::fs::read(&second).unwrap(),
+            b"new same-path target with different bytes"
+        );
+        assert!(!ui.take_output_stl_success());
+
+        ui.approve_split_overwrite(&src);
+        assert!(ui.split_overwrite.is_none());
+        assert_binary_stl_triangles(&first, 1);
+        assert_binary_stl_triangles(&second, 1);
         assert!(ui.take_output_stl_success());
         assert!(!base.exists());
     }
