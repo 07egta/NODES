@@ -1045,8 +1045,10 @@ mod tests {
         assert_eq!(decode_tree(&data, &|| false).unwrap(), tree);
 
         // Exactly at the reader's triangle limit is allowed; one over is not.
+        // The mesh needs a vertex for index 0 to stay in range, otherwise the
+        // index check (not the count check) would reject the boundary mesh.
         let at_limit = Mesh {
-            vertices: Vec::new(),
+            vertices: vec![[0., 0., 0.]],
             triangles: vec![[0, 0, 0]; crate::model::MAX_TRIANGLES],
         };
         assert!(preview_within_limits(&at_limit));
@@ -1057,7 +1059,7 @@ mod tests {
         // preview generated at that size must be skipped by the writer.
         assert!(kb::limits::MAX_TRIANGLES > crate::model::MAX_TRIANGLES);
         let generated_max = Mesh {
-            vertices: Vec::new(),
+            vertices: vec![[0., 0., 0.]],
             triangles: vec![[0, 0, 0]; kb::limits::MAX_TRIANGLES],
         };
         assert!(!preview_within_limits(&generated_max));
