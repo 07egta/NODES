@@ -348,3 +348,276 @@ fn reversed_trim_behind_surface_curve_keeps_closed_cone_piece() {
     assert_ne!(authored, control);
     import_piece(&authored, hyperbola_piece_volume());
 }
+
+#[test]
+fn explicit_parabola_sheet_rejects_off_support_and_out_of_interval_vertices() {
+    let forward = include_str!("fixtures/parabolic-edge-trim-sheet.step");
+    let reversed = forward
+        .replace("#12=TRIMMED_CURVE('',#5,(#10),(#11),.T.,.CARTESIAN.);", "#12=TRIMMED_CURVE('',#5,(#11),(#10),.F.,.CARTESIAN.);")
+        .replace("#16=EDGE_CURVE('',#8,#9,#12,.T.);", "#16=EDGE_CURVE('',#8,#9,#12,.F.);");
+    let narrow = forward
+        .replace("#10=CARTESIAN_POINT('',(1.,-2.,0.));", "#10=CARTESIAN_POINT('',(0.25,-1.,0.));")
+        .replace("#11=CARTESIAN_POINT('',(1.,2.,0.));", "#11=CARTESIAN_POINT('',(0.25,1.,0.));");
+    let dual = |text: &str, parameter: &str| {
+        text.replace(
+            "(#10),(#11),.T.,.CARTESIAN.",
+            &format!("(PARAMETER_VALUE(-{parameter}),#10),(#11,PARAMETER_VALUE({parameter})),.T.,.CARTESIAN."),
+        )
+    };
+    let cartesian_master_wins = dual(forward, "0.5");
+    let narrow_dual = dual(&narrow, "1.");
+    let narrow_one_dual = narrow.replace("(#10),(#11),.T.,.CARTESIAN.", "(#10,PARAMETER_VALUE(-1.)),(#11),.T.,.CARTESIAN.");
+    let parameter_master_unchanged = narrow_dual.replace(".CARTESIAN.", ".PARAMETER.");
+    let off_plane = forward.replace("#10=CARTESIAN_POINT('',(1.,-2.,0.));", "#10=CARTESIAN_POINT('',(1.,-2.,0.01));");
+    // Distinct on-curve trim points with tangential offsets on either side of the
+    // existing model-size-aware import snap. Do not move edge topology to hide a mismatch.
+    let on_curve_selector_at =
+        |y: f64| forward.replace("#10=CARTESIAN_POINT('',(1.,-2.,0.));", &format!("#10=CARTESIAN_POINT('',({:.17},{y:.17},0.));", y * y / 4.0));
+    let rounded = on_curve_selector_at(-2.0 + 0.25e-3);
+    let beyond_snap = on_curve_selector_at(-2.0 + 4.0e-3);
+    assert_ne!(forward, cartesian_master_wins);
+    assert_ne!(narrow, narrow_dual);
+    assert_ne!(narrow, narrow_one_dual);
+    assert_ne!(narrow_dual, parameter_master_unchanged);
+    assert_ne!(forward, reversed);
+    assert_ne!(forward, narrow);
+    assert_ne!(forward, off_plane);
+    let area = [forward, reversed.as_str(), rounded.as_str(), cartesian_master_wins.as_str(), parameter_master_unchanged.as_str()].map(|text| {
+        assert_eq!(step_validate(text).unwrap(), 38);
+        let parsed = step_import(text).unwrap();
+        let [sheet] = parsed.bodies.as_slice() else { panic!("expected one open parabola sheet") };
+        assert!(parsed.warnings.is_empty() && !sheet.closed);
+        assert_eq!((sheet.body.face_count(), sheet.body.edge_count(), sheet.body.vertex_count()), (1, 2, 2));
+        let measured = measure::measure(&sheet.body).unwrap().area;
+        // Analytic area is ∫[-2,2] (1-y²/4) dy = 8/3 mm².
+        assert!((measured - 8.0 / 3.0).abs() < 4e-4);
+        measured
+    });
+    assert!(area.iter().all(|measured| (area[0] - measured).abs() < 1e-9));
+    for (text, expected) in [
+        (narrow, "outside its declared trim interval"),
+        (narrow_dual, "outside its declared trim interval"),
+        (narrow_one_dual, "outside its declared trim interval"),
+        (beyond_snap, "outside its declared trim interval"),
+        (off_plane, "parabola trim selector is off its basis"),
+    ] {
+        assert_eq!(step_validate(&text).unwrap(), 38);
+        let err = step_import(&text).unwrap_err().to_string();
+        assert!(err.contains(expected), "{err}");
+    }
+}
+
+#[test]
+fn parabola_trim_behind_single_3d_surface_curve_keeps_its_range_and_sense() {
+    let direct = include_str!("fixtures/parabolic-edge-trim-sheet.step");
+    let wrapped =
+        direct.replace("#16=EDGE_CURVE('',#8,#9,#12,.T.);", "#39=SURFACE_CURVE('',#12,(#23),.CURVE_3D.);\n#16=EDGE_CURVE('',#8,#9,#39,.T.);");
+    let shortened = wrapped
+        .replace("#10=CARTESIAN_POINT('',(1.,-2.,0.));", "#10=CARTESIAN_POINT('',(0.25,-1.,0.));")
+        .replace("#11=CARTESIAN_POINT('',(1.,2.,0.));", "#11=CARTESIAN_POINT('',(0.25,1.,0.));")
+        .replace(
+            "#12=TRIMMED_CURVE('',#5,(#10),(#11),.T.,.CARTESIAN.);",
+            "#12=TRIMMED_CURVE('',#5,(PARAMETER_VALUE(-1.),#10),(#11),.T.,.CARTESIAN.);",
+        );
+    let flipped_sense =
+        wrapped.replace("#12=TRIMMED_CURVE('',#5,(#10),(#11),.T.,.CARTESIAN.);", "#12=TRIMMED_CURVE('',#5,(#10),(#11),.F.,.CARTESIAN.);");
+    assert_ne!(wrapped, direct);
+    assert_ne!(shortened, wrapped);
+    assert_ne!(flipped_sense, wrapped);
+    for source in [&wrapped, &shortened, &flipped_sense] {
+        assert_eq!(step_validate(source).unwrap(), 39);
+    }
+    let area = |src| {
+        let parsed = step_import(src).unwrap();
+        let [sheet] = parsed.bodies.as_slice() else { panic!("expected one open sheet") };
+        assert!(parsed.warnings.is_empty() && !sheet.closed);
+        assert_eq!((sheet.body.face_count(), sheet.body.edge_count(), sheet.body.vertex_count()), (1, 2, 2));
+        measure::measure(&sheet.body).unwrap().area
+    };
+    let measured = area(&wrapped);
+    assert!((measured - 8.0 / 3.0).abs() < 4e-4);
+    assert_eq!(measured, area(direct));
+    for (source, message) in [(shortened, "outside its declared trim interval"), (flipped_sense, "trim sense disagrees")] {
+        match step_import(&source) {
+            Ok(result) => panic!("3D wrapper accepted a conflicting trim: {message}; bodies={}", result.bodies.len()),
+            Err(error) => assert!(error.to_string().contains(message), "{error}"),
+        }
+    }
+}
+
+#[test]
+fn parabola_parameter_master_must_not_silently_widen_its_authored_interval() {
+    let direct = include_str!("fixtures/parabolic-edge-trim-sheet.step");
+    // These selector copies are distinct from actual edge vertices #6/#7.
+    // Remove only the now-unreferenced copies.
+    let parameterized = |first: &str, last: &str, sense: &str| {
+        direct.replace("#10=CARTESIAN_POINT('',(1.,-2.,0.));\n", "").replace("#11=CARTESIAN_POINT('',(1.,2.,0.));\n", "").replace(
+            "#12=TRIMMED_CURVE('',#5,(#10),(#11),.T.,.CARTESIAN.);",
+            &format!("#12=TRIMMED_CURVE('',#5,(PARAMETER_VALUE({first})),(PARAMETER_VALUE({last})),{sense},.PARAMETER.);"),
+        )
+    };
+    let forward = parameterized("-1.", "1.", ".T.");
+    let reversed = parameterized("1.", "-1.", ".F.").replace("#16=EDGE_CURVE('',#8,#9,#12,.T.);", "#16=EDGE_CURVE('',#8,#9,#12,.F.);");
+    // Parabola u is dimensionless: P(u)=C+F(u² x+2u y). The part's angle unit
+    // must not rescale u. Ensure the alternate context really decodes degrees.
+    let degrees = forward.replace(
+        "#30=(NAMED_UNIT(*)PLANE_ANGLE_UNIT($,.RADIAN.));",
+        "#30=(CONVERSION_BASED_UNIT('DEGREE',#40)NAMED_UNIT(#39)PLANE_ANGLE_UNIT());\n#39=DIMENSIONAL_EXPONENTS(0.,0.,0.,0.,0.,0.,0.);\n#40=PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(0.017453292519943295),#41);\n#41=(NAMED_UNIT(*)PLANE_ANGLE_UNIT($,.RADIAN.));",
+    );
+    assert_ne!(forward, direct);
+    assert_ne!(forward, reversed);
+    assert_ne!(forward, degrees);
+    // This specific fixture has no '#' inside STEP strings. After removing
+    // duplicate selector entities #10/#11, shift every later definition AND
+    // reference in the exchange together to satisfy dense-ID validation.
+    let dense = |source: &str| {
+        let mut output = String::with_capacity(source.len());
+        let mut tail = source;
+        while let Some(at) = tail.find('#') {
+            output.push_str(&tail[..=at]);
+            tail = &tail[at + 1..];
+            let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
+            let id = tail[..digits].parse::<usize>().expect("numeric fixture entity ID");
+            assert!(!matches!(id, 10 | 11), "removed selector must not be referenced");
+            output.push_str(&(id - if id > 11 { 2 } else { 0 }).to_string());
+            tail = &tail[digits..];
+        }
+        output.push_str(tail);
+        output
+    };
+    let (forward, reversed, degrees) = (dense(&forward), dense(&reversed), dense(&degrees));
+    let exchange = p21::parse(&degrees).unwrap();
+    let context = context_units(&exchange, Some(25), &mut Default::default());
+    assert!(!context.dimension_conflict);
+    assert!((context.ang - PI / 180.).abs() < 1e-15);
+
+    let area = |source: &str, entities| {
+        assert_eq!(step_validate(source).unwrap(), entities);
+        let result = step_import(source).unwrap();
+        let [sheet] = result.bodies.as_slice() else { panic!("expected one open parabola sheet") };
+        assert!(result.warnings.is_empty() && !sheet.closed);
+        assert_eq!((sheet.body.face_count(), sheet.body.edge_count(), sheet.body.vertex_count()), (1, 2, 2));
+        let measured = measure::measure(&sheet.body).unwrap().area;
+        assert!((measured - 8.0 / 3.0).abs() < 4e-4);
+        measured
+    };
+    let baseline = area(direct, 38);
+    for (source, count) in [(&forward, 36), (&reversed, 36), (&degrees, 39)] {
+        assert!((area(source, count) - baseline).abs() < 1e-9);
+    }
+
+    let narrow = dense(&parameterized("-0.5", "0.5", ".T."));
+    assert_ne!(narrow, forward);
+    assert_eq!(step_validate(&narrow).unwrap(), 36);
+
+    // This time the topological vertices really are the endpoints of the
+    // narrower interval. A nominal half-parameter cap has one eighth area.
+    let matched_narrow = narrow
+        .replace("#6=CARTESIAN_POINT('',(1.,-2.,0.));", "#6=CARTESIAN_POINT('',(0.25,-1.,0.));")
+        .replace("#7=CARTESIAN_POINT('',(1.,2.,0.));", "#7=CARTESIAN_POINT('',(0.25,1.,0.));");
+    assert_ne!(matched_narrow, narrow);
+    assert_eq!(step_validate(&matched_narrow).unwrap(), 36);
+    let imported = step_import(&matched_narrow).unwrap();
+    let [cap] = imported.bodies.as_slice() else { panic!("expected one matched narrow cap") };
+    assert!(imported.warnings.is_empty() && !cap.closed);
+    assert_eq!((cap.body.face_count(), cap.body.edge_count(), cap.body.vertex_count()), (1, 2, 2));
+    assert!((measure::measure(&cap.body).unwrap().area - 1.0 / 3.0).abs() < 4e-4);
+    match step_import(&narrow) {
+        Ok(_) => {
+            // The defect is a genuinely imported full-width cap, not a parse,
+            // rooting, topology, warning, or tolerance-path failure.
+            let measured = area(&narrow, 36);
+            assert!((measured - baseline).abs() < 1e-9);
+            panic!("direct PARAMETER parabola silently widened the narrower trim: area={measured:.12} mm^2");
+        }
+        Err(error) => {
+            let reason = error.to_string();
+            assert!(reason.contains("parabola") && reason.contains("outside its declared trim interval"), "{reason}");
+        }
+    }
+}
+
+#[test]
+fn hyperbola_parameter_master_must_not_silently_widen_its_authored_interval() {
+    // Fresh rooted AP214 exchange, with dense IDs. The second edge is the
+    // closing vertical chord, independently joining the same two vertices.
+    let cap = |extent_x: f64, extent_y: f64, parameter: f64| {
+        format!(
+            "{HEAD}#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=DIRECTION('',(0.,0.,1.));
+#3=DIRECTION('',(1.,0.,0.));
+#4=AXIS2_PLACEMENT_3D('',#1,#2,#3);
+#5=HYPERBOLA('',#4,4.,4.);
+#6=CARTESIAN_POINT('',({extent_x:.16E},{:.16E},0.));
+#7=CARTESIAN_POINT('',({extent_x:.16E},{extent_y:.16E},0.));
+#8=VERTEX_POINT('',#6);
+#9=VERTEX_POINT('',#7);
+#10=TRIMMED_CURVE('',#5,(PARAMETER_VALUE({:.16E})),(PARAMETER_VALUE({parameter:.16E})),.T.,.PARAMETER.);
+#11=DIRECTION('',(0.,-1.,0.));
+#12=VECTOR('',#11,1.);
+#13=LINE('',#7,#12);
+#14=EDGE_CURVE('',#8,#9,#10,.T.);
+#15=EDGE_CURVE('',#9,#8,#13,.T.);
+#16=ORIENTED_EDGE('',*,*,#14,.T.);
+#17=ORIENTED_EDGE('',*,*,#15,.T.);
+#18=EDGE_LOOP('',(#16,#17));
+#19=FACE_OUTER_BOUND('',#18,.T.);
+#20=ADVANCED_FACE('',(#19),#21,.F.);
+#21=PLANE('',#4);
+#22=OPEN_SHELL('',(#20));
+#23=SHELL_BASED_SURFACE_MODEL('Hyperbola parameter cap',(#22));
+#24=SHAPE_REPRESENTATION('',(#23),#25);
+#25=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#26))GLOBAL_UNIT_ASSIGNED_CONTEXT((#27,#28))REPRESENTATION_CONTEXT('',''));
+#26=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-6),#27,'','');
+#27=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#28=(NAMED_UNIT(*)PLANE_ANGLE_UNIT($,.RADIAN.));
+#29=APPLICATION_CONTEXT('configuration controlled 3d designs of mechanical parts and assemblies');
+#30=PRODUCT_CONTEXT('',#29,'mechanical');
+#31=PRODUCT('HYPERBOLA-PARAMETER','Hyperbola parameter','',(#30));
+#32=PRODUCT_DEFINITION_FORMATION('','',#31);
+#33=PRODUCT_DEFINITION_CONTEXT('part definition',#29,'design');
+#34=PRODUCT_DEFINITION('design','',#32,#33);
+#35=PRODUCT_DEFINITION_SHAPE('','',#34);
+#36=SHAPE_DEFINITION_REPRESENTATION(#35,#24);
+{TAIL}",
+            -extent_y, -parameter
+        )
+    };
+
+    let wide_parameter = std::f64::consts::LN_2;
+    let narrow_parameter = 1.5_f64.ln();
+    let wide = cap(5.0, 3.0, wide_parameter);
+    let matched_narrow = cap(13.0 / 3.0, 5.0 / 3.0, narrow_parameter);
+    let mismatched = cap(5.0, 3.0, narrow_parameter);
+    for source in [&wide, &matched_narrow, &mismatched] {
+        assert_eq!(step_validate(source).unwrap(), 36);
+    }
+    let area = |source: &str| {
+        let imported = step_import(source).unwrap();
+        let [sheet] = imported.bodies.as_slice() else { panic!("expected one open hyperbola sheet") };
+        assert!(imported.warnings.is_empty() && !sheet.closed);
+        assert_eq!((sheet.body.face_count(), sheet.body.edge_count(), sheet.body.vertex_count()), (1, 2, 2));
+        measure::measure(&sheet.body).unwrap().area
+    };
+    // For x=4 cosh(u), y=4 sinh(u), integrate the gap to the chord
+    // x=4 cosh(t) over y∈[-4 sinh(t), 4 sinh(t)].
+    let expected_wide = 15.0 - 16.0 * wide_parameter;
+    let expected_narrow = 65.0 / 9.0 - 16.0 * narrow_parameter;
+    let wide_area = area(&wide);
+    assert!((wide_area - expected_wide).abs() < 1.5e-3);
+    assert!((area(&matched_narrow) - expected_narrow).abs() < 1.5e-3);
+
+    match step_import(&mismatched) {
+        Ok(_) => {
+            // Gate the intended old failure on an actual warning-free,
+            // geometrically wide cap, not a merely different import.
+            let measured = area(&mismatched);
+            assert!((measured - wide_area).abs() < 1e-9);
+            panic!("direct PARAMETER hyperbola silently widened the narrower trim: area={measured:.12} mm^2");
+        }
+        Err(error) => {
+            let message = error.to_string();
+            assert!(message.contains("hyperbola edge vertex lies outside its declared trim interval"), "{message}");
+        }
+    }
+}
