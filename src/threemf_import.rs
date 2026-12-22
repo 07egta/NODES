@@ -14,7 +14,7 @@ const MODEL_PATH: &str = "3D/3dmodel.model";
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 const MAX_RELS: usize = 256 * 1024;
 const MAX_ENTRIES: usize = 4096;
-const MAX_OBJECTS: usize = 4096;
+pub(crate) const MAX_RESOURCES: usize = 4096;
 const MAX_COMPONENTS: usize = 100_000;
 const MAX_INSTANCE_VISITS: usize = 100_000;
 const MAX_COMPONENT_DEPTH: usize = 64;
@@ -554,7 +554,7 @@ fn parse_model(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<Mesh> {
                     ("model", "build") if resources && !build => build = true,
                     ("resources", "object") | ("resources", "basematerials") => {
                         let resource = id(&attributes, "id")?;
-                        if resource == 0 || ids.len() >= MAX_OBJECTS || !ids.insert(resource) {
+                        if resource == 0 || ids.len() >= MAX_RESOURCES || !ids.insert(resource) {
                             return Err(BAD_XML.into());
                         }
                         if name.local_name == "object" {
