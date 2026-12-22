@@ -109,7 +109,8 @@ fn split_glb(bytes: &[u8]) -> Result<(&[u8], Option<&[u8]>)> {
     ))
 }
 
-fn base64_decode(text: &str, maximum: usize) -> Result<Vec<u8>> {
+fn base64_decode(text: &str, maximum: usize, cancel: &dyn Fn() -> bool) -> Result<Vec<u8>> {
+    checkpoint(cancel)?;
     let bytes = text.as_bytes();
     if !bytes.len().is_multiple_of(4) {
         return Err(fail("base64 の長さが不正です"));
@@ -133,6 +134,9 @@ fn base64_decode(text: &str, maximum: usize) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(size);
     let bad = || fail("base64 が不正です");
     for (i, group) in bytes.as_chunks::<4>().0.iter().enumerate() {
+        if i % 4096 == 0 {
+            checkpoint(cancel)?;
+        }
         let last = i + 1 == bytes.len() / 4;
         let a = digit(group[0]).ok_or_else(bad)?;
         let b = digit(group[1]).ok_or_else(bad)?;
@@ -154,6 +158,7 @@ fn base64_decode(text: &str, maximum: usize) -> Result<Vec<u8>> {
         let d = digit(group[3]).ok_or_else(bad)?;
         out.push((c << 6) | d);
     }
+    checkpoint(cancel)?;
     Ok(out)
 }
 
@@ -212,8 +217,12 @@ impl Document {
         } else {
             (bytes, None)
         };
+        // JSON parsing itself is not interruptible; request cancellation is
+        // checked before it starts and immediately after it completes.
+        checkpoint(cancel)?;
         let doc: Value = serde_json::from_slice(source)
             .map_err(|error| fail(&format!("JSON を解析できません: {error}")))?;
+        checkpoint(cancel)?;
         let mut buffers = Vec::new();
         let mut total = 0usize;
         let mut used_bin = false;
@@ -241,7 +250,7 @@ impl Document {
                         .strip_prefix("data:application/octet-stream;base64,")
                         .or_else(|| uri.strip_prefix("data:application/gltf-buffer;base64,"))
                     {
-                        base64_decode(encoded, len)?
+                        base64_decode(encoded, len, cancel)?
                     } else if uri.starts_with("data:") {
                         return Err(fail("未対応のデータ URI です"));
                     } else {
@@ -250,6 +259,7 @@ impl Document {
                 }
                 None => return Err(fail("バッファ URI がありません")),
             };
+            checkpoint(cancel)?;
             if data.len() != len {
                 return Err(fail("バッファの byteLength と実長が異なります"));
             }
@@ -259,11 +269,21 @@ impl Document {
         if bin.is_some() && !used_bin {
             return Err(fail("未参照の BIN チャンクです"));
         }
-        Self::from_parts(doc, buffers)
+        checkpoint(cancel)?;
+        Self::from_parts_with(doc, buffers, cancel)
     }
 
     /// Construct a document from resolved buffers and its original JSON.
     pub fn from_parts(json: Value, buffers: Vec<Vec<u8>>) -> Result<Self> {
+        Self::from_parts_with(json, buffers, &|| false)
+    }
+
+    fn from_parts_with(
+        json: Value,
+        buffers: Vec<Vec<u8>>,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Self> {
+        checkpoint(cancel)?;
         if json["asset"]["version"] != "2.0" {
             return Err(fail("glTF 2.0 のみ対応しています"));
         }
@@ -278,6 +298,7 @@ impl Document {
         }
         let mut total = 0usize;
         for (descriptor, bytes) in descriptors.iter().zip(&buffers) {
+            checkpoint(cancel)?;
             if bytes.is_empty()
                 || integer(&descriptor["byteLength"])? != bytes.len()
                 || bytes.len() > LIMIT - total
@@ -288,11 +309,14 @@ impl Document {
         }
         let result = Self { json, buffers };
         for view in array(&result.json, "bufferViews")? {
+            checkpoint(cancel)?;
             result.view(view)?;
         }
         for accessor in array(&result.json, "accessors")? {
+            checkpoint(cancel)?;
             result.accessor(accessor)?;
         }
+        checkpoint(cancel)?;
         Ok(result)
     }
 
@@ -790,7 +814,7 @@ impl Document {
             );
             nodes.push(json!({"mesh":body,"name":format!("Body {}",body+1)}));
         }
-        Self::from_parts(
+        Self::from_parts_with(
             json!({
                 "asset":{"version":"2.0","generator":"NODES"},
                 "scene":0,"scenes":[{"nodes":(0..nodes.len()).collect::<Vec<_>>()}],
@@ -798,6 +822,7 @@ impl Document {
                 "bufferViews":views,"accessors":accessors
             }),
             vec![bin],
+            cancel,
         )
     }
 
