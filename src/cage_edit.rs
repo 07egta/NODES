@@ -381,6 +381,24 @@ impl CageEdit {
         self.wait_primary_release &= primary_down;
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_select_cage_vertex(&mut self, node: NodeId, source: NodeId, vertex: usize) {
+        *self = Self {
+            node: Some(node),
+            source: Some(source),
+            selected: BTreeSet::from([vertex]),
+            ..Default::default()
+        };
+    }
+
+    /// Retire an uncommitted preview drag when the file picker takes the viewport.
+    pub(crate) fn cover_with_file_picker(&mut self, primary_down: bool) {
+        self.dragging = false;
+        self.offset = [0.; 3];
+        self.wait_primary_release |= primary_down;
+        self.block_viewport_input = true;
+    }
+
     /// The overlay for the viewport, when a ケージ編集 node is being edited and has a result.
     pub fn overlay(
         &mut self,
@@ -1251,6 +1269,68 @@ mod pick_tests {
         assert!(matches!(
             edits.as_slice(),
             [EditOp::Move { verts, d, .. }] if verts.as_slice() == [3, 4] && *d == [22., 0., 0.]
+        ));
+    }
+
+    #[test]
+    fn file_picker_cancels_uncommitted_cage_drag_and_owns_its_release() {
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::SubdCylinderCage, [0., 0.]).unwrap();
+        let id = graph.add(NodeKind::SubdCageEdit, [180., 0.]).unwrap();
+        graph.connect(source, id, "cage").unwrap();
+        let cage = Arc::new(Cage::cylinder_cage(8., 20., 8, 5, 0.2, &|| false).unwrap());
+        let evaluation = cage_result(id, vec![0], cage);
+        let mut edit = CageEdit {
+            node: Some(id),
+            source: Some(source),
+            selected: BTreeSet::from([0]),
+            ..Default::default()
+        };
+        edit.handle(
+            vec![CageEvent::Drag([12., 0., 0.]), CageEvent::DragEnd],
+            &mut graph,
+            Some(&evaluation),
+        );
+        let already_committed = graph.clone();
+        edit.handle(
+            vec![CageEvent::Drag([40., -12., 0.])],
+            &mut graph,
+            Some(&evaluation),
+        );
+        assert_eq!(graph, already_committed, "a held drag is preview only");
+        assert_eq!(edit.offset, [40., -12., 0.]);
+        edit.cover_with_file_picker(true);
+        assert!(!edit.dragging);
+        assert_eq!(edit.offset, [0.; 3]);
+        edit.handle(
+            vec![CageEvent::Drag([80., 20., 0.]), CageEvent::DragEnd],
+            &mut graph,
+            Some(&evaluation),
+        );
+        for still_down in [true, false] {
+            // The picker may close before the old button is released. Drop
+            // any stale delta, including the first release repaint.
+            edit.begin_viewport_frame(still_down);
+            edit.handle(
+                vec![CageEvent::Drag([80., 20., 0.]), CageEvent::DragEnd],
+                &mut graph,
+                Some(&evaluation),
+            );
+        }
+        assert_eq!(graph, already_committed);
+        assert_eq!(edit.selected, BTreeSet::from([0]));
+        edit.begin_viewport_frame(true);
+        edit.handle(
+            vec![CageEvent::Drag([29., -5., 0.]), CageEvent::DragEnd],
+            &mut graph,
+            Some(&evaluation),
+        );
+        let ops = parse_edits(&graph.node(id).unwrap().script).unwrap();
+        assert!(matches!(
+            ops.as_slice(),
+            [EditOp::Move { verts: prior, d: a, .. }, EditOp::Move { verts: fresh, d: b, .. }]
+                if prior.as_slice() == [0] && *a == [12., 0., 0.]
+                    && fresh.as_slice() == [0] && *b == [29., -5., 0.]
         ));
     }
 
