@@ -103,6 +103,153 @@ fn storage_error_does_not_abandon_a_valid_slot() {
 }
 
 #[test]
+fn read_only_verified_fallback_rotates_when_changed_snapshot_replaces_it() {
+    let root = Scratch::new();
+    let legacy = root.0.join("recovery.morph");
+    let mut slot = RecoverySlot::new(&legacy).unwrap();
+    let first = project("First", 3.);
+    let second = project("Second", 5.);
+    let third = project("Third", 9.);
+    let fourth = project("Fourth", 11.);
+    slot.save(&first).unwrap();
+    slot.save(&second).unwrap();
+    let old_latest = slot.path().to_path_buf();
+    let old_previous = old_latest.with_file_name("previous.morph");
+    let old_files = [
+        old_latest.clone(),
+        old_previous.clone(),
+        old_latest.with_extension("morph.checksum"),
+        old_previous.with_extension("morph.checksum"),
+    ];
+    let before = old_files.each_ref().map(|path| fs::read(path).unwrap());
+    let permissions = fs::metadata(&old_previous).unwrap().permissions();
+    let mut readonly = permissions.clone();
+    readonly.set_readonly(true);
+    fs::set_permissions(&old_previous, readonly).unwrap();
+
+    let result = slot.save_rotating(&third);
+    let preserved_readonly = fs::metadata(&old_previous)
+        .unwrap()
+        .permissions()
+        .readonly();
+    // Restore the attribute even if the rotation unexpectedly failed, so the
+    // temporary fixture can always be cleaned up (especially on Windows).
+    fs::set_permissions(&old_previous, permissions).unwrap();
+
+    assert!(
+        result.unwrap(),
+        "the changed snapshot must move to a new slot"
+    );
+    assert!(
+        preserved_readonly,
+        "rotation must not rewrite the old fallback"
+    );
+    assert_ne!(slot.path(), old_latest.as_path());
+    assert_eq!(persistence::load_recovery(&old_latest).unwrap(), second);
+    assert_eq!(persistence::load_recovery(&old_previous).unwrap(), first);
+    for (path, bytes) in old_files.iter().zip(before) {
+        assert_eq!(fs::read(path).unwrap(), bytes);
+    }
+    assert_eq!(persistence::load_recovery(slot.path()).unwrap(), third);
+
+    let rotated = slot.path().to_path_buf();
+    assert!(!slot.save_rotating(&fourth).unwrap());
+    assert_eq!(slot.path(), rotated.as_path());
+    assert_eq!(persistence::load_recovery(slot.path()).unwrap(), fourth);
+    assert_eq!(
+        persistence::load_recovery(&rotated.with_file_name("previous.morph")).unwrap(),
+        third
+    );
+    let candidates = persistence::list_recovery_paths(&legacy).unwrap();
+    assert!(candidates.contains(&old_latest));
+    assert!(candidates.contains(&old_previous));
+    assert!(candidates.contains(&rotated));
+    slot.clear().unwrap();
+    for path in old_files {
+        assert!(!path.exists());
+    }
+    assert!(!rotated.exists());
+}
+
+#[test]
+fn unchanged_snapshot_keeps_slot_with_read_only_verified_fallback() {
+    let root = Scratch::new();
+    let legacy = root.0.join("recovery.morph");
+    let mut slot = RecoverySlot::new(&legacy).unwrap();
+    let first = project("First", 3.);
+    let second = project("Second", 5.);
+    slot.save(&first).unwrap();
+    slot.save(&second).unwrap();
+    let old_latest = slot.path().to_path_buf();
+    let old_previous = old_latest.with_file_name("previous.morph");
+    let latest_bytes = fs::read(&old_latest).unwrap();
+    let previous_bytes = fs::read(&old_previous).unwrap();
+    let permissions = fs::metadata(&old_previous).unwrap().permissions();
+    let mut readonly = permissions.clone();
+    readonly.set_readonly(true);
+    fs::set_permissions(&old_previous, readonly).unwrap();
+
+    let result = slot.save_rotating(&second);
+    let preserved_readonly = fs::metadata(&old_previous)
+        .unwrap()
+        .permissions()
+        .readonly();
+    fs::set_permissions(&old_previous, permissions).unwrap();
+
+    assert!(
+        !result.unwrap(),
+        "unchanged snapshot does not replace the fallback"
+    );
+    assert!(preserved_readonly);
+    assert_eq!(slot.path(), old_latest.as_path());
+    assert_eq!(fs::read(&old_latest).unwrap(), latest_bytes);
+    assert_eq!(fs::read(&old_previous).unwrap(), previous_bytes);
+    assert_eq!(persistence::load_recovery(&old_latest).unwrap(), second);
+    assert_eq!(persistence::load_recovery(&old_previous).unwrap(), first);
+    slot.clear().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn read_only_fallback_symlink_is_not_followed_or_rotated() {
+    let root = Scratch::new();
+    let legacy = root.0.join("recovery.morph");
+    let mut slot = RecoverySlot::new(&legacy).unwrap();
+    let first = project("First", 3.);
+    let second = project("Second", 5.);
+    let third = project("Third", 9.);
+    slot.save(&first).unwrap();
+    slot.save(&second).unwrap();
+    let current = slot.path().to_path_buf();
+    let fallback = current.with_file_name("previous.morph");
+    let target = root.0.join("readonly-target.morph");
+    let first_bytes = fs::read(&fallback).unwrap();
+    fs::rename(&fallback, &target).unwrap();
+    let permissions = fs::metadata(&target).unwrap().permissions();
+    let mut readonly = permissions.clone();
+    readonly.set_readonly(true);
+    fs::set_permissions(&target, readonly).unwrap();
+    std::os::unix::fs::symlink(&target, &fallback).unwrap();
+
+    let result = slot.save_rotating(&third);
+    fs::set_permissions(&target, permissions).unwrap();
+
+    assert!(result.is_err());
+    assert_eq!(slot.path(), current.as_path());
+    assert_eq!(fs::read(&target).unwrap(), first_bytes);
+    assert_eq!(persistence::load_recovery(&current).unwrap(), second);
+    assert!(
+        fs::symlink_metadata(&fallback)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    slot.clear().unwrap();
+    assert!(fs::symlink_metadata(&fallback).is_err());
+    assert!(target.exists());
+}
+
+#[test]
 fn older_recovery_is_marked_but_remains_selectable() {
     let root = Scratch::new();
     let legacy = root.0.join("recovery.morph");
