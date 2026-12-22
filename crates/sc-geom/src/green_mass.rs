@@ -322,8 +322,13 @@ fn project(chart: &Chart<'_>, target: P3, guess: [f64; 2], work: &mut Work<'_>) 
         }
         let candidate = chart.eval(next, work)?;
         let d = len(sub(target, candidate.p));
-        // Once on the surface, stop as soon as rounding stops the improvement.
-        if distance <= 1e-9 * chart.size && d >= distance {
+        // Once on the surface, stop as soon as rounding stops the improvement. The floor is
+        // rounding rather than a caller's tolerance: `SurfaceIntersection::solve` accepts a point
+        // only when it lies within `1e-9 * size` of both surfaces, and a projection that stopped
+        // at that same distance would leave that residual on the threshold, so the solve would
+        // fail at scattered parameters and the trim curve would revert there to the leader chord,
+        // which is orders coarser and not continuous with the solved points.
+        if distance <= 1e-12 * chart.size && d >= distance {
             break;
         }
         uv = next;
