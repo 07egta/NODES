@@ -365,15 +365,14 @@ pub(crate) fn script_project_changed(ctx: &egui::Context) {
         let widgets = std::mem::take(&mut edits.widgets);
         edits.revision = edits.revision.wrapping_add(1);
         edits.buffers.clear();
-        let retired: Vec<_> = widgets
+        widgets
             .into_keys()
             .map(|id| script_widget_id(revision, id))
-            .collect();
-        for &id in &retired {
-            data.remove::<egui::text_edit::TextEditState>(id);
-        }
-        retired
+            .collect::<Vec<_>>()
     });
+    for &id in &retired {
+        crate::app::ime_discard_id(ctx, id);
+    }
     release_retired_script_focus(ctx, &retired);
 }
 
@@ -440,15 +439,14 @@ pub(crate) fn script_graph_restored(
             edits.widgets.remove(id);
             edits.buffers.remove(id);
         }
-        let retired: Vec<_> = removed
+        removed
             .into_iter()
             .map(|id| script_widget_id(revision, id))
-            .collect();
-        for &id in &retired {
-            data.remove::<egui::text_edit::TextEditState>(id);
-        }
-        retired
+            .collect::<Vec<_>>()
     });
+    for &id in &retired {
+        crate::app::ime_discard_id(ctx, id);
+    }
     release_retired_script_focus(ctx, &retired);
 }
 
@@ -471,6 +469,20 @@ pub(crate) fn apply_valid_script_drafts(
     ctx: &egui::Context,
     graph: &mut nodes::model::Graph,
 ) -> bool {
+    let Some(revision) = ctx.data(|data| {
+        data.get_temp::<ScriptEditDocument>(script_edits_key())
+            .map(|edits| edits.revision)
+    }) else {
+        return false;
+    };
+    // A focused composition keeps its preedit outside the committed draft. Do
+    // not publish even an older draft for that node until composition finishes.
+    let composing: std::collections::BTreeSet<_> = graph
+        .nodes
+        .iter()
+        .filter(|node| crate::app::ime_composing(ctx, script_widget_id(revision, node.id)))
+        .map(|node| node.id)
+        .collect();
     ctx.data_mut(|data| {
         let edits = data.get_temp_mut_or_default::<ScriptEditDocument>(script_edits_key());
         if edits.buffers.is_empty() {
@@ -479,7 +491,7 @@ pub(crate) fn apply_valid_script_drafts(
         let max = nodes::gcode_job::MAX_SCRIPT_BYTES.min(nodes::script::MAX_SCRIPT_BYTES);
         let mut changed = false;
         for node in &mut graph.nodes {
-            if edits.widgets.get(&node.id) != Some(&node.kind) {
+            if edits.widgets.get(&node.id) != Some(&node.kind) || composing.contains(&node.id) {
                 continue;
             }
             let valid = edits.buffers.get(&node.id).is_some_and(|(draft, base)| {
@@ -518,17 +530,25 @@ pub fn script_editor(ui: &mut egui::Ui, graph: &mut nodes::model::Graph, id: nod
     }
     // A project must also satisfy Graph::validate's persisted node script cap.
     let max_bytes = nodes::gcode_job::MAX_SCRIPT_BYTES.min(nodes::script::MAX_SCRIPT_BYTES);
-    let response = ui.add(
-        egui::TextEdit::multiline(&mut buffer)
-            .id(script_widget_id(revision, id))
-            .code_editor()
-            .desired_rows(5)
-            .desired_width(f32::INFINITY)
-            // Keep one extra character so an oversized ASCII paste cannot be
-            // silently committed as a valid but incomplete script.
-            .char_limit(max_bytes + 1),
-    );
-    let mut apply = response.lost_focus();
+    let widget_id = script_widget_id(revision, id);
+    let (response, committed) =
+        crate::app::ime_multiline(ui, widget_id, &buffer, |ui, text, id| {
+            ui.add(
+                egui::TextEdit::multiline(text)
+                    .id(id)
+                    .code_editor()
+                    .desired_rows(5)
+                    .desired_width(f32::INFINITY)
+                    // Keep one extra character so an oversized ASCII paste cannot be
+                    // silently committed as a valid but incomplete script.
+                    .char_limit(max_bytes + 1),
+            )
+        });
+    if let Some(text) = committed {
+        buffer = text;
+    }
+    let composing = crate::app::ime_composing(ui.ctx(), widget_id);
+    let mut apply = response.lost_focus() && !composing;
     if ui.button("適用").clicked() {
         apply = true;
     }
@@ -537,7 +557,7 @@ pub fn script_editor(ui: &mut egui::Ui, graph: &mut nodes::model::Graph, id: nod
             theme::error(),
             format!("Gコードの文章は {max_bytes} バイトまでです。以前の文章を保持しています。"),
         );
-    } else if apply && buffer != node.script {
+    } else if apply && !composing && buffer != node.script {
         node.script = buffer.clone();
         base = buffer.clone();
     }
@@ -868,6 +888,20 @@ mod paste_limit_tests {
         })
     }
 
+    fn key(key: Key, modifiers: Modifiers) -> Event {
+        Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    fn ime(event: egui::ImeEvent) -> Event {
+        Event::Ime(event)
+    }
+
     #[test]
     fn oversized_ascii_paste_does_not_commit_its_valid_prefix_on_blur() {
         let mut editor = Editor::new(NodeKind::GcodeStart);
@@ -975,5 +1009,76 @@ mod paste_limit_tests {
         editor.paste(input, valid.clone());
         editor.click(outside);
         assert!(editor.text() == valid, "expected exact, byte-limit script");
+    }
+
+    #[test]
+    fn ime_cancel_discards_preedit_and_keeps_focus_without_publishing() {
+        let mut editor = Editor::new(NodeKind::GcodeStart);
+        let painted = editor.frame(vec![]);
+        let widget = rendered_script_widget_id(&editor.ctx, editor.id).unwrap();
+        let input = position(&painted, ORIGINAL).unwrap();
+        editor.click(input);
+        assert_eq!(editor.ctx.memory(|memory| memory.focused()), Some(widget));
+
+        editor.frame(vec![
+            ime(egui::ImeEvent::Enabled),
+            ime(egui::ImeEvent::Preedit("にほん".into())),
+        ]);
+        assert_eq!(editor.text(), ORIGINAL);
+        assert!(!apply_valid_script_drafts(&editor.ctx, &mut editor.graph));
+
+        editor.frame(vec![
+            key(Key::Escape, Modifiers::NONE),
+            ime(egui::ImeEvent::Preedit(String::new())),
+            ime(egui::ImeEvent::Disabled),
+        ]);
+        assert_eq!(editor.text(), ORIGINAL);
+        assert_eq!(editor.ctx.memory(|memory| memory.focused()), Some(widget));
+        assert!(!apply_valid_script_drafts(&editor.ctx, &mut editor.graph));
+        assert_eq!(editor.text(), ORIGINAL);
+    }
+
+    #[test]
+    fn ime_composition_defers_save_and_commit_enter_does_not_insert_newline() {
+        let mut editor = Editor::new(NodeKind::GcodeStart);
+        let painted = editor.frame(vec![]);
+        let widget = rendered_script_widget_id(&editor.ctx, editor.id).unwrap();
+        let input = position(&painted, ORIGINAL).unwrap();
+        editor.click(input);
+        assert_eq!(editor.ctx.memory(|memory| memory.focused()), Some(widget));
+
+        // Leave a committed, unapplied draft in the editor.
+        editor.frame(vec![
+            key(Key::A, Modifiers::COMMAND | Modifiers::CTRL),
+            Event::Paste("; 変更".into()),
+        ]);
+        assert_eq!(editor.text(), ORIGINAL);
+
+        // A save during composition must not publish even the older committed draft.
+        editor.frame(vec![
+            ime(egui::ImeEvent::Enabled),
+            ime(egui::ImeEvent::Preedit("にほん".into())),
+        ]);
+        assert!(!apply_valid_script_drafts(&editor.ctx, &mut editor.graph));
+        assert_eq!(editor.text(), ORIGINAL);
+
+        // Conversion Enter is not a text edit and must not add a newline.
+        editor.frame(vec![key(Key::Enter, Modifiers::NONE)]);
+        assert!(!apply_valid_script_drafts(&editor.ctx, &mut editor.graph));
+        assert_eq!(editor.text(), ORIGINAL);
+
+        // Commit text arrives with the OS conversion Enter; still unapplied, no newline.
+        editor.frame(vec![
+            ime(egui::ImeEvent::Commit("日本".into())),
+            ime(egui::ImeEvent::Disabled),
+            key(Key::Enter, Modifiers::NONE),
+        ]);
+        assert_eq!(editor.text(), ORIGINAL);
+        assert_eq!(editor.ctx.memory(|memory| memory.focused()), Some(widget));
+
+        // Once composition is finished, the save hook publishes committed text only.
+        assert!(apply_valid_script_drafts(&editor.ctx, &mut editor.graph));
+        assert_eq!(editor.text(), "; 変更日本");
+        assert!(!editor.text().contains('\n'));
     }
 }

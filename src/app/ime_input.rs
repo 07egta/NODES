@@ -78,7 +78,11 @@ struct Draft {
 }
 
 pub(super) fn discard(ui: &mut egui::Ui, id: egui::Id) {
-    ui.data_mut(|data| {
+    discard_at(ui.ctx(), id);
+}
+
+pub(super) fn discard_at(ctx: &egui::Context, id: egui::Id) {
+    ctx.data_mut(|data| {
         data.remove::<Draft>(id.with("ime_draft"));
         data.remove::<egui::text_edit::TextEditState>(id);
     });
@@ -91,6 +95,52 @@ pub(super) fn singleline(
     ui: &mut egui::Ui,
     id: egui::Id,
     value: &str,
+    add: impl FnOnce(&mut egui::Ui, &mut String, egui::Id) -> egui::Response,
+) -> (egui::Response, Option<String>) {
+    text_field(ui, id, value, false, add)
+}
+
+/// Single-line sibling for `code_editor()` fields, preserving their Tab focus
+/// lock while applying the same IME guard as [`singleline`].
+pub(super) fn code_singleline(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    value: &str,
+    add: impl FnOnce(&mut egui::Ui, &mut String, egui::Id) -> egui::Response,
+) -> (egui::Response, Option<String>) {
+    text_field(ui, id, value, true, add)
+}
+
+/// Multiline sibling of [`singleline`] for code-editor script fields. Ordinary
+/// Enter, Tab and arrow keys keep their native TextEdit roles; IME terminal
+/// keys are isolated exactly as in the single-line field.
+pub(super) fn multiline(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    value: &str,
+    add: impl FnOnce(&mut egui::Ui, &mut String, egui::Id) -> egui::Response,
+) -> (egui::Response, Option<String>) {
+    text_field(ui, id, value, true, add)
+}
+
+/// True while `id` holds an active, focused IME composition draft. Used by
+/// deferred editors and save/departure hooks so they never publish mid-composition.
+pub(super) fn composing(ctx: &egui::Context, id: egui::Id) -> bool {
+    let frame = ctx.data(|data| {
+        data.get_temp::<Draft>(id.with("ime_draft"))
+            .map(|draft| draft.frame)
+    });
+    frame.is_some_and(|frame| {
+        ctx.memory(|memory| memory.has_focus(id))
+            && ctx.cumulative_frame_nr().saturating_sub(frame) <= 1
+    })
+}
+
+fn text_field(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    value: &str,
+    lock_tab: bool,
     add: impl FnOnce(&mut egui::Ui, &mut String, egui::Id) -> egui::Response,
 ) -> (egui::Response, Option<String>) {
     let frame = ui.ctx().cumulative_frame_nr();
@@ -157,10 +207,10 @@ pub(super) fn singleline(
             memory.set_focus_lock_filter(
                 id,
                 egui::EventFilter {
+                    tab: lock_tab,
                     horizontal_arrows: true,
                     vertical_arrows: true,
                     escape: true,
-                    ..Default::default()
                 },
             );
             if escape && !state.guarded {
@@ -309,14 +359,24 @@ mod tests {
         ctx: egui::Context,
         id: egui::Id,
         value: String,
+        multiline: bool,
     }
 
     impl Field {
         fn new() -> Self {
+            Self::with_mode(false)
+        }
+
+        fn new_multiline() -> Self {
+            Self::with_mode(true)
+        }
+
+        fn with_mode(multiline: bool) -> Self {
             let mut field = Self {
                 ctx: egui::Context::default(),
                 id: egui::Id::new("ime_test_field"),
                 value: "A".into(),
+                multiline,
             };
             field.run(vec![]);
             field
@@ -340,10 +400,15 @@ mod tests {
                 },
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        let (_, committed) =
+                        let (_, committed) = if self.multiline {
+                            multiline(ui, self.id, &self.value, |ui, text, id| {
+                                ui.add(egui::TextEdit::multiline(text).id(id))
+                            })
+                        } else {
                             singleline(ui, self.id, &self.value, |ui, text, id| {
                                 ui.add(egui::TextEdit::singleline(text).id(id))
-                            });
+                            })
+                        };
                         if let Some(text) = committed {
                             self.value = text;
                         }
@@ -401,5 +466,46 @@ mod tests {
         }]);
         field.run(vec![key(Key::Escape, false)]);
         assert!(!field.ctx.memory(|memory| memory.has_focus(field.id)));
+    }
+
+    #[test]
+    fn native_multiline_ime_commit_enter_does_not_apply_or_insert_newline_and_cancel_keeps_focus() {
+        let mut field = Field::new_multiline();
+        field.run(vec![
+            ime(ImeEvent::Enabled),
+            ime(ImeEvent::Preedit("にほん".into())),
+        ]);
+        assert_eq!(field.value, "A");
+        assert!(composing(&field.ctx, field.id));
+        field.run(vec![
+            key(Key::Escape, false),
+            ime(ImeEvent::Preedit(String::new())),
+            ime(ImeEvent::Disabled),
+        ]);
+        assert_eq!(field.value, "A");
+        assert!(field.ctx.memory(|memory| memory.has_focus(field.id)));
+        assert!(!composing(&field.ctx, field.id));
+
+        field.run(vec![
+            ime(ImeEvent::Enabled),
+            ime(ImeEvent::Preedit("へんかん".into())),
+        ]);
+        assert!(composing(&field.ctx, field.id));
+        field.run(vec![key(Key::Enter, false)]);
+        assert_eq!(field.value, "A");
+        assert!(composing(&field.ctx, field.id));
+        field.run(vec![
+            ime(ImeEvent::Commit("日本".into())),
+            ime(ImeEvent::Disabled),
+            key(Key::Enter, false),
+        ]);
+        assert_eq!(field.value, "A日本");
+        assert!(!field.value.contains('\n'));
+        assert!(field.ctx.memory(|memory| memory.has_focus(field.id)));
+        assert!(!composing(&field.ctx, field.id));
+
+        field.run(vec![key(Key::Enter, false)]);
+        assert_eq!(field.value, "A日本\n");
+        assert!(field.ctx.memory(|memory| memory.has_focus(field.id)));
     }
 }
