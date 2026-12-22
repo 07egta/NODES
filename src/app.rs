@@ -45,7 +45,7 @@ mod cluster_editor;
 mod cold_open;
 mod evolution_ui;
 mod gui_ipc;
-mod ime_input;
+pub(crate) mod ime_input;
 mod keyboard_bindings;
 mod new_project;
 mod node_name_edit;

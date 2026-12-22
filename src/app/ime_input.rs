@@ -51,7 +51,7 @@ impl Composition {
 
 /// Search popups must see the original native events even if another widget
 /// already consumed the mutable input queue. A terminal frame is still guarded.
-pub(super) fn search_guard(ctx: &egui::Context, active: &mut bool) -> bool {
+pub(crate) fn search_guard(ctx: &egui::Context, active: &mut bool) -> bool {
     let state = ctx.input(|i| Composition::scan(*active, i.raw.focused, &i.raw.events));
     *active = state.active;
     // A held conversion-confirmation key must not activate the result next frame.
@@ -70,6 +70,27 @@ pub(super) fn search_guard(ctx: &egui::Context, active: &mut bool) -> bool {
     state.guarded
 }
 
+/// Composition state for one identified text widget. Only the focused widget
+/// consumes the raw IME events; losing focus drops a stale composition flag.
+pub(crate) fn focused_guard(ctx: &egui::Context, id: egui::Id, active: &mut bool) -> bool {
+    if !ctx.memory(|memory| memory.has_focus(id)) {
+        *active = false;
+        return false;
+    }
+    search_guard(ctx, active)
+}
+
+/// Per-widget composition guard stored in egui temp data. Use it before drawing
+/// the widget with [`singleline`]; repeated confirmation keys are discarded and
+/// the returned flag marks the composition and its terminal frame.
+pub(crate) fn field_guard(ui: &egui::Ui, id: egui::Id) -> bool {
+    let key = id.with("ime_active");
+    let mut active = ui.data(|data| data.get_temp::<bool>(key).unwrap_or(false));
+    let guarded = focused_guard(ui.ctx(), id, &mut active);
+    ui.data_mut(|data| data.insert_temp(key, active));
+    guarded
+}
+
 #[derive(Clone)]
 struct Draft {
     base: String,
@@ -77,20 +98,48 @@ struct Draft {
     frame: u64,
 }
 
-pub(super) fn discard(ui: &mut egui::Ui, id: egui::Id) {
-    ui.data_mut(|data| {
+pub(crate) fn discard(ui: &mut egui::Ui, id: egui::Id) {
+    discard_ctx(ui.ctx(), id);
+}
+
+pub(crate) fn discard_ctx(ctx: &egui::Context, id: egui::Id) {
+    ctx.data_mut(|data| {
         data.remove::<Draft>(id.with("ime_draft"));
         data.remove::<egui::text_edit::TextEditState>(id);
+        data.remove::<bool>(id.with("ime_active"));
     });
 }
 
 /// Draw the ordinary native TextEdit against a temporary buffer. Only ordinary
-/// edits or completed compositions are published to the caller. The widget,
-/// not NODES, lays out the preedit and provides the platform candidate anchor.
-pub(super) fn singleline(
+/// edits or completed compositions are published to the caller. The widget, not
+/// NODES, lays out the preedit and provides the platform candidate anchor.
+pub(crate) fn singleline(
     ui: &mut egui::Ui,
     id: egui::Id,
     value: &str,
+    add: impl FnOnce(&mut egui::Ui, &mut String, egui::Id) -> egui::Response,
+) -> (egui::Response, Option<String>) {
+    text_field(ui, id, value, false, add)
+}
+
+/// Draw a native multiline TextEdit with the same IME isolation as
+/// [`singleline`]. Set `lock_tab` to preserve a code editor's Tab focus lock;
+/// ordinary multiline fields leave Tab as focus navigation.
+pub(crate) fn multiline(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    value: &str,
+    lock_tab: bool,
+    add: impl FnOnce(&mut egui::Ui, &mut String, egui::Id) -> egui::Response,
+) -> (egui::Response, Option<String>) {
+    text_field(ui, id, value, lock_tab, add)
+}
+
+fn text_field(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    value: &str,
+    lock_tab: bool,
     add: impl FnOnce(&mut egui::Ui, &mut String, egui::Id) -> egui::Response,
 ) -> (egui::Response, Option<String>) {
     let frame = ui.ctx().cumulative_frame_nr();
@@ -157,10 +206,10 @@ pub(super) fn singleline(
             memory.set_focus_lock_filter(
                 id,
                 egui::EventFilter {
+                    tab: lock_tab,
                     horizontal_arrows: true,
                     vertical_arrows: true,
                     escape: true,
-                    ..Default::default()
                 },
             );
             if escape && !state.guarded {
