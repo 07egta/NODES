@@ -7496,9 +7496,12 @@ impl eframe::App for NodesApp {
                 self.execute_command(action, ctx);
             }
         }
-        // The find window consumes navigation and Escape explicitly; leave its
-        // state intact but don't route those keys behind a modal.
-        if !self.new_project_open && self.project_properties_name.is_none() {
+        // Find consumes Enter and Escape before the file picker is drawn.
+        // Preserve the committed search, but let the front picker own keys
+        // and end any transient Find composition while it is out of focus.
+        if self.file_picker.is_some() {
+            self.find_ime = false;
+        } else if !self.new_project_open && self.project_properties_name.is_none() {
             self.find_window(ctx);
         }
         if self.screenshot.is_none()
