@@ -4377,7 +4377,7 @@ impl GraphCanvas {
                         self.note_focus,
                     )
                     .inner;
-                    if n.text.len() > MAX_NOTE_BYTES {
+                    if n.text.len() > MAX_NOTE_BYTES || n.text.contains('\0') {
                         n.text = annotations::truncate_bytes(&n.text, MAX_NOTE_BYTES);
                     }
                     if self.note_focus {
@@ -7074,6 +7074,75 @@ mod premium_tests {
         f.button(end, false);
         assert_eq!(f.project.graph.notes[0].position, [670., 120.]);
         assert!(f.project.graph.notes[0].text.is_empty());
+    }
+
+    fn empty_note_editor() -> NoteFixture {
+        let mut f = NoteFixture::new();
+        f.project.graph.notes[0].text.clear();
+        f.canvas.edit_note(0);
+        f.frame(vec![]);
+        f.frame(vec![]);
+        assert!(f.ctx.wants_keyboard_input());
+        f
+    }
+
+    #[test]
+    fn pasted_note_body_keeps_text_and_can_still_save_and_recover() {
+        use nodes::persistence;
+
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = Scratch(std::env::temp_dir().join(format!(
+            "nodes-note-paste-save-{}-{nonce}",
+            std::process::id()
+        )));
+        std::fs::create_dir(&root.0).unwrap();
+        let source = root.0.join("メモの作品.morph");
+        let mut f = empty_note_editor();
+        persistence::save(&source, &f.project).unwrap();
+        let before = std::fs::read(&source).unwrap();
+
+        let pasted = "前の説明\0\n後の説明";
+        assert!(pasted.len() < MAX_NOTE_BYTES);
+        f.frame(vec![egui::Event::Paste(pasted.into())]);
+        let body = &f.project.graph.notes[0].text;
+        assert!(
+            body.contains("前の説明") && body.contains("後の説明"),
+            "the actual focused note editor must receive both sides of the paste"
+        );
+        assert_eq!(
+            body, "前の説明\n後の説明",
+            "short body paste stored an invisible character rejected by project validation"
+        );
+        assert_eq!(std::fs::read(&source).unwrap(), before);
+        persistence::save(&source, &f.project).unwrap();
+        assert_eq!(persistence::load(&source).unwrap(), f.project);
+
+        let slot = persistence::RecoverySlot::new(&root.0.join("recovery.morph")).unwrap();
+        slot.save(&f.project).unwrap();
+        assert_eq!(persistence::load_recovery(slot.path()).unwrap(), f.project);
+    }
+
+    #[test]
+    fn oversized_japanese_note_paste_still_truncates_at_a_character_boundary() {
+        let mut f = empty_note_editor();
+        let admitted = "界".repeat(MAX_NOTE_BYTES / '界'.len_utf8());
+        let pasted = format!("{admitted}\0界末尾");
+        assert!(pasted.len() > MAX_NOTE_BYTES);
+        f.frame(vec![egui::Event::Paste(pasted)]);
+        let text = &f.project.graph.notes[0].text;
+        assert_eq!(text, &admitted);
+        assert!(text.len() <= MAX_NOTE_BYTES);
+        assert!(f.project.validate().is_ok());
     }
 
     #[test]

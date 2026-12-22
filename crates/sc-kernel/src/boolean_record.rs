@@ -180,9 +180,19 @@ pub(crate) fn heal_body(body: &Body, solid: Solid, size: f64, keep: &[Vec<Vec3>]
 /// construction source where every piece merged into it had that same one, its Split Face
 /// lines and its regularization protection.
 pub(crate) fn heal_prism_result(body: &Body, size: f64, keep: &[Vec<Vec3>], counts: &[(usize, usize)]) -> Result<Body> {
+    heal_prism_result_candidate(body, size, keep, counts, true).map(|(out, _)| out)
+}
+
+fn heal_prism_result_candidate(
+    body: &Body,
+    size: f64,
+    keep: &[Vec<Vec3>],
+    counts: &[(usize, usize)],
+    reuse_orientation: bool,
+) -> Result<(Body, bool)> {
     let (faces, edges): (Option<Vec<FaceProv>>, Option<Vec<Vec<EdgeOrigin>>>) =
         body.history().map(|h| (h.faces.clone(), h.edges.iter().map(|e| e.origins.clone()).collect())).unzip();
-    let (healed, map) = crate::heal::merge_faces_traced((*body.solid).clone(), size, keep);
+    let (healed, map, returned_original) = crate::heal::merge_faces_traced((*body.solid).clone(), size, keep);
     let sources = match (body.face_sources(), &map) {
         (Some(sources), Some(m)) => Some(
             m.faces
@@ -198,10 +208,18 @@ pub(crate) fn heal_prism_result(body: &Body, size: f64, keep: &[Vec<Vec3>], coun
     };
     let carried = faces.zip(edges).zip(map).and_then(|((f, e), m)| m.carry(&f, &e));
     let (faces, edges) = carried.unzip();
-    let mut out = record::build(healed, counts, faces, edges.as_ref())?;
+    let reuse = reuse_orientation && returned_original && body.reusable_unchanged_orientation() && !crate::watch::is_cancelled();
+    let mut out = if reuse {
+        // The successful healer retained this exact solid; there is no new
+        // orientation or missing-face count to determine.
+        let placed = Body::new_placed(healed, false, body.coarse_missing, true)?;
+        record::traced(placed, counts, faces, edges.as_ref())
+    } else {
+        record::build(healed, counts, faces, edges.as_ref())?
+    };
     out = out.with_face_sources(sources.map(std::sync::Arc::new)).inherit_regularization_protection(body);
     out.splits = body.splits.clone();
-    Ok(out)
+    Ok((out, reuse))
 }
 
 /// `body` healed as the local modifiers take it (coplanar neighbours as one face, as after a
@@ -238,3 +256,82 @@ pub(crate) fn void(
 #[cfg(test)]
 #[path = "boolean_history_tests.rs"]
 pub(crate) mod tests;
+
+#[cfg(test)]
+#[test]
+fn unchanged_prism_healing_reuses_known_orientation_without_changing_lineage() {
+    use crate::{BoolOp, cylinder, extrude, measure_mass};
+    use solidcraft_geom::{Loop2, Plane, Region2, Vec2};
+    let outer = Loop2::polygon(&[Vec2::new(-50., -50.), Vec2::new(50., -50.), Vec2::new(50., 50.), Vec2::new(-50., 50.)]);
+    for axes in [&[-30., -10., 10., 30.][..], &[-10., 10.][..]] {
+        let mut holes = Vec::new();
+        for &y in axes {
+            for &x in axes {
+                holes.push(Loop2::circle(Vec2::new(x, y), 3.));
+            }
+        }
+        let a = extrude(&Plane::XY, &[Region2 { outer: outer.clone(), holes }], 0., 5.).unwrap().remove(0);
+        let b = cylinder(Vec3::new(0., 0., -1.), Vec3::Z, 4., 7.).unwrap();
+        let raw = crate::prism::prism_boolean(&a, &b, BoolOp::Cut).unwrap().unwrap().unwrap();
+        let counts = crate::record::counts(&[&a, &b]);
+        let size = a.size().max(b.size());
+        for i in 0..4 {
+            let measure = |enabled| {
+                let start = std::time::Instant::now();
+                let (output, reused) = heal_prism_result_candidate(&raw, size, &[], &counts, enabled).unwrap();
+                (output, reused, start.elapsed().as_secs_f64() * 1000.0)
+            };
+            let ((before, old, baseline_ms), (after, reused, candidate_ms)) = if i % 2 == 0 {
+                (measure(false), measure(true))
+            } else {
+                let candidate = measure(true);
+                (measure(false), candidate)
+            };
+            assert!(!old && reused, "the measured unchanged prism path must use orientation reuse");
+            assert!(crate::boolean_checked::has_closed_native_shells(&before));
+            assert!(crate::boolean_checked::has_closed_native_shells(&after));
+            assert_eq!(before.inspection_topology().unwrap(), after.inspection_topology().unwrap());
+            let lineage = |body: &Body| format!("{:?}", body.history().expect("warm drill history"));
+            assert_eq!(lineage(&before), lineage(&after));
+            assert_eq!(before.face_sources(), after.face_sources());
+            assert_eq!(measure_mass(&before).unwrap().volume.to_bits(), measure_mass(&after).unwrap().volume.to_bits());
+            eprintln!("holes={} pair={i} baseline_ms={baseline_ms:.5} reuse_ms={candidate_ms:.5}", axes.len().pow(2) + 1);
+        }
+        for witness in [None, Some((0.12345, 0)), Some((1.0, 1))] {
+            let mut disqualified = raw.clone();
+            disqualified.coarse_missing = witness;
+            let (_, used) = heal_prism_result_candidate(&disqualified, size, &[], &counts, true).unwrap();
+            assert!(!used);
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn prism_healing_orientation_reuse_declines_changed_topology_revolved_and_cancelled() {
+    use crate::{BoolOp, box_solid, cylinder};
+    use std::sync::Arc;
+
+    let raw = Body::new(crate::heal::tests::strip_prism(3)).unwrap();
+    let counts = record::counts(&[&raw]);
+    let (old, _) = heal_prism_result_candidate(&raw, raw.size(), &[], &counts, false).unwrap();
+    let (out, used) = heal_prism_result_candidate(&raw, raw.size(), &[], &counts, true).unwrap();
+    assert!(!used);
+    assert!(out.face_count() < raw.face_count());
+    assert_eq!(old.inspection_topology().unwrap(), out.inspection_topology().unwrap());
+
+    let torus = crate::torus(Vec3::ZERO, 8., 2.).unwrap();
+    assert!(torus.solid.face_iter().any(|f| matches!(f.surface(), mt::Surface::RevolutedCurve(_))));
+    let counts = record::counts(&[&torus]);
+    let (old, _) = heal_prism_result_candidate(&torus, torus.size(), &[], &counts, false).unwrap();
+    let (out, used) = heal_prism_result_candidate(&torus, torus.size(), &[], &counts, true).unwrap();
+    assert!(!used);
+    assert_eq!(old.inspection_topology().unwrap(), out.inspection_topology().unwrap());
+
+    let a = box_solid(Vec3::new(-10., -10., 0.), Vec3::new(20., 20., 5.)).unwrap();
+    let b = cylinder(Vec3::new(0., 0., -1.), Vec3::Z, 2., 7.).unwrap();
+    let raw = crate::prism::prism_boolean(&a, &b, BoolOp::Cut).unwrap().unwrap().unwrap();
+    let counts = record::counts(&[&a, &b]);
+    let result = crate::watch::cancellable(Arc::new(|| true), || heal_prism_result_candidate(&raw, a.size().max(b.size()), &[], &counts, true));
+    assert!(matches!(result, Err(e) if format!("{e}").contains("cancelled")));
+}

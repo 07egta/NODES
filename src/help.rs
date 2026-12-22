@@ -712,6 +712,7 @@ pub struct HelpWindow {
     pub open: bool,
     pub kind: Option<NodeKind>,
     search: String,
+    reveal_index_node: Option<NodeKind>,
 }
 
 impl HelpWindow {
@@ -720,10 +721,12 @@ impl HelpWindow {
         self.kind = Some(kind);
         // A stale filter must not hide the node requested by contextual help.
         self.search.clear();
+        self.reveal_index_node = Some(kind);
     }
     pub fn open_index(&mut self) {
         self.open = true;
         self.kind = None;
+        self.reveal_index_node = None;
     }
     /// Draws the dictionary. Returns a node kind the user asked to add to the canvas.
     pub fn show(&mut self, ctx: &egui::Context) -> Option<NodeKind> {
@@ -747,6 +750,7 @@ impl HelpWindow {
                             .changed();
                         if ui.small_button("データの形について").clicked() {
                             self.kind = None;
+                            self.reveal_index_node = None;
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.label(theme::small("オフラインで読めます · F1"));
@@ -762,10 +766,13 @@ impl HelpWindow {
                             .id_salt("help_index")
                             .max_height(440.)
                             .auto_shrink([false, false]);
-                        if search_changed {
+                        let requested = self.reveal_index_node.take();
+                        let reveal = requested
+                            .filter(|kind| !search_changed && NodeKind::library().contains(kind));
+                        if search_changed || (requested.is_some() && reveal.is_none()) {
                             index = index.vertical_scroll_offset(0.);
                         }
-                        index.show(ui, |ui| self.index(ui));
+                        index.show(ui, |ui| self.index(ui, reveal));
                     });
                     ui.separator();
                     ui.vertical(|ui| {
@@ -791,7 +798,7 @@ impl HelpWindow {
         self.open = open;
         add
     }
-    fn index(&mut self, ui: &mut egui::Ui) {
+    fn index(&mut self, ui: &mut egui::Ui, reveal: Option<NodeKind>) {
         let mut kinds: Vec<NodeKind> = NodeKind::library()
             .iter()
             .copied()
@@ -815,16 +822,20 @@ impl HelpWindow {
                 last = spec.category;
             }
             let chosen = self.kind == Some(kind);
-            if ui
-                .selectable_label(
-                    chosen,
-                    RichText::new(spec.label)
-                        .size(12.)
-                        .color(theme::category_color(spec.category)),
-                )
-                .clicked()
-            {
+            let row = ui.selectable_label(
+                chosen,
+                RichText::new(spec.label)
+                    .size(12.)
+                    .color(theme::category_color(spec.category)),
+            );
+            if row.clicked() {
                 self.kind = Some(kind);
+            }
+            if reveal == Some(kind) {
+                row.scroll_to_me_animation(
+                    Some(Align::Center),
+                    egui::style::ScrollAnimation::none(),
+                );
             }
         }
     }
@@ -1027,6 +1038,69 @@ mod tests {
         assert!(matches(NodeKind::Move, "形をずらしたい"));
         assert!(matches(NodeKind::Output, "ＳＴＬ に書き出したい"));
     }
+    #[test]
+    fn opening_contextual_help_after_japanese_search_reveals_the_new_index_start() {
+        let mut h = IndexFixture::new();
+        let search = h.search_position();
+        h.click(search);
+        let query = "形";
+        h.frame(vec![egui::Event::Paste(query.into())]);
+        assert_eq!(h.help.search, query);
+        let filtered_first = first_match(query).spec().label;
+        assert!(find_text(&h.steady(), filtered_first, Some(12.0)).is_some());
+        h.scroll_index(search);
+        assert!(
+            find_text(&h.steady(), filtered_first, Some(12.0)).is_none(),
+            "setup must actually scroll the Japanese search results"
+        );
+
+        // This is the entry point used by the selected-node ? button and F1.
+        let target = first_match("");
+        h.help.open_for(target);
+        assert_eq!(h.help.kind, Some(target));
+        assert!(h.help.search.is_empty());
+        let reopened = h.steady();
+        assert!(
+            find_text(&reopened, target.spec().label, Some(12.0)).is_some(),
+            "contextual help index kept the previous Japanese search scroll"
+        );
+    }
+
+    #[test]
+    fn contextual_help_can_reveal_a_node_far_down_the_index() {
+        let mut h = IndexFixture::new();
+        let mut indexed: Vec<_> = NodeKind::library().to_vec();
+        indexed.sort_by_key(|kind| {
+            CATEGORY_ORDER
+                .iter()
+                .position(|category| *category == kind.spec().category)
+                .unwrap_or(CATEGORY_ORDER.len())
+        });
+        let target = indexed
+            .iter()
+            .rev()
+            .copied()
+            .find(|kind| {
+                indexed
+                    .iter()
+                    .filter(|other| other.spec().label == kind.spec().label)
+                    .count()
+                    == 1
+            })
+            .unwrap();
+        let label = target.spec().label;
+        assert!(
+            find_text(&h.steady(), label, Some(12.)).is_none(),
+            "setup needs a distant row"
+        );
+        h.help.open_for(target);
+        assert!(
+            find_text(&h.steady(), label, Some(12.)).is_some(),
+            "contextual help must reveal the exact row, not just reset to the top"
+        );
+        assert_eq!(h.help.kind, Some(target));
+    }
+
     #[test]
     fn contextual_help_clears_an_unrelated_search() {
         let mut help = HelpWindow {

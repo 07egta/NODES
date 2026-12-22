@@ -21,6 +21,20 @@ impl Default for CadWorkspace {
     }
 }
 
+fn cad_preset_button(
+    ui: &mut egui::Ui,
+    viewport: &mut Viewport,
+    label: &str,
+    view: &str,
+    orthographic: bool,
+) -> egui::Response {
+    let response = ui.small_button(label);
+    if response.clicked() {
+        viewport.set_view_and_projection(view, orthographic);
+    }
+    response
+}
+
 fn auxiliary_views() -> [Viewport; 3] {
     std::array::from_fn(|index| {
         let mut viewport = Viewport::default();
@@ -170,15 +184,9 @@ impl NodesApp {
                     if ui.small_button("全体").clicked() {
                         self.fit_preview();
                     }
-                    if ui.small_button("透視").clicked() {
-                        self.viewport.set_view("iso");
-                        self.viewport.orthographic = false;
-                    }
+                    cad_preset_button(ui, &mut self.viewport, "透視", "iso", false);
                     for (label, view) in AUX_VIEWS {
-                        if ui.small_button(label).clicked() {
-                            self.viewport.set_view(view);
-                            self.viewport.orthographic = true;
-                        }
+                        cad_preset_button(ui, &mut self.viewport, label, view, true);
                     }
                 });
                 ui.horizontal_wrapped(|ui| {
@@ -229,16 +237,14 @@ impl NodesApp {
                                         ui.label("主ビュー");
                                     } else {
                                         let (label, view) = AUX_VIEWS[index - 1];
-                                        if ui
-                                            .small_button(label)
-                                            .on_hover_text("既定方向に戻す")
-                                            .clicked()
-                                        {
-                                            let viewport =
-                                                &mut self.cad_workspace.auxiliary[index - 1];
-                                            viewport.set_view(view);
-                                            viewport.orthographic = true;
-                                        }
+                                        cad_preset_button(
+                                            ui,
+                                            &mut self.cad_workspace.auxiliary[index - 1],
+                                            label,
+                                            view,
+                                            true,
+                                        )
+                                        .on_hover_text("既定方向に戻す");
                                     }
                                     let rect = ui.available_rect_before_wrap();
                                     if index == 0 {
@@ -298,6 +304,276 @@ impl NodesApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct CadPresetHarness {
+        ctx: egui::Context,
+        time: std::cell::Cell<f64>,
+        corners: Vec<[f64; 3]>,
+        items: [PreviewItem; 1],
+    }
+
+    impl CadPresetHarness {
+        const DEFAULT_SIZE: egui::Vec2 = egui::vec2(650.0, 450.0);
+
+        fn new() -> Self {
+            let corners: Vec<[f64; 3]> = [-30.0, 30.0]
+                .into_iter()
+                .flat_map(|x| {
+                    [-20.0, 20.0]
+                        .into_iter()
+                        .flat_map(move |y| [-10.0, 10.0].into_iter().map(move |z| [x, y, z]))
+                })
+                .collect();
+            let items = [PreviewItem {
+                node_id: 1,
+                tree: Tree {
+                    branches: [(
+                        vec![0],
+                        corners
+                            .iter()
+                            .copied()
+                            .map(nodes::model::Value::Point)
+                            .collect(),
+                    )]
+                    .into(),
+                },
+                selected: false,
+            }];
+            Self {
+                ctx: egui::Context::default(),
+                time: std::cell::Cell::new(0.0),
+                corners,
+                items,
+            }
+        }
+
+        fn frame(&self, viewport: &mut Viewport, events: Vec<egui::Event>) -> egui::FullOutput {
+            self.frame_at(Self::DEFAULT_SIZE, viewport, events)
+        }
+
+        /// Render one frame at `size` through the same `screen_rect` path a
+        /// resized window takes; the viewport derives its rect and aspect from it.
+        fn frame_at(
+            &self,
+            size: egui::Vec2,
+            viewport: &mut Viewport,
+            events: Vec<egui::Event>,
+        ) -> egui::FullOutput {
+            self.time.set(self.time.get() + 0.2);
+            self.ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    time: Some(self.time.get()),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            cad_preset_button(ui, viewport, "透視", "iso", false);
+                            for (label, view) in AUX_VIEWS {
+                                cad_preset_button(ui, viewport, label, view, true);
+                            }
+                        });
+                        viewport.show(ui, &self.items);
+                    });
+                },
+            )
+        }
+
+        fn click_preset(&self, viewport: &mut Viewport, label: &str) {
+            self.click_preset_at(Self::DEFAULT_SIZE, viewport, label);
+        }
+
+        fn click_preset_at(&self, size: egui::Vec2, viewport: &mut Viewport, label: &str) {
+            let output = self.frame_at(size, viewport, vec![]);
+            let button = output
+                .shapes
+                .iter()
+                .find_map(|shape| {
+                    text_point(&shape.shape, label).filter(|&pos| shape.clip_rect.contains(pos))
+                })
+                .unwrap_or_else(|| panic!("preset button {label} is drawn"));
+            let _ = self.frame_at(size, viewport, vec![egui::Event::PointerMoved(button)]);
+            for pressed in [true, false] {
+                let _ = self.frame_at(
+                    size,
+                    viewport,
+                    vec![egui::Event::PointerButton {
+                        pos: button,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            }
+            let _ = self.frame_at(size, viewport, vec![]);
+        }
+
+        fn assert_visible(&self, viewport: &Viewport, marker: &str) {
+            self.assert_visible_within(viewport, 0.0, marker);
+        }
+
+        /// Every model corner stays inside the rendered viewport inset by `margin`.
+        fn assert_visible_within(&self, viewport: &Viewport, margin: f32, marker: &str) {
+            let rect = viewport.test_viewport_rect().unwrap().shrink(margin);
+            for &corner in &self.corners {
+                let position = viewport.test_project(corner).unwrap();
+                assert!(
+                    rect.contains(position),
+                    "{marker}: {corner:?} -> {position:?} outside {rect:?}"
+                );
+            }
+        }
+    }
+
+    /// The framing target is camera state: no preset click or aspect change moves it.
+    fn assert_target_unchanged(viewport: &Viewport, framed: &[f64; 6], marker: &str) {
+        let camera = viewport.test_cache_state().camera;
+        for (axis, (actual, expected)) in camera[3..].iter().zip(&framed[3..]).enumerate() {
+            assert!(
+                (*actual - *expected).abs() < 1.0e-12,
+                "{marker}: target axis {axis} changed from {expected} to {actual}"
+            );
+        }
+    }
+
+    #[test]
+    fn perspective_preset_keeps_the_previously_framed_model_visible() {
+        let harness = CadPresetHarness::new();
+        let mut viewport = Viewport::default();
+        viewport.set_view("iso");
+        viewport.show_grid = false;
+        let _ = harness.frame(&mut viewport, vec![]);
+        let shift = 80.0 / 3.0_f64.sqrt();
+        // Offset the target backward along the unchanged isometric eye axis.
+        // Such a target is still centered in ortho but perspective depth matters.
+        assert!(viewport.frame_selected_bounds([(
+            [-30.0 - shift, -20.0 + shift, -10.0 - shift],
+            [30.0 - shift, 20.0 + shift, 10.0 - shift],
+        )]));
+        let _ = harness.frame(&mut viewport, vec![]);
+        assert!(viewport.orthographic);
+        harness.assert_visible(&viewport, "orthographic setup was not framed");
+
+        harness.click_preset(&mut viewport, "透視");
+        assert!(
+            !viewport.orthographic,
+            "real click did not change projection"
+        );
+        harness.assert_visible(&viewport, "perspective preset clipped a framed model");
+    }
+
+    #[test]
+    fn preset_round_trip_keeps_orientation_target_and_framed_model_visible() {
+        let harness = CadPresetHarness::new();
+        let mut viewport = Viewport::default();
+        viewport.set_view("front");
+        viewport.show_grid = false;
+        let _ = harness.frame(&mut viewport, vec![]);
+        let depth_shift = 12.0;
+        assert!(viewport.frame_selected_bounds([(
+            [-30.0, -20.0 + depth_shift, -10.0],
+            [30.0, 20.0 + depth_shift, 10.0],
+        )]));
+        let _ = harness.frame(&mut viewport, vec![]);
+
+        let front_yaw = -std::f64::consts::FRAC_PI_2;
+        let iso_yaw = -std::f64::consts::FRAC_PI_4;
+        let iso_pitch = 1.0_f64.atan2(2.0_f64.sqrt());
+        let expected_target = [0.0, depth_shift, 0.0];
+        let assert_state =
+            |viewport: &Viewport, orthographic: bool, yaw: f64, pitch: f64, marker: &str| {
+                let camera = viewport.test_cache_state().camera;
+                assert_eq!(viewport.orthographic, orthographic, "{marker}: projection");
+                assert!(
+                    (camera[0] - yaw).abs() < 1.0e-12,
+                    "{marker}: yaw was {}",
+                    camera[0]
+                );
+                assert!(
+                    (camera[1] - pitch).abs() < 1.0e-12,
+                    "{marker}: pitch was {}",
+                    camera[1]
+                );
+                for (axis, (actual, expected)) in
+                    camera[3..].iter().zip(expected_target).enumerate()
+                {
+                    assert!(
+                        (*actual - expected).abs() < 1.0e-12,
+                        "{marker}: target axis {axis} was {actual}, expected {expected}"
+                    );
+                }
+                harness.assert_visible(viewport, marker);
+            };
+
+        assert_state(&viewport, true, front_yaw, 0.0, "front orthographic setup");
+        harness.click_preset(&mut viewport, "透視");
+        assert_state(
+            &viewport,
+            false,
+            iso_yaw,
+            iso_pitch,
+            "iso perspective preset",
+        );
+        // Returning to orthographic keeps the expanded framing; no span shrink is required.
+        harness.click_preset(&mut viewport, "正面");
+        assert_state(&viewport, true, front_yaw, 0.0, "front orthographic return");
+    }
+
+    #[test]
+    fn aspect_change_after_perspective_preset_keeps_the_framed_model_visible() {
+        let harness = CadPresetHarness::new();
+        let wide = egui::vec2(900.0, 300.0);
+        let tall = egui::vec2(450.0, 900.0);
+        let mut viewport = Viewport::default();
+        viewport.set_view("front");
+        viewport.show_grid = false;
+        let _ = harness.frame_at(wide, &mut viewport, vec![]);
+        let depth_shift = 12.0;
+        assert!(viewport.frame_selected_bounds([(
+            [-30.0, -20.0 + depth_shift, -10.0],
+            [30.0, 20.0 + depth_shift, 10.0],
+        )]));
+        let _ = harness.frame_at(wide, &mut viewport, vec![]);
+        let framed = viewport.test_cache_state().camera;
+        let expected_target = [0.0, depth_shift, 0.0];
+        for (axis, (actual, expected)) in framed[3..].iter().zip(expected_target).enumerate() {
+            assert!(
+                (*actual - expected).abs() < 1.0e-12,
+                "framed target axis {axis} was {actual}, expected {expected}"
+            );
+        }
+        assert!(viewport.orthographic);
+        harness.assert_visible_within(&viewport, 8.0, "wide framing");
+
+        harness.click_preset_at(wide, &mut viewport, "透視");
+        assert!(
+            !viewport.orthographic,
+            "real click did not change projection"
+        );
+        assert_target_unchanged(&viewport, &framed, "perspective preset");
+        harness.assert_visible_within(&viewport, 8.0, "perspective preset at the wide viewport");
+        let perspective_span = viewport.test_cache_state().camera[2];
+
+        // Wide to tall increases the span required to keep the framed bounds
+        // visible, so this resize must expand the preserved framing. Without
+        // that expansion the old wide span remains; the generous fit margin
+        // means visibility alone would not catch the regression.
+        let _ = harness.frame_at(tall, &mut viewport, vec![]);
+        assert!(
+            !viewport.orthographic,
+            "aspect change changed the projection"
+        );
+        assert_target_unchanged(&viewport, &framed, "tall viewport after the aspect change");
+        let tall_span = viewport.test_cache_state().camera[2];
+        assert!(
+            tall_span > perspective_span,
+            "resizing wide to tall must expand the framed span: before {perspective_span}, after {tall_span}"
+        );
+        harness.assert_visible_within(&viewport, 8.0, "tall viewport after the aspect change");
+    }
 
     #[test]
     fn quad_layout_is_bounded_and_temporarily_collapses() {
