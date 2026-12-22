@@ -123,3 +123,99 @@ fn step_inch_box_roundtrip() {
         include_str!("fixtures/step/units_roundtrip/box_inch.step"),
     );
 }
+
+const DOME_MM: &str = include_str!("step-conformance/dome_nurbs.step");
+
+fn dome_cm() -> String {
+    const POINT: &str = "=CARTESIAN_POINT('',(";
+    assert_eq!(DOME_MM.matches(POINT).count(), 39);
+    assert_eq!(DOME_MM.matches("SI_UNIT(.MILLI.,.METRE.)").count(), 1);
+    assert_eq!(DOME_MM.matches("LENGTH_MEASURE(1.E-7)").count(), 1);
+    // This fixture encodes all positional lengths as Cartesian coordinates, plus one uncertainty.
+    // The control weights, knots, direction ratios and topology are dimensionless.
+    let mut source = String::with_capacity(DOME_MM.len());
+    for line in DOME_MM.lines() {
+        if let Some((key, rest)) = line.split_once(POINT) {
+            let coords = rest.strip_suffix("));").unwrap();
+            let scaled: Vec<_> = coords
+                .split(',')
+                .map(|coord| format!("{:.17E}", coord.parse::<f64>().unwrap() / 10.0))
+                .collect();
+            assert_eq!(scaled.len(), 3);
+            source.push_str(&format!("{key}{POINT}{}));", scaled.join(",")));
+        } else {
+            source.push_str(
+                &line
+                    .replace("SI_UNIT(.MILLI.,.METRE.)", "SI_UNIT(.CENTI.,.METRE.)")
+                    .replace("LENGTH_MEASURE(1.E-7)", "LENGTH_MEASURE(1.E-8)"),
+            );
+        }
+        source.push('\n');
+    }
+    source
+}
+
+#[test]
+fn rational_dome_cm_and_mm_reopen_at_same_physical_size() {
+    use solidcraft_geom::Vec3;
+    use solidcraft_kernel::{ImportedBody, edge_circle, step_import as inspect};
+    use std::f64::consts::PI;
+
+    let checked = |phase: &str, source: &str| {
+        let info = inspect(source).unwrap_or_else(|error| panic!("{phase}: {error}"));
+        assert!(info.warnings.is_empty(), "{phase}: {:?}", info.warnings);
+        let [ImportedBody { body, closed, .. }] = info.bodies.as_slice() else {
+            panic!("{phase}: expected one body");
+        };
+        assert!(*closed && !body.is_mesh(), "{phase}: not a solid B-rep");
+        let m = measure(body).unwrap();
+        assert_eq!((m.faces, m.shells), (2, 1), "{phase}");
+        let expected = [16000.0 * PI / 3.0, 1200.0 * PI];
+        for (got, expected) in [m.volume, m.area].into_iter().zip(expected) {
+            assert!((got / expected - 1.0).abs() < 1e-3, "{phase}: {m:?}");
+        }
+        assert!(
+            m.centroid.dist(Vec3::new(0., 0., 7.5)) < 0.02,
+            "{phase}: {m:?}"
+        );
+        assert!(
+            m.bbox.min.dist(Vec3::new(-20., -20., 0.)) < 0.02,
+            "{phase}: {m:?}"
+        );
+        assert!(
+            m.bbox.max.dist(Vec3::new(20., 20., 20.)) < 0.02,
+            "{phase}: {m:?}"
+        );
+        let cap_rim = (0..m.edges).any(|edge| {
+            edge_circle(body, edge).is_some_and(|circle| {
+                (circle.radius - 20.0).abs() < 1e-6 && circle.center.len() < 1e-6
+            })
+        });
+        assert!(cap_rim, "{phase}: lost exact radius of cap rim");
+        m
+    };
+
+    let cm = dome_cm();
+    let mm_import = checked("mm source", DOME_MM);
+    let cm_import = checked("cm source", &cm);
+    for (value, baseline) in [cm_import.area, cm_import.volume]
+        .into_iter()
+        .zip([mm_import.area, mm_import.volume])
+    {
+        assert!((value / baseline - 1.0).abs() < 1e-4);
+    }
+
+    for (phase, input) in [("mm reopened", DOME_MM), ("cm reopened", cm.as_str())] {
+        let imported = step_import(input, &|| false).unwrap();
+        let [body] = imported.as_slice() else {
+            panic!("{phase}: bridge import lost the solid");
+        };
+        let output = step_export(&[body], &|| false).unwrap();
+        check_mm_export(&output);
+        assert!(
+            output.contains("RATIONAL_B_SPLINE_SURFACE"),
+            "{phase}: lost rational skin"
+        );
+        let _ = checked(phase, &output);
+    }
+}
