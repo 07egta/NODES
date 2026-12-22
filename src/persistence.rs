@@ -214,10 +214,29 @@ pub fn load_with_bytes(path: &Path) -> Result<(Project, Vec<u8>), String> {
     Ok((project, bytes))
 }
 
+/// [`load_with_bytes`] with the non-fatal notices from
+/// [`decode_project_with_notices`], for the open path that shows them to the user.
+pub fn load_with_bytes_and_notices(path: &Path) -> Result<(Project, Vec<u8>, Vec<String>), String> {
+    let bytes = read_project_bytes(path)?;
+    let (project, notices) = decode_project_with_notices(&bytes)?;
+    Ok((project, bytes, notices))
+}
+
 /// Decode a bounded v1 project without silently discarding unknown fields.
 /// Future versions are reported before interpreting their graph; callers must
 /// leave the original file untouched on error.
+///
+/// Non-fatal display repairs (a recovered preview that no longer matches its
+/// exact body) are reported by [`decode_project_with_notices`]; this entry
+/// point drops those notices.
 pub fn decode_project(bytes: &[u8]) -> Result<Project, String> {
+    decode_project_with_notices(bytes).map(|(project, _)| project)
+}
+
+/// [`decode_project`] that also returns user-visible, non-fatal load notices.
+/// A damaged display-only recovered preview never prevents the project from
+/// opening: the preview is removed and its exact body is kept.
+pub fn decode_project_with_notices(bytes: &[u8]) -> Result<(Project, Vec<String>), String> {
     if bytes.len() > MAX_PROJECT_BYTES {
         return Err("作品ファイルが大きすぎます。上限は 8 MB です。".into());
     }
@@ -241,8 +260,22 @@ pub fn decode_project(bytes: &[u8]) -> Result<Project, String> {
     };
     check_schema_version(project.schema_version)?;
     crate::compatibility::normalize_legacy_inputs(&mut project.graph)?;
+    // Drop unstorable display previews before validation, so the display-only
+    // cache can never block opening the document. Notices name the node or CAD
+    // object and keep the exact stored geometry untouched.
+    let mut notices = Vec::new();
+    let cancel = || false;
+    crate::baked::repair_recovered_previews(&mut project.graph, &cancel, &mut notices)?;
+    project
+        .cad_scene
+        .repair_recovered_previews(&cancel, &mut notices)?;
+    // Adopt the loaded bytes of legacy references as their checksum baseline so
+    // a later unbake/re-bake of the same node is detected. See `CadScene`.
+    project
+        .cad_scene
+        .adopt_legacy_reference_fingerprints(&project.graph);
     project.validate()?;
-    Ok(project)
+    Ok((project, notices))
 }
 
 /// Streaming limit: reject a large project while serializing into its temporary
@@ -1000,6 +1033,12 @@ fn read_verified_recovery_bytes(path: &Path) -> Result<Vec<u8>, String> {
 /// before decoding; old unchecksummed recovery files remain readable.
 pub fn load_recovery(path: &Path) -> Result<Project, String> {
     decode_project(&read_verified_recovery_bytes(path)?)
+}
+
+/// [`load_recovery`] with the non-fatal display notices, for restoring into the
+/// UI so a dropped preview is reported instead of disappearing silently.
+pub fn load_recovery_with_notices(path: &Path) -> Result<(Project, Vec<String>), String> {
+    decode_project_with_notices(&read_verified_recovery_bytes(path)?)
 }
 
 /// Inspect a candidate only on request. Comparison is with another checkpoint

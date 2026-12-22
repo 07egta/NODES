@@ -625,6 +625,118 @@ fn legacy_reference_still_detects_repurposed_reference_node() {
 }
 
 #[test]
+fn legacy_reference_reroute_after_load_is_detected_and_never_overwritten() {
+    let mut p = project();
+    let id = p
+        .cad_insert(&mesh(0.), CadMetadata::default(), &|| false)
+        .unwrap();
+    let reference = p.cad_reference(id, [100., 0.], &|| false).unwrap();
+    let bytes = persistence::encode_normal_copy(&p).unwrap();
+    let mut json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    json["cad_scene"]["references"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("snapshot_fingerprint");
+    let legacy = serde_json::to_vec(&json).unwrap();
+
+    let mut loaded = persistence::decode_project(&legacy).unwrap();
+    // Loading adopts the bytes that were read, so the untouched legacy
+    // reference is still accepted (and writes a checksum on the next save).
+    assert!(loaded.cad_scene.diagnostics(&loaded.graph).is_empty());
+
+    // Unbake and re-bake the same reference node with a different value.
+    loaded.graph.unbake_node(reference).unwrap();
+    loaded
+        .graph
+        .bake_node(reference, &Tree::single(mesh(99.)))
+        .unwrap();
+    assert!(loaded.cad_scene.diagnostics(&loaded.graph).contains(
+        &CadDiagnostic::ChangedReferenceNode {
+            object: id,
+            node: reference,
+        }
+    ));
+
+    // Refresh must report the change instead of overwriting the pinned value.
+    let before = loaded.clone();
+    let error = loaded
+        .cad_refresh_reference(reference, &|| false)
+        .unwrap_err();
+    assert!(error.contains("変更"), "{error}");
+    assert_eq!(loaded, before);
+    let evaluation = Evaluator::default().evaluate(&loaded.graph, &|| false);
+    assert_eq!(evaluation.outputs[&reference], Ok(Tree::single(mesh(99.))));
+}
+
+fn points(value: &Value) -> Vec<[f64; 3]> {
+    match value {
+        Value::Mesh(mesh) => mesh.vertices.clone(),
+        _ => panic!("expected a mesh"),
+    }
+}
+
+#[test]
+fn cad_affine_transforms_cover_array_polar_and_reject_degenerate_scale() {
+    let mut p = project();
+    let id = p
+        .cad_insert(&mesh(0.), CadMetadata::default(), &|| false)
+        .unwrap();
+
+    // Array placement: one pitch along X.
+    let mut array = IDENTITY_TRANSFORM;
+    array[0][3] = 25.;
+    p.cad_set_transform(id, array, &|| false).unwrap();
+    let world = p.cad_scene.get(id).unwrap().world_value(&|| false).unwrap();
+    assert_eq!(
+        points(&world),
+        vec![[25., 0., 0.], [26., 0., 0.], [25., 1., 0.]]
+    );
+
+    // Polar placement: 90 degrees about Z.
+    let mut polar = IDENTITY_TRANSFORM;
+    polar[0][0] = 0.;
+    polar[0][1] = -1.;
+    polar[1][0] = 1.;
+    polar[1][1] = 0.;
+    p.cad_set_transform(id, polar, &|| false).unwrap();
+    let world = p.cad_scene.get(id).unwrap().world_value(&|| false).unwrap();
+    assert_eq!(
+        points(&world),
+        vec![[0., 0., 0.], [0., 1., 0.], [-1., 0., 0.]]
+    );
+
+    // CAD affine: uniform scale followed by translation.
+    let mut affine = IDENTITY_TRANSFORM;
+    affine[0][0] = 2.;
+    affine[1][1] = 2.;
+    affine[2][2] = 2.;
+    affine[0][3] = 5.;
+    affine[1][3] = -3.;
+    p.cad_set_transform(id, affine, &|| false).unwrap();
+    let world = p.cad_scene.get(id).unwrap().world_value(&|| false).unwrap();
+    assert_eq!(
+        points(&world),
+        vec![[5., -3., 0.], [7., -3., 0.], [5., -1., 0.]]
+    );
+
+    // Negative (mirrored) and degenerate scale are refused atomically.
+    let before = p.clone();
+    let mut mirrored = affine;
+    mirrored[0][0] = -2.;
+    assert!(p.cad_set_transform(id, mirrored, &|| false).is_err());
+    assert_eq!(p, before);
+    let mut flat = affine;
+    flat[2][2] = 0.;
+    assert!(p.cad_set_transform(id, flat, &|| false).is_err());
+    assert_eq!(p, before);
+
+    let restored =
+        persistence::decode_project(&persistence::encode_normal_copy(&p).unwrap()).unwrap();
+    assert_eq!(restored, p);
+    assert_eq!(restored.cad_scene.get(id).unwrap().transform(), affine);
+}
+
+#[test]
 fn batch_duplicate_preserves_metadata_edit_isolation_and_single_step_undo() {
     let mut p = project();
     let original_meta = CadMetadata {

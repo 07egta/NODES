@@ -64,14 +64,35 @@ fn baked_recovered_preview_survives_project_round_trip() {
     assert!(item["recovered_preview"]["vertices"].is_array());
     assert!(item["recovered_preview"]["triangles"].is_array());
 
-    // A damaged fallback mesh is refused instead of becoming a bad closed body.
+    // A damaged fallback mesh is display-only: it is dropped with a non-fatal
+    // notice and the exact B-rep still loads. It must never block opening.
     let mut tampered = json.clone();
     tampered["graph"]["nodes"][0]["baked"]["data"]["branches"][0]["items"][0]["recovered_preview"]
         ["triangles"]
         .as_array_mut()
         .unwrap()
         .pop();
-    assert!(persistence::decode_project(&serde_json::to_vec(&tampered).unwrap()).is_err());
+    let (tampered_project, notices) =
+        persistence::decode_project_with_notices(&serde_json::to_vec(&tampered).unwrap()).unwrap();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains("表示用プレビュー"), "{notices:?}");
+    assert!(notices[0].contains("形状データは保持"), "{notices:?}");
+    let evaluation = Evaluator::default().evaluate(&tampered_project.graph, &|| false);
+    let damaged = single_brep(evaluation.outputs[&node].as_ref().unwrap());
+    assert!(damaged.is_closed() && damaged.native_is_closed());
+    assert!(!damaged.uses_recovered_preview());
+    assert!(damaged.recovered_preview().is_none());
+    assert!((damaged.volume().unwrap() - volume).abs() < 1e-6);
+    subtract_box(&damaged);
+
+    // The repaired document is itself storable: the dropped preview field does
+    // not come back, and the exact body still round-trips.
+    let repaired_bytes = persistence::encode_normal_copy(&tampered_project).unwrap();
+    let repaired = persistence::decode_project(&repaired_bytes).unwrap();
+    let evaluation = Evaluator::default().evaluate(&repaired.graph, &|| false);
+    let repaired = single_brep(evaluation.outputs[&node].as_ref().unwrap());
+    assert!(!repaired.uses_recovered_preview());
+    assert!((repaired.volume().unwrap() - volume).abs() < 1e-6);
 
     let restored_project = persistence::decode_project(&bytes).unwrap();
     let evaluation = Evaluator::default().evaluate(&restored_project.graph, &|| false);
@@ -105,6 +126,30 @@ fn cad_baked_recovered_preview_survives_project_round_trip() {
     assert_eq!(item["type"], "brep");
     assert!(item["recovered_preview"]["vertices"].is_array());
     assert!(item["recovered_preview"]["triangles"].is_array());
+
+    // The same display-only degradation applies to CAD geometry.
+    let mut tampered = json.clone();
+    tampered["cad_scene"]["objects"][0]["geometry"]["branches"][0]["items"][0]["recovered_preview"]
+        ["triangles"]
+        .as_array_mut()
+        .unwrap()
+        .pop();
+    let (tampered_project, notices) =
+        persistence::decode_project_with_notices(&serde_json::to_vec(&tampered).unwrap()).unwrap();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains("CAD オブジェクト"), "{notices:?}");
+    let Value::Brep(degraded) = tampered_project
+        .cad_scene
+        .get(id)
+        .unwrap()
+        .local_value(&|| false)
+        .unwrap()
+    else {
+        panic!("expected CAD B-rep");
+    };
+    assert!(degraded.is_closed() && degraded.native_is_closed());
+    assert!(!degraded.uses_recovered_preview());
+    assert!((degraded.volume().unwrap() - volume).abs() < 1e-6);
 
     let restored_project = persistence::decode_project(&bytes).unwrap();
     let Value::Brep(restored) = restored_project
