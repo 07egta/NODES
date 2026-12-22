@@ -1,0 +1,119 @@
+{
+  "schema_version": 1,
+  "name": "4次元の超立方体",
+  "graph": {
+    "next_id": 6,
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "geometry4d_wire",
+        "name": "超立方体の辺",
+        "position": [
+          20.0,
+          40.0
+        ],
+        "params": {
+          "shape": 0.0,
+          "edge": 30.0,
+          "xy": 0.0,
+          "xz": 0.0,
+          "xw": 20.0,
+          "yz": 15.0,
+          "yw": 0.0,
+          "zw": 0.0,
+          "projection": 1.0,
+          "distance": 70.0
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 1,
+        "kind": "pipe",
+        "name": "辺を太らせる",
+        "position": [
+          300.0,
+          40.0
+        ],
+        "params": {
+          "radius": 1.2,
+          "sides": 12.0,
+          "caps": 1.0
+        },
+        "inputs": {
+          "curve": 0
+        },
+        "preview": false
+      },
+      {
+        "id": 2,
+        "kind": "merge",
+        "name": "1つにまとめる",
+        "position": [
+          560.0,
+          40.0
+        ],
+        "params": {},
+        "inputs": {
+          "geometry": 1
+        },
+        "preview": false
+      },
+      {
+        "id": 3,
+        "kind": "output",
+        "name": "投影の骨組み",
+        "position": [
+          820.0,
+          40.0
+        ],
+        "params": {},
+        "inputs": {
+          "geometry": 2
+        },
+        "preview": true
+      },
+      {
+        "id": 4,
+        "kind": "geometry4d_section",
+        "name": "超立方体の断面",
+        "position": [
+          20.0,
+          420.0
+        ],
+        "params": {
+          "shape": 0.0,
+          "edge": 30.0,
+          "xy": 0.0,
+          "xz": 0.0,
+          "xw": 35.0,
+          "yz": 0.0,
+          "yw": 25.0,
+          "zw": 20.0,
+          "w": 0.0
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 5,
+        "kind": "output",
+        "name": "断面の立体",
+        "position": [
+          300.0,
+          420.0
+        ],
+        "params": {},
+        "inputs": {
+          "geometry": 4
+        },
+        "preview": false
+      }
+    ]
+  },
+  "pan": [
+    24.0,
+    80.0
+  ],
+  "zoom": 0.78
+}
