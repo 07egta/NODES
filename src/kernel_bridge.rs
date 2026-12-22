@@ -327,6 +327,80 @@ pub fn display_mesh(body: &Body, stop: Stop) -> R<Mesh> {
     weld_tessellation(&raw, size, stop)
 }
 
+const FINE_MESH_MAX_DIAGONAL_MM: f64 = 5.0;
+const FINE_MESH_SIZE_ERROR: &str = "「精細」は通常表示と精細出力のメッシュ外形が対角5 mm以下の形状専用です。通常メッシュを使うか形状を分割してください。";
+
+fn fine_mesh_bounds_fit(mesh: &Mesh, stop: Stop) -> R<bool> {
+    let Some(first) = mesh.vertices.first().copied() else {
+        return Ok(false);
+    };
+    let mut lo = first;
+    let mut hi = first;
+    for chunk in mesh.vertices.chunks(4096) {
+        stopped(stop)?;
+        for &vertex in chunk {
+            if !vertex.iter().all(|v| v.is_finite()) {
+                return Ok(false);
+            }
+            for i in 0..3 {
+                lo[i] = lo[i].min(vertex[i]);
+                hi[i] = hi[i].max(vertex[i]);
+            }
+        }
+    }
+    let d2 = (0..3).map(|i| (hi[i] - lo[i]).powi(2)).sum::<f64>();
+    Ok(d2 > 0. && d2 <= FINE_MESH_MAX_DIAGONAL_MM.powi(2))
+}
+
+/// Explicit finer export tessellation for small native B-reps. This never
+/// changes the body's ordinary preview or the canonical native geometry.
+pub(crate) fn fine_small_brep_mesh(value: &BrepValue, stop: Stop) -> R<Mesh> {
+    stopped(stop)?;
+    let body = value.body();
+    if body.is_mesh() || !value.native_is_closed() {
+        return Err(
+            "「精細」は閉じたネイティブB-rep専用です。開いた面は通常メッシュを指定してください。"
+                .into(),
+        );
+    }
+    if !body.size().is_finite()
+        || body.size() <= 0.
+        || body.size() > tol::CHORD_MIN / tol::CHORD_FRACTION
+        || value.face_count() > 256
+        || value.preview().triangles.len() > 50_000
+        || value.preview().vertices.len() > 150_000
+    {
+        return Err(
+            "「精細」は小さな閉じたB-rep専用です。通常メッシュを使うか形状を分割してください。"
+                .into(),
+        );
+    }
+    // Native size is derived from topology vertices; a cylinder can extend
+    // beyond all of them. Check sampled extents before and after refinement
+    // without treating them as a certificate for the analytic surface.
+    if !fine_mesh_bounds_fit(value.preview(), stop)? {
+        return Err(FINE_MESH_SIZE_ERROR.into());
+    }
+    let chord = tol::body_chord(body) * 0.5;
+    let raw = kernel("精細メッシュ化", stop, || body.tessellate(chord))?;
+    if raw.triangles.len() > 200_000 {
+        return Err(
+            "精細メッシュが大きすぎます。通常メッシュを使うか形状を分割してください。".into(),
+        );
+    }
+    let mesh = weld_tessellation(&raw, body.size(), stop)?;
+    if !fine_mesh_bounds_fit(&mesh, stop)? {
+        return Err(FINE_MESH_SIZE_ERROR.into());
+    }
+    if !is_watertight(&mesh) {
+        return Err(
+            "精細メッシュの境界が開いています。通常メッシュを使うか形状を確認してください。".into(),
+        );
+    }
+    stopped(stop)?;
+    Ok(mesh)
+}
+
 fn weld_tessellation(raw: &solidcraft_geom::Mesh, size: f64, stop: Stop) -> R<Mesh> {
     if raw.triangles.len() > limits::MAX_TRIANGLES {
         return Err(format!(

@@ -9721,7 +9721,7 @@ fn inspector_numeric_parameter(
         // override already had the same numeric value.
         node.params.remove(input.key);
     } else if value.to_bits() != before {
-        node.params.insert(input.key.into(), value);
+        node.set_numeric_override(input.key, value);
     }
     response
 }
@@ -9876,7 +9876,7 @@ fn apply_batch_parameter(
     for node in graph.nodes.iter_mut().filter(|n| selected.contains(&n.id)) {
         let previous = node.params.get(key).copied().unwrap_or(default);
         if previous.to_bits() != value.to_bits() {
-            node.params.insert(key.into(), value);
+            node.set_numeric_override(key, value);
             changed = true;
         }
     }
@@ -10858,6 +10858,32 @@ mod tests {
         assert_eq!(visible_panels(false, saved.0, saved.1, 849.), (false, true));
         assert_eq!(visible_panels(false, saved.0, saved.1, 850.), saved);
         assert_eq!(visible_panels(false, saved.0, saved.1, 1100.), saved);
+    }
+
+    #[test]
+    fn batch_return_to_normal_brep_mesh_does_not_leave_a_new_saved_key() {
+        let mut graph = Graph::default();
+        let kind = NodeKind::ExactBrepMesh;
+        let a = graph.add(kind, [0., 0.]).unwrap();
+        let b = graph.add(kind, [50., 0.]).unwrap();
+        let c = graph.add(kind, [100., 0.]).unwrap();
+        graph.node_mut(c).unwrap().set_numeric_override("fine", 1.);
+        let selected = BTreeSet::from([a, b]);
+        let original = serde_json::to_vec(&graph).unwrap();
+        assert!(apply_batch_parameter(
+            &mut graph, &selected, kind, "fine", 1.
+        ));
+        for id in [a, b, c] {
+            assert_eq!(graph.node(id).unwrap().params.get("fine"), Some(&1.));
+        }
+        assert!(apply_batch_parameter(
+            &mut graph, &selected, kind, "fine", 0.
+        ));
+        assert!(!apply_batch_parameter(
+            &mut graph, &selected, kind, "fine", 0.
+        ));
+        assert_eq!(graph.node(c).unwrap().params.get("fine"), Some(&1.));
+        assert_eq!(serde_json::to_vec(&graph).unwrap(), original);
     }
 
     #[test]
