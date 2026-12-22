@@ -294,6 +294,22 @@ fn implicit_formula_editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) {
     ui.data_mut(|d| d.insert_temp(key, (buffer, base)));
 }
 
+const PART_NAME_TOO_LONG: &str = "部品名は512バイト以内です。変更前の名前を保持しました。";
+const PART_NAME_NUL: &str =
+    "部品名に使用できない文字が含まれています。変更前の名前を保持しました。";
+
+fn part_name_error(name: &str) -> Option<&'static str> {
+    if !cluster::valid_def_name(name) {
+        if name.contains('\0') {
+            Some(PART_NAME_NUL)
+        } else {
+            Some(PART_NAME_TOO_LONG)
+        }
+    } else {
+        None
+    }
+}
+
 /// Cluster node details. Returns an action for the app to carry out.
 pub fn cluster_panel(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) -> Option<PartAction> {
     let def_id = graph.node(id)?.cluster?;
@@ -318,25 +334,35 @@ pub fn cluster_panel(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) -> Option
     let def = graph.clusters.iter_mut().find(|d| d.id == def_id)?;
     ui.add_space(6.);
     ui.label(RichText::new("部品（まとめノード）").strong());
+    let field = ui.make_persistent_id(("part_definition_name", id, def_id));
+    let name_error = field.with("invalid");
     ui.horizontal(|ui| {
         ui.label("部品名");
         // Separate native preedit state by the inspected Part, not the row
         // position or its (possibly identical) committed name.
-        let field = ui.make_persistent_id(("part_definition_name", id, def_id));
-        let (_response, committed) = crate::app::edit_part_name(ui, field, &def.name);
+        let (response, committed) = crate::app::edit_part_name(ui, field, &def.name);
         if let Some(text) = committed {
-            def.name = text;
+            // Validate before storing so an invalid name never reaches export or
+            // persistence; the committed old name stays visible.
+            if let Some(message) = part_name_error(&text) {
+                ui.data_mut(|data| data.insert_temp(name_error, message.to_owned()));
+            } else {
+                def.name = text;
+                ui.data_mut(|data| data.remove::<String>(name_error));
+            }
+        } else if !response.has_focus() {
+            ui.data_mut(|data| data.remove::<String>(name_error));
         }
         #[cfg(test)]
         ui.data_mut(|data| {
             data.insert_temp(
                 egui::Id::new("part-name-ime-test-response"),
-                (def_id, _response.id, _response.interact_rect),
+                (def_id, response.id, response.interact_rect),
             );
         });
     });
-    if def.name.len() > 200 {
-        def.name = def.name.chars().take(60).collect();
+    if let Some(message) = ui.data(|data| data.get_temp::<String>(name_error)) {
+        ui.colored_label(theme::error(), message);
     }
     ui.label(theme::small(format!(
         "内部ノード {} 個 / 公開する入力 {} 個（最大 {}）",
@@ -620,11 +646,306 @@ mod tests {
         assert_eq!(actual_export_name(&graph, b_def), "部品原稿確定");
     }
 
+    fn key_event(key: egui::Key, pressed: bool) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn painted_text(frame: &egui::FullOutput, needle: &str) -> bool {
+        fn visit(shape: &egui::Shape, needle: &str) -> bool {
+            match shape {
+                egui::Shape::Text(text) => text.galley.text().contains(needle),
+                egui::Shape::Vec(shapes) => shapes.iter().any(|shape| visit(shape, needle)),
+                _ => false,
+            }
+        }
+        frame.shapes.iter().any(|shape| visit(&shape.shape, needle))
+    }
+
+    fn exported_part_name(graph: &Graph, def: u64) -> String {
+        let bytes = cluster::export_part(graph, def).expect("actual .morphpart exporter");
+        let file = cluster::parse_part(bytes.as_bytes()).expect("actual .morphpart reader");
+        assert_eq!(file.root, def);
+        file.clusters
+            .into_iter()
+            .find(|part| part.id == def)
+            .expect("root definition in real export")
+            .name
+    }
+
+    struct PartNameEditor {
+        ctx: egui::Context,
+        graph: Graph,
+        active: NodeId,
+        def_id: u64,
+    }
+
+    impl PartNameEditor {
+        fn new(name: &str) -> Self {
+            let mut graph = Graph::default();
+            let seed = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+            let active = cluster::group_nodes(&mut graph, &[seed], "部品").unwrap();
+            let def_id = graph.node(active).unwrap().cluster.unwrap();
+            graph
+                .clusters
+                .iter_mut()
+                .find(|def| def.id == def_id)
+                .unwrap()
+                .name = name.to_owned();
+            let ctx = egui::Context::default();
+            theme::configure(&ctx, theme::Mode::Melt);
+            Self {
+                ctx,
+                graph,
+                active,
+                def_id,
+            }
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
+            let Self {
+                ctx, graph, active, ..
+            } = self;
+            ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800., 450.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        assert!(cluster_panel(ui, graph, *active).is_none());
+                    });
+                },
+            )
+        }
+
+        fn response(&self) -> (u64, egui::Id, egui::Rect) {
+            self.ctx
+                .data(|data| {
+                    data.get_temp::<(u64, egui::Id, egui::Rect)>(egui::Id::new(
+                        "part-name-ime-test-response",
+                    ))
+                })
+                .expect("actual Part name response")
+        }
+
+        fn focus(&mut self) -> egui::Id {
+            self.frame(vec![]);
+            self.frame(vec![]);
+            let (seen, id, clip) = self.response();
+            assert_eq!(seen, self.def_id);
+            assert!(clip.is_positive());
+            for _ in 0..20 {
+                if self.ctx.memory(|memory| memory.has_focus(id)) {
+                    self.frame(vec![key_event(egui::Key::End, true)]);
+                    self.frame(vec![key_event(egui::Key::End, false)]);
+                    return id;
+                }
+                self.frame(vec![key_event(egui::Key::Tab, true)]);
+                self.frame(vec![key_event(egui::Key::Tab, false)]);
+            }
+            panic!("physical Tab did not focus the real Part name");
+        }
+
+        fn replace(&mut self, text: &str) -> egui::FullOutput {
+            self.frame(vec![
+                egui::Event::Key {
+                    key: egui::Key::A,
+                    physical_key: Some(egui::Key::A),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::COMMAND,
+                },
+                egui::Event::Paste(text.into()),
+            ])
+        }
+
+        fn name(&self) -> &str {
+            self.graph
+                .clusters
+                .iter()
+                .find(|def| def.id == self.def_id)
+                .expect("Part definition")
+                .name
+                .as_str()
+        }
+
+        fn export_name(&self) -> String {
+            exported_part_name(&self.graph, self.def_id)
+        }
+    }
+
+    #[test]
+    fn existing_long_part_name_is_not_truncated_when_panel_renders() {
+        let name = format!("{}ab", "部".repeat(70)); // 212 bytes, 72 chars.
+        assert!(name.len() > 200);
+        assert!(name.chars().count() > 60);
+        let mut editor = PartNameEditor::new(&name);
+        editor.frame(vec![]);
+        editor.frame(vec![]);
+        assert_eq!(editor.name(), name);
+        assert_eq!(editor.export_name(), name);
+        assert!(editor.graph.validate().is_ok());
+    }
+
+    #[test]
+    fn valid_long_part_names_are_preserved_fully_through_512_byte_boundary() {
+        let old = "元の部品";
+        let mut editor = PartNameEditor::new(old);
+        editor.focus();
+
+        let ascii_201 = "A".repeat(201);
+        editor.replace(&ascii_201);
+        assert_eq!(editor.name(), ascii_201);
+        assert_eq!(editor.export_name(), ascii_201);
+        assert!(editor.graph.validate().is_ok());
+
+        // Multi-byte Japanese name at 201 UTF-8 bytes and >60 characters.
+        let japanese_201 = "部".repeat(67);
+        assert_eq!(japanese_201.len(), 201);
+        assert!(japanese_201.chars().count() > 60);
+        editor.replace(&japanese_201);
+        assert_eq!(editor.name(), japanese_201);
+        assert_eq!(editor.export_name(), japanese_201);
+        assert!(editor.graph.validate().is_ok());
+
+        // Exact 512-byte mixed multi-byte boundary.
+        let boundary = format!("{}ab", "部".repeat(170));
+        assert_eq!(boundary.len(), cluster::MAX_DEF_NAME_BYTES);
+        editor.replace(&boundary);
+        assert_eq!(editor.name(), boundary);
+        assert_eq!(editor.export_name(), boundary);
+        assert!(editor.graph.validate().is_ok());
+    }
+
+    #[test]
+    fn invalid_part_names_keep_the_old_name_and_show_an_error() {
+        let old = "元の部品";
+        let mut editor = PartNameEditor::new(old);
+        editor.focus();
+
+        let japanese_513 = "部".repeat(171);
+        assert_eq!(japanese_513.len(), 513);
+        let out = editor.replace(&japanese_513);
+        assert_eq!(editor.name(), old);
+        assert_eq!(editor.export_name(), old);
+        assert!(editor.graph.validate().is_ok());
+        assert!(painted_text(&out, PART_NAME_TOO_LONG));
+        assert!(painted_text(&editor.frame(vec![]), PART_NAME_TOO_LONG));
+        assert_eq!(editor.name(), old);
+
+        // The sentinel char_limit must preserve a 513-byte ASCII paste for rejection.
+        let ascii_513 = "x".repeat(513);
+        let out = editor.replace(&ascii_513);
+        assert_eq!(editor.name(), old);
+        assert_eq!(editor.export_name(), old);
+        assert!(editor.graph.validate().is_ok());
+        assert!(painted_text(&out, PART_NAME_TOO_LONG));
+
+        let nul_name = "旧\0新";
+        let out = editor.replace(nul_name);
+        assert_eq!(editor.name(), old);
+        assert_eq!(editor.export_name(), old);
+        assert!(editor.graph.validate().is_ok());
+        assert!(painted_text(&out, PART_NAME_NUL));
+        assert!(!painted_text(&out, PART_NAME_TOO_LONG));
+        assert!(painted_text(&editor.frame(vec![]), PART_NAME_NUL));
+
+        editor.replace("確定した部品");
+        assert_eq!(editor.name(), "確定した部品");
+        assert_eq!(editor.export_name(), "確定した部品");
+        let cleanup = editor.frame(vec![]);
+        assert!(!painted_text(&cleanup, PART_NAME_TOO_LONG));
+        assert!(!painted_text(&cleanup, PART_NAME_NUL));
+    }
+
+    #[test]
+    fn part_name_ime_preedit_enter_and_escape_stay_out_of_export() {
+        use egui::{Event, ImeEvent, Key};
+
+        let old = "部品";
+        let mut editor = PartNameEditor::new(old);
+        let field_id = editor.focus();
+        let preedit = "みかくてい";
+        let out = editor.frame(vec![
+            Event::Ime(ImeEvent::Enabled),
+            Event::Ime(ImeEvent::Preedit(preedit.into())),
+        ]);
+        assert!(painted_text(&out, preedit));
+        assert_eq!(editor.name(), old);
+        assert_eq!(editor.export_name(), old);
+
+        // Enter during composition is consumed by the IME guard: preedit is not
+        // committed and focus stays in the Part name field.
+        let out = editor.frame(vec![key_event(Key::Enter, true)]);
+        assert!(editor.ctx.memory(|memory| memory.has_focus(field_id)));
+        assert!(painted_text(&out, preedit));
+        assert_eq!(editor.name(), old);
+        assert_eq!(editor.export_name(), old);
+
+        // The real IME commit (with the confirmation Enter) stores only the
+        // committed text and never the preedit.
+        editor.frame(vec![key_event(Key::Enter, false)]);
+        editor.frame(vec![
+            key_event(Key::Enter, true),
+            Event::Ime(ImeEvent::Commit("確定".into())),
+            Event::Ime(ImeEvent::Disabled),
+        ]);
+        assert!(editor.ctx.memory(|memory| memory.has_focus(field_id)));
+        assert_eq!(editor.name(), "部品確定");
+        assert_eq!(editor.export_name(), "部品確定");
+        let committed = editor.frame(vec![]);
+        assert!(!painted_text(&committed, preedit));
+        assert!(painted_text(&committed, "部品確定"));
+
+        // A second preedit canceled by Escape keeps the committed name and focus.
+        editor.frame(vec![
+            Event::Ime(ImeEvent::Enabled),
+            Event::Ime(ImeEvent::Preedit("とりけし".into())),
+        ]);
+        assert_eq!(editor.name(), "部品確定");
+        assert_eq!(editor.export_name(), "部品確定");
+        editor.frame(vec![
+            key_event(Key::Escape, true),
+            Event::Ime(ImeEvent::Preedit(String::new())),
+            Event::Ime(ImeEvent::Disabled),
+        ]);
+        assert!(editor.ctx.memory(|memory| memory.has_focus(field_id)));
+        assert_eq!(editor.name(), "部品確定");
+        assert_eq!(editor.export_name(), "部品確定");
+        let canceled = editor.frame(vec![]);
+        assert!(!painted_text(&canceled, "とりけし"));
+
+        // Release the cancellation key; an ordinary Escape then leaves the field
+        // without changing the name.
+        editor.frame(vec![key_event(Key::Escape, false)]);
+        editor.frame(vec![key_event(Key::Escape, true)]);
+        assert!(!editor.ctx.memory(|memory| memory.has_focus(field_id)));
+        assert_eq!(editor.name(), "部品確定");
+        assert_eq!(editor.export_name(), "部品確定");
+    }
+
     fn part_library_click(width: f32, name: &str, action_text: &str) {
         let mut graph = Graph::default();
         let source = graph.add(NodeKind::Number, [0., 0.]).unwrap();
         let part = cluster::group_nodes(&mut graph, &[source], name).unwrap();
         let id = graph.node(part).unwrap().cluster.unwrap();
+        graph
+            .clusters
+            .iter_mut()
+            .find(|def| def.id == id)
+            .unwrap()
+            .name = name.to_owned();
         let ctx = egui::Context::default();
         theme::configure(&ctx, theme::Mode::Melt);
         let frame = |events| {
@@ -681,6 +1002,10 @@ mod tests {
         };
         frame(vec![button(true)]);
         let (_, action) = frame(vec![button(false)]);
+        assert_eq!(
+            graph.clusters[0].name, name,
+            "placing or exporting a long Part must not truncate its stored name"
+        );
         match (action_text, action) {
             ("書き出し", Some(PartAction::Export(clicked))) => assert_eq!(clicked, id),
             (_, Some(PartAction::Add(clicked))) if action_text.starts_with("＋ ") => {
@@ -704,7 +1029,10 @@ mod tests {
 
     #[test]
     fn library_truncated_name_still_places_the_right_part() {
-        let long = "形状を繰り返す部品".repeat(5);
+        // 72 characters / 216 UTF-8 bytes: longer than the old 200-byte / 60-char
+        // truncation limit, and preserved in full in the stored definition.
+        let long = "形状を繰り返す部品".repeat(8);
+        assert!(long.len() > 200 && long.chars().count() > 60);
         part_library_click(205., &long, &format!("＋ {long}"));
     }
 

@@ -54,7 +54,13 @@ pub(crate) fn edit_part_name(
     value: &str,
 ) -> (egui::Response, Option<String>) {
     ime_input::singleline(ui, field, value, |ui, text, id| {
-        ui.add(egui::TextEdit::singleline(text).id(id))
+        ui.add(
+            egui::TextEdit::singleline(text)
+                .id(id)
+                // Keep one over-limit character so an oversized paste is rejected,
+                // not silently truncated to a different Part name.
+                .char_limit(cluster::MAX_DEF_NAME_BYTES + 1),
+        )
     })
 }
 mod keyboard_bindings;

@@ -43,6 +43,13 @@ pub const MAX_LOOP_EVAL_NODES: usize = 65_536;
 pub const MAX_PART_BYTES: usize = 1024 * 1024;
 pub const PART_FORMAT: &str = "morphlet-part";
 pub const PART_VERSION: u32 = 1;
+/// Maximum UTF-8 byte length of a stored Part definition name.
+pub const MAX_DEF_NAME_BYTES: usize = 512;
+
+/// Stored Part definition names must fit the UTF-8 byte limit and contain no NUL.
+pub fn valid_def_name(name: &str) -> bool {
+    name.len() <= MAX_DEF_NAME_BYTES && !name.contains('\0')
+}
 const MAX_NODE_ID: NodeId = 1 << 48;
 const VIRTUAL_BASE: NodeId = u64::MAX - 64;
 
@@ -909,7 +916,7 @@ fn check_nodes(nodes: &[Node], defs: &[ClusterDef]) -> Result<(), String> {
 }
 fn validate_def(def: &ClusterDef) -> Result<(), String> {
     let context = |e: String| format!("部品「{}」: {e}", def.name);
-    if def.name.len() > 512 || def.name.chars().any(|c| c == '\0') {
+    if !valid_def_name(&def.name) {
         return Err(context("名前が長すぎるか、使えない文字があります。".into()));
     }
     if !def.graph.clusters.is_empty() {
