@@ -1209,11 +1209,11 @@ fn zz_quadrature_trace() {
         let brep = kb::BrepValue::new(part.clone(), &go).unwrap();
         let measured = ko::mass_properties(&brep, &go).map(|m| (m.area, m.volume));
         eprintln!("=== cap part {i}: tessellated {measured:?}");
-        solidcraft_geom::green_mass::trace(true);
+        solidcraft_geom::green_mass::set_trace(true);
         let quad = part
             .quadrature_mass(&go)
             .map(|m| (m.area, m.volume, m.estimated_error, m.deviation));
-        solidcraft_geom::green_mass::trace(false);
+        solidcraft_geom::green_mass::set_trace(false);
         eprintln!("=== cap part {i}: quadrature {quad:?}");
     }
 
@@ -1224,31 +1224,31 @@ fn zz_quadrature_trace() {
         "=== side hole: tessellated {:?}",
         ko::mass_properties(&holed, &go).map(|m| (m.area, m.volume))
     );
-    solidcraft_geom::green_mass::trace(true);
+    solidcraft_geom::green_mass::set_trace(true);
     let quad = holed
         .body()
         .quadrature_mass(&go)
         .map(|m| (m.area, m.volume, m.estimated_error, m.deviation));
-    solidcraft_geom::green_mass::trace(false);
+    solidcraft_geom::green_mass::set_trace(false);
     eprintln!("=== side hole: quadrature {quad:?}");
 
     let far = kb::sphere([1e6 - 10., 10. - 1e6, 1e6 - 10.], 5., &go).unwrap();
-    solidcraft_geom::green_mass::trace(true);
+    solidcraft_geom::green_mass::set_trace(true);
     let quad = far
         .body()
         .quadrature_mass(&go)
         .map(|m| (m.area, m.volume, m.estimated_error, m.deviation));
-    solidcraft_geom::green_mass::trace(false);
+    solidcraft_geom::green_mass::set_trace(false);
     eprintln!("=== far: quadrature {quad:?}");
 
     for r in [1e-2, 1e4] {
         let s = kb::sphere([0.; 3], r, &go).unwrap();
-        solidcraft_geom::green_mass::trace(true);
+        solidcraft_geom::green_mass::set_trace(true);
         let quad = s
             .body()
             .quadrature_mass(&go)
             .map(|m| (m.area, m.volume, m.estimated_error, m.deviation));
-        solidcraft_geom::green_mass::trace(false);
+        solidcraft_geom::green_mass::set_trace(false);
         eprintln!(
             "=== scaled {r:e}: quadrature {quad:?} expected {:?}",
             (4. * PI * r * r, 4. / 3. * PI * r * r * r)

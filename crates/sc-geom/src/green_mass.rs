@@ -23,16 +23,16 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-static TRACE: AtomicBool = AtomicBool::new(false);
+static TRACE_ON: AtomicBool = AtomicBool::new(false);
 
 /// Temporary diagnostics: print every face, level and trim piece of the quadrature.
-pub fn trace(on: bool) {
-    TRACE.store(on, Ordering::Relaxed);
+pub fn set_trace(on: bool) {
+    TRACE_ON.store(on, Ordering::Relaxed);
 }
 
-/// Whether [`trace`] is on.
+/// Whether [`set_trace`] is on.
 pub fn tracing() -> bool {
-    TRACE.load(Ordering::Relaxed)
+    TRACE_ON.load(Ordering::Relaxed)
 }
 
 /// A model-space point or vector.
@@ -893,7 +893,7 @@ pub fn integrate(faces: &[Face<'_>], reference: P3, size: f64, options: Options,
         for level in 0..=MAX_LEVEL {
             let value = face_at_level(&chart, &traced, z, reference, level, &mut deviation, &mut work)?;
             if tracing() {
-                eprintln!("[gm]   level {level} total {value:?} deviation {deviation:e}");
+                eprintln!("[gm]   level {level} total {value:?} deviation {:e}", *deviation);
             }
             if let Some(last) = last {
                 let change = (0..N).map(|i| (value[i] - last[i]).abs() / scale[i]).fold(0.0, f64::max);
@@ -905,6 +905,9 @@ pub fn integrate(faces: &[Face<'_>], reference: P3, size: f64, options: Options,
             last = Some(value);
         }
         let (mut value, change) = accepted.ok_or(NOT_CONVERGED)?;
+        if tracing() {
+            eprintln!("[gm]   face done: area {:+.17e} volume {:+.17e} change {:e} deviation {:e}", value[0], value[4], change, *deviation);
+        }
         if deviation > options.deviation * size {
             return Err(DEVIATION);
         }

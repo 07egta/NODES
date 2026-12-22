@@ -241,7 +241,7 @@ fn solve(body: &Body, stop: &dyn Fn() -> bool) -> Result<QuadratureMass, &'stati
         let surface = Surface(face.surface());
         if gm::tracing() {
             eprintln!("[tm] face {} surface {} sign {sign}", faces.len(), surface_kind(&face.surface()));
-            for (i, lp) in face.loops.iter().enumerate() {
+            for (i, lp) in loops.iter().enumerate() {
                 eprintln!("[tm]   loop {i}: {} edges", lp.len());
                 for e in lp {
                     eprintln!("[tm]     {}", e.describe());
