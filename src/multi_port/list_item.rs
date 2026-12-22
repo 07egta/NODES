@@ -28,7 +28,7 @@ pub fn port_id(offset: i32) -> Option<PortId> {
     })
 }
 
-fn offset_for(id: PortId) -> Option<i32> {
+pub(super) fn offset_for(id: PortId) -> Option<i32> {
     if id == PRIMARY_PORT {
         return Some(0);
     }
@@ -115,7 +115,7 @@ fn descriptor(offset: i32) -> Option<OutputPort> {
     })
 }
 
-fn extra_layout(before: usize, after: usize) -> Result<Vec<OutputPort>, String> {
+pub(super) fn extra_layout(before: usize, after: usize) -> Result<Vec<OutputPort>, String> {
     if before > MAX_OFFSET || after > MAX_OFFSET {
         return Err("List Item の追加出力数が上限を超えました。".into());
     }
@@ -224,9 +224,44 @@ pub fn solve_matched<'a>(
     branches: impl IntoIterator<Item = BranchMatch<'a>>,
     cancel: &dyn Fn() -> bool,
 ) -> Result<BTreeMap<PortRef, Result<Tree, String>>, String> {
+    solve_matched_impl(graph, node, None, branches, cancel)
+}
+
+/// Evaluate only explicitly requested, declared endpoints. Unrequested
+/// lanes do not allocate output trees or charge the aggregate output budget.
+/// Input, path, cancellation, and requested-port validation stay strict.
+pub fn solve_requested_matched<'a>(
+    graph: &PortGraph,
+    node: NodeId,
+    requested: &BTreeSet<PortId>,
+    branches: impl IntoIterator<Item = BranchMatch<'a>>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<BTreeMap<PortRef, Result<Tree, String>>, String> {
+    solve_matched_impl(graph, node, Some(requested), branches, cancel)
+}
+
+fn solve_matched_impl<'a>(
+    graph: &PortGraph,
+    node: NodeId,
+    requested: Option<&BTreeSet<PortId>>,
+    branches: impl IntoIterator<Item = BranchMatch<'a>>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<BTreeMap<PortRef, Result<Tree, String>>, String> {
     cancelled(cancel)?;
+    let declared = layout(graph, node)?;
+    if let Some(requested) = requested
+        && (requested.is_empty()
+            || requested
+                .iter()
+                .any(|id| !declared.iter().any(|p| p.id == *id)))
+    {
+        return Err("List Item の要求出力 ID が無効です。".into());
+    }
     let mut states = Vec::new();
-    for port in layout(graph, node)? {
+    for port in declared {
+        if requested.is_some_and(|ids| !ids.contains(&port.id)) {
+            continue;
+        }
         states.push(OutputState {
             endpoint: PortRef {
                 node,
