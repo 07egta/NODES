@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use solidcraft_geom::{Plane, Region2, Vec2, Vec3};
+use solidcraft_geom::{Aabb3, Plane, Region2, Vec2, Vec3};
 use truck_modeling as mt;
 
 use super::{Index, Section, Tag, dist_to, inside};
@@ -22,6 +22,7 @@ struct Cap {
     z: f64,
     up: bool,
     outline: Outline,
+    native_bounds: Option<Aabb3>,
 }
 
 /// A section's regions with the walls its outline was read beside and its segments' middles,
@@ -43,6 +44,70 @@ impl Outline {
     }
 }
 
+/// Conservative bounds of original faces, not of sampled/slab geometry.
+/// A trimmed plane lies in the hull of its boundary. Polynomial and
+/// positive-weight rational spline surfaces lie in their full control hulls.
+fn add_face_hull(f: &mt::Face, bounds: &mut Aabb3, exact: &mut bool, budget: &mut usize) -> Option<()> {
+    let mut add = |v: Vec3| {
+        *budget = budget.checked_sub(1)?;
+        if ![v.x, v.y, v.z].iter().all(|x| x.is_finite() && x.abs() < 1e7) {
+            return None;
+        }
+        bounds.add(v);
+        Some(())
+    };
+    let rational = |w: mt::Vector4| (1e-6..=1e6).contains(&w.w).then(|| Vec3::new(w.x / w.w, w.y / w.w, w.z / w.w));
+    match f.surface() {
+        mt::Surface::Plane(_) => {
+            for w in f.absolute_boundaries() {
+                for e in w.edge_iter() {
+                    add(from_p3(e.absolute_front().point()))?;
+                    add(from_p3(e.absolute_back().point()))?;
+                    match e.curve() {
+                        mt::Curve::Line(l) => {
+                            add(from_p3(l.0))?;
+                            add(from_p3(l.1))?;
+                        }
+                        mt::Curve::BSplineCurve(c) => {
+                            *exact = false;
+                            for &p in c.control_points() {
+                                add(from_p3(p))?;
+                            }
+                        }
+                        mt::Curve::NurbsCurve(c) => {
+                            *exact = false;
+                            for &p in c.control_points() {
+                                add(rational(p)?)?;
+                            }
+                        }
+                        _ => return None,
+                    }
+                }
+            }
+        }
+        mt::Surface::BSplineSurface(surface) => {
+            *exact = false;
+            for &p in surface.control_points().iter().flatten() {
+                add(from_p3(p))?;
+            }
+        }
+        mt::Surface::NurbsSurface(surface) => {
+            *exact = false;
+            for &p in surface.control_points().iter().flatten() {
+                add(rational(p)?)?;
+            }
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
+struct ShellHull {
+    bounds: Aabb3,
+    /// Only trimmed planes with straight boundaries use exact axial equality.
+    axial_exact: bool,
+}
+
 /// What a prism boolean's result is built from: the operands (target, tool), the direction and
 /// the plane square to it that sections are drawn in, and for simple prisms each operand's
 /// extent along the direction.
@@ -53,6 +118,10 @@ pub(super) struct Context<'a> {
     pub plane: Plane,
     pub tol: f64,
     pub heights: Option<[(f64, f64); 2]>,
+    /// Extent proven by the parsed target slabs, before level deduplication.
+    /// When absent, retain existing cap attribution.
+    exterior_cut_stock: Option<(f64, f64)>,
+    local_cut_shells: std::cell::OnceCell<Option<Vec<ShellHull>>>,
     /// Both operands' caps, read once (see [`Context::caps`]).
     caps: std::cell::OnceCell<Option<Vec<Cap>>>,
 }
@@ -124,7 +193,24 @@ enum Kind {
 
 impl<'a> Context<'a> {
     pub(super) fn new(op: BoolOp, operands: [&'a Body; 2], index: [&'a Index; 2], plane: Plane, tol: f64, heights: Option<[(f64, f64); 2]>) -> Self {
-        Context { op, operands, index, plane, tol, heights, caps: std::cell::OnceCell::new() }
+        Context {
+            op,
+            operands,
+            index,
+            plane,
+            tol,
+            heights,
+            exterior_cut_stock: None,
+            local_cut_shells: std::cell::OnceCell::new(),
+            caps: std::cell::OnceCell::new(),
+        }
+    }
+
+    pub(super) fn with_exterior_cut_stock(mut self, lo: f64, hi: f64) -> Self {
+        if self.op == BoolOp::Cut && lo.is_finite() && hi.is_finite() && lo < hi {
+            self.exterior_cut_stock = Some((lo, hi));
+        }
+        self
     }
 
     /// `body`, made of `pieces` (their shells in order), with its history over the operands
@@ -165,6 +251,8 @@ impl<'a> Context<'a> {
         let d = self.plane.normal();
         let mut caps = Vec::new();
         let (mut work, mut segments) = (2_000_000usize, super::MAX_PLANAR_SEGMENTS * 2);
+        let mut hull_work = 65_536usize;
+        let may_check_shells = self.exterior_cut_stock.is_some() && self.operands[0].solid.boundaries().len() > 1;
         for (operand, (body, index)) in self.operands.iter().zip(self.index).enumerate() {
             for (face, f) in body.solid.face_iter().enumerate() {
                 let mt::Surface::Plane(p) = f.oriented_surface() else { continue };
@@ -175,10 +263,75 @@ impl<'a> Context<'a> {
                 }
                 let section = Section::from_loops(index.loops(f, face, &self.plane, self.tol, &mut work, &mut segments)?)?;
                 let (z, up) = (self.plane.height(from_p3(p.origin())), n.dot(d) > 0.0);
-                caps.push(Cap { origin: Face { operand, face }, z, up, outline: Outline::of(&section.oriented()) });
+                let native_bounds = (may_check_shells && operand == 1)
+                    .then(|| {
+                        let mut bounds = Aabb3::EMPTY;
+                        let mut axial_exact = true;
+                        add_face_hull(f, &mut bounds, &mut axial_exact, &mut hull_work)?;
+                        (axial_exact && !bounds.is_empty()).then_some(bounds)
+                    })
+                    .flatten();
+                caps.push(Cap { origin: Face { operand, face }, z, up, outline: Outline::of(&section.oriented()), native_bounds });
             }
         }
         Some(caps)
+    }
+
+    /// If every original shell is either axially behind the cutter cap
+    /// or strictly clear of its entire projection, it cannot have cut here.
+    /// Unknown surface supports or uncertain separation keep old attribution.
+    fn locally_exterior(&self, cap: &Cap, up: bool) -> bool {
+        let Some(cutter) = cap.native_bounds else {
+            return false;
+        };
+        let d = self.plane.normal();
+        let direction = [d.x, d.y, d.z];
+        let Some(axis) = direction.iter().position(|a| a.abs() == 1.) else {
+            return false;
+        };
+        if direction.iter().enumerate().any(|(i, &a)| i != axis && a != 0.) {
+            return false;
+        }
+        let shells = self.local_cut_shells.get_or_init(|| {
+            let source = self.operands[0].solid.boundaries();
+            if !(2..=16).contains(&source.len()) || !self.operands.iter().all(|operand| crate::boolean_checked::has_closed_native_shells(operand)) {
+                return None;
+            }
+            let mut budget = 65_536usize;
+            source
+                .iter()
+                .map(|shell| {
+                    let mut bounds = Aabb3::EMPTY;
+                    let mut exact = true;
+                    for f in shell.face_iter() {
+                        add_face_hull(f, &mut bounds, &mut exact, &mut budget)?;
+                    }
+                    (!bounds.is_empty()).then_some(ShellHull { bounds, axial_exact: exact })
+                })
+                .collect()
+        });
+        let get = |v: Vec3| [v.x, v.y, v.z];
+        let (cmin, cmax) = (get(cutter.min), get(cutter.max));
+        // Exact source cap station: a nearly perpendicular tool face can
+        // straddle this level and actually remove material.
+        if cmin[axis] != cmax[axis] || cmin[axis] != direction[axis] * cap.z {
+            return false;
+        }
+        let sign = if up { direction[axis] } else { -direction[axis] };
+        let station = if up { cap.z } else { -cap.z };
+        shells.as_ref().is_some_and(|shells| {
+            shells.iter().all(|hull| {
+                let (lo, hi) = (get(hull.bounds.min), get(hull.bounds.max));
+                let far = if sign > 0. { hi[axis] } else { -lo[axis] };
+                let margin = 4. * self.tol + (1. + far.abs().max(station.abs())) * 128. * f64::EPSILON;
+                (hull.axial_exact && far <= station)
+                    || far < station - margin
+                    || (0..3).filter(|&i| i != axis).any(|i| {
+                        let safely_less = |a: f64, b: f64| a + 4. * self.tol + (1. + a.abs().max(b.abs())) * 128. * f64::EPSILON < b;
+                        safely_less(hi[i], cmin[i]) || safely_less(cmax[i], lo[i])
+                    })
+            })
+        })
     }
 
     /// The operand caps under a result cap over `section` at level `z` (facing along the
@@ -187,10 +340,26 @@ impl<'a> Context<'a> {
     /// what it leaves), wherever they overlap the section.
     fn cap_origins(&self, caps: &[Cap], section: &Section, z: f64, up: bool) -> BTreeSet<FaceOrigin> {
         let outline = Outline::of(section);
+        let stock_exterior = self.exterior_cut_stock.is_some_and(|(lo, hi)| {
+            let exterior = if up { hi } else { lo };
+            // The parsed slabs can coalesce close heights. Check the actual
+            // source cap levels as well as the caller's vertices.
+            z == exterior
+                && caps.iter().all(|c| match c.origin {
+                    Face { operand: 0, .. } => c.z >= lo && c.z <= hi,
+                    _ => true,
+                })
+        });
         caps.iter()
             .filter(|c| {
                 let facing = match c.origin {
-                    Face { operand: 1, .. } if self.op == BoolOp::Cut => c.up != up,
+                    Face { operand: 1, .. } if self.op == BoolOp::Cut => {
+                        // On the exact exterior, a tool on the removed side can
+                        // touch a cap, but it cannot remove any target material.
+                        // Keep the legacy result when either station merely
+                        // falls within tolerance or the bound is not proven.
+                        c.up != up && !(c.z == z && (stock_exterior || self.locally_exterior(c, up)))
+                    }
                     _ => c.up == up,
                 };
                 facing && (c.z - z).abs() < self.tol && self.overlap(&outline, &c.outline)
@@ -534,5 +703,36 @@ impl<'a> Context<'a> {
             origins.insert(e.id(), o);
         }
         Some((faces, origins))
+    }
+}
+
+#[cfg(test)]
+mod shell_support_tests {
+    use super::*;
+    use solidcraft_geom::Loop2;
+
+    #[test]
+    fn local_shell_support_refuses_an_ambiguous_diagonal_gap() {
+        // The components are separated by x+y. Their x and y projections both
+        // overlap the tool; this AABB proof must not infer their diagonal gap.
+        let tall = crate::extrude(
+            &Plane::XY,
+            &[Region2 { outer: Loop2::polygon(&[Vec2::ZERO, Vec2::new(10., 0.), Vec2::new(0., 10.)]), holes: vec![] }],
+            0.,
+            5.5,
+        )
+        .unwrap()
+        .remove(0);
+        let short = crate::box_solid(Vec3::new(6., 6., 0.), Vec3::new(9., 9., 5.)).unwrap();
+        let tool = crate::box_solid(Vec3::new(7., 7., 5.), Vec3::new(8., 8., 6.)).unwrap();
+        let stock = crate::join_apart(&[tall, short]).unwrap().unwrap();
+        let ai = Index::new(&stock, 0);
+        let bi = Index::new(&tool, 1);
+        let ctx = Context::new(BoolOp::Cut, [&stock, &tool], [&ai, &bi], Plane::XY, 1e-6, None).with_exterior_cut_stock(0., 5.5);
+        let caps = ctx.caps().unwrap();
+        let cap = caps.iter().find(|c| matches!(c.origin, Face { operand: 1, .. }) && c.z == 5.).unwrap();
+        assert!(cap.native_bounds.is_some(), "test requires a certified tool rectangle");
+        assert!(!ctx.locally_exterior(cap, true));
+        assert_eq!(ctx.local_cut_shells.get().and_then(Option::as_ref).unwrap().len(), 2);
     }
 }
