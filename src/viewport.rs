@@ -1110,15 +1110,35 @@ impl Viewport {
     /// Same as `show`, for an item list the caller keeps between frames. The same `Arc` is
     /// known to hold the same data, so the scene is neither fingerprinted nor rebuilt.
     pub fn show_shared(&mut self, ui: &mut egui::Ui, items: &Arc<Vec<PreviewItem>>) -> Option<u64> {
+        self.show_shared_snapshot(ui, items, false)
+    }
+
+    /// Only embedded previews with an ancestor ScrollArea use this route.
+    /// A wheel that actually changes this camera is not also passed to that scroll area.
+    pub(crate) fn show_shared_owning_wheel(
+        &mut self,
+        ui: &mut egui::Ui,
+        items: &Arc<Vec<PreviewItem>>,
+    ) -> Option<u64> {
+        self.show_shared_snapshot(ui, items, true)
+    }
+
+    fn show_shared_snapshot(
+        &mut self,
+        ui: &mut egui::Ui,
+        items: &Arc<Vec<PreviewItem>>,
+        own_wheel: bool,
+    ) -> Option<u64> {
         let unchanged = self
             .last_items
             .as_ref()
             .is_some_and(|last| Arc::ptr_eq(last, items));
-        let picked = self.show_snapshot(
+        let picked = self.show_snapshot_with_wheel(
             ui,
             Some(items.as_slice()),
             unchanged,
             ui_polish::hover_labels_enabled(),
+            own_wheel,
         );
         self.last_items = Some(Arc::clone(items));
         picked
@@ -1197,6 +1217,17 @@ impl Viewport {
         unchanged: bool,
         labels_enabled: bool,
     ) -> Option<u64> {
+        self.show_snapshot_with_wheel(ui, items, unchanged, labels_enabled, false)
+    }
+
+    fn show_snapshot_with_wheel(
+        &mut self,
+        ui: &mut egui::Ui,
+        items: Option<&[PreviewItem]>,
+        unchanged: bool,
+        labels_enabled: bool,
+        own_wheel: bool,
+    ) -> Option<u64> {
         // Accept a completed snapshot even if a temporarily tiny viewport cannot
         // paint it; the caller can then safely record which revision is installed.
         if let Some(items) = items
@@ -1224,18 +1255,21 @@ impl Viewport {
             self.pending_context_action = None;
             return None;
         }
-        let response = ui.allocate_rect(rect, Sense::click_and_drag());
+        // The embedded command preview cannot take keyboard orbit while its
+        // modal is open. Don't take a Tab stop and immediately surrender it:
+        // doing that prevents Tab from ever reaching the command controls.
+        let surface_sense = if own_wheel {
+            Sense::click_and_drag().difference(Sense::FOCUSABLE)
+        } else {
+            Sense::click_and_drag()
+        };
+        let response = ui.allocate_rect(rect, surface_sense);
         let cube_rect = self
             .show_orientation_cube
             .then(|| orientation::region(rect))
             .flatten();
-        let cube_response = cube_rect.map(|area| {
-            ui.interact(
-                area,
-                response.id.with("orientation-cube"),
-                Sense::click_and_drag(),
-            )
-        });
+        let cube_response = cube_rect
+            .map(|area| ui.interact(area, response.id.with("orientation-cube"), surface_sense));
         let cube_engaged = cube_response.as_ref().is_some_and(|cube| {
             cube.is_pointer_button_down_on() || cube.dragged() || cube.clicked()
         });
@@ -1337,7 +1371,13 @@ impl Viewport {
                 drag.cancelled = true;
             }
         }
-        if response.hovered() && !touch.block_pointer && !gumball_used && !cube_input {
+        let mut consumed_scroll = [false; 2];
+        if response.hovered()
+            && (!own_wheel || ui.rect_contains_pointer(response.interact_rect))
+            && !touch.block_pointer
+            && !gumball_used
+            && !cube_input
+        {
             let options = ui.ctx().options(|options| options.input_options);
             let preset = ui_polish::nav_preset();
             let wheel = ui.input(|input| Self::wheel_zoom(input, options));
@@ -1345,17 +1385,27 @@ impl Viewport {
                 if ui_polish::scroll_action(preset, from_center) == ui_polish::NavAction::Pan {
                     let scroll = ui.input(|i| i.smooth_scroll_delta);
                     if scroll.x.is_finite() && scroll.y.is_finite() {
+                        let before = self.target;
                         self.pan_by_screen(rect, scroll);
+                        if own_wheel && before != self.target {
+                            consumed_scroll = [scroll.x != 0.0, scroll.y != 0.0];
+                        }
                     }
                 } else {
+                    let before = self.span;
                     self.zoom_by(rect, factor, if from_center { None } else { pointer });
+                    consumed_scroll[1] = own_wheel && before != self.span;
                 }
             } else if preset == ui_polish::NavPreset::Trackpad {
                 // wheel_zoom intentionally tests vertical scroll only. A
                 // horizontal-only trackpad swipe still moves the view.
                 let scroll = ui.input(|i| i.smooth_scroll_delta);
                 if scroll.x.is_finite() && scroll.y.is_finite() && scroll.x.abs() > 0.01 {
+                    let before = self.target;
                     self.pan_by_screen(rect, scroll);
+                    if own_wheel && before != self.target {
+                        consumed_scroll = [true, scroll.y != 0.0];
+                    }
                 }
             }
             // Trackpad pinch zooms about the cursor. A Ctrl+scroll already zoomed above.
@@ -2027,6 +2077,20 @@ impl Viewport {
                 ui.label("操作できる表示形状がありません");
             }
         });
+
+        // Clear only the axes actually handled by the camera, after the rest
+        // of this viewport has observed its wheel gesture and before the
+        // enclosing scroll area processes input after rendering its body.
+        if consumed_scroll[0] || consumed_scroll[1] {
+            ui.input_mut(|input| {
+                if consumed_scroll[0] {
+                    input.smooth_scroll_delta.x = 0.0;
+                }
+                if consumed_scroll[1] {
+                    input.smooth_scroll_delta.y = 0.0;
+                }
+            });
+        }
 
         // The app already rejects stale IDs; avoid even issuing a pick when
         // displaying an adopted old result or processing a focus-loss batch.
@@ -5427,6 +5491,76 @@ mod box_select_gesture_tests {
         assert_eq!(fixture.view.target.map(f64::to_bits), target);
         assert_eq!(fixture.view.generation, generation);
         assert!(fixture.picked.is_none());
+    }
+
+    #[test]
+    fn embedded_orientation_cube_click_rotates_without_taking_keyboard_focus() {
+        let ctx = egui::Context::default();
+        let mut viewport = Viewport {
+            first_fit: false,
+            show_orientation_cube: true,
+            span: 220.,
+            ..Default::default()
+        };
+        viewport.set_view("front");
+        let items = Arc::new(vec![PreviewItem {
+            node_id: POINT_NODE,
+            tree: Tree::single(Value::Point([0., 0., 0.])),
+            selected: false,
+        }]);
+        let mut time = 0.0;
+        let mut frame = |viewport: &mut Viewport, events| {
+            time += 1. / 60.;
+            let mut picked = None;
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 600.))),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        picked = viewport.show_shared_owning_wheel(ui, &items);
+                    });
+                },
+            );
+            assert_eq!(picked, None);
+        };
+        frame(&mut viewport, vec![]);
+        let area = orientation::region(viewport.test_viewport_rect().unwrap()).unwrap();
+        let corner = area.center() + Vec2::new(14., -14.);
+        let generation = viewport.generation;
+        let pointer = |pressed| egui::Event::PointerButton {
+            pos: corner,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut viewport, vec![egui::Event::PointerMoved(corner)]);
+        frame(&mut viewport, vec![pointer(true)]);
+        assert!((viewport.yaw + FRAC_PI_2).abs() < 1e-12);
+        frame(&mut viewport, vec![pointer(false)]);
+        let after_click = (viewport.yaw, viewport.pitch);
+        assert!((after_click.0 + FRAC_PI_4).abs() < 1e-12);
+        assert!((after_click.1 - (1_f64 / 2_f64.sqrt()).atan()).abs() < 1e-12);
+        assert!(
+            !ctx.wants_keyboard_input(),
+            "the embedded cube stole keyboard focus"
+        );
+        frame(
+            &mut viewport,
+            vec![egui::Event::Key {
+                key: egui::Key::ArrowLeft,
+                physical_key: Some(egui::Key::ArrowLeft),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert_eq!((viewport.yaw, viewport.pitch), after_click);
+        assert_eq!(viewport.generation, generation);
+        assert_eq!(viewport.scene.points.len(), 1);
     }
 
     #[test]
