@@ -1264,6 +1264,9 @@ pub enum NodeKind {
     TextFormatList,
     // 2D offset of planar curves with arcs, multiple offsets; appended.
     CurveOffset2d,
+    // Plane stress / strain finite elements (`fea_plane.rs`), appended.
+    FeaPlaneShape,
+    FeaPlaneValues,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -2299,6 +2302,8 @@ impl NodeKind {
             Self::TextTrim,
             Self::TextFormatList,
             Self::CurveOffset2d,
+            Self::FeaPlaneShape,
+            Self::FeaPlaneValues,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -2946,6 +2951,7 @@ impl NodeKind {
             other if crate::surface_nodes::KINDS.contains(&other) => {
                 crate::surface_nodes::spec(other)
             }
+            other if crate::fea_plane::is_kind(other) => crate::fea_plane::spec(other),
             other if crate::remote_nodes::is_kind(other) => crate::remote_nodes::spec(other),
             other if crate::nurbs_nodes::is_kind(other) => crate::nurbs_nodes::spec(other),
             other if crate::gcode_nodes::is_kind(other) => crate::gcode_nodes::spec(other),

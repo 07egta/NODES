@@ -392,3 +392,454 @@ fn cancellation_and_iteration_exhaustion_never_return_solution() {
     );
     assert!(calls.get() >= 7);
 }
+
+mod plane_t6 {
+    //! Six-node triangles (`fea_plane`).
+    use super::near;
+    use nodes::continuum::{Material, Mode, constitutive};
+    use nodes::fea_plane::{run, solver::*};
+    use nodes::model::{Curve, Mesh, NodeKind, Value};
+    use std::cell::Cell;
+    use std::sync::Arc;
+
+    const NO: &dyn Fn() -> bool = &|| false;
+
+    fn matrix(young: f64, poisson: f64) -> [[f64; 3]; 3] {
+        let material = Material {
+            young,
+            poisson,
+            thickness: 1.,
+        };
+        constitutive(material, Mode::PlaneStress).unwrap()
+    }
+
+    fn rectangle(
+        nx: usize,
+        ny: usize,
+        x: [f64; 2],
+        y: [f64; 2],
+    ) -> (Vec<[f64; 2]>, Vec<[usize; 3]>) {
+        let (points, triangles) = super::grid(nx, ny);
+        let points = points
+            .iter()
+            .map(|p| {
+                [
+                    x[0] + (x[1] - x[0]) * p[0] / 2.,
+                    y[0] + (y[1] - y[0]) * p[1],
+                ]
+            })
+            .collect();
+        (points, triangles)
+    }
+
+    fn analyse(
+        mesh: &Mesh6,
+        d: [[f64; 3]; 3],
+        thickness: f64,
+        fixed: &[Option<f64>],
+        force: &[f64],
+    ) -> Result<Solution, String> {
+        solve(
+            &Model {
+                mesh,
+                d,
+                sigma_z: 0.,
+                thickness,
+                fixed,
+                force,
+            },
+            NO,
+        )
+    }
+
+    #[test]
+    fn distorted_patch_reproduces_constant_strain() {
+        let points = [
+            [0., 0.],
+            [4., 0.2],
+            [4.3, 3.],
+            [-0.2, 2.8],
+            [1.1, 0.9],
+            [2.9, 0.7],
+            [3.1, 2.1],
+            [0.8, 1.9],
+        ];
+        let triangles = [
+            [0, 1, 5],
+            [0, 5, 4],
+            [1, 2, 6],
+            [1, 6, 5],
+            [2, 3, 7],
+            [2, 7, 6],
+            [3, 0, 4],
+            [3, 4, 7],
+            [4, 5, 6],
+            [4, 6, 7],
+        ];
+        let mesh = build(&points, &triangles, NO).unwrap();
+        assert_eq!(mesh.points.len(), 8 + 17, "one shared node per edge");
+        let exact = |p: [f64; 2]| {
+            [
+                1e-3 + 2e-3 * p[0] - 5e-4 * p[1],
+                -2e-3 + 7e-4 * p[0] + 1.5e-3 * p[1],
+            ]
+        };
+        let mut fixed = vec![None; 2 * mesh.points.len()];
+        for &node in mesh.boundary.iter().flatten() {
+            let u = exact(mesh.points[node]);
+            fixed[2 * node] = Some(u[0]);
+            fixed[2 * node + 1] = Some(u[1]);
+        }
+        let d = matrix(210_000., 0.3);
+        let force = vec![0.; fixed.len()];
+        let solution = analyse(&mesh, d, 1., &fixed, &force).unwrap();
+        let strain = [2e-3, 1.5e-3, 2e-4];
+        let sigma: Vec<f64> = d
+            .iter()
+            .map(|row| row.iter().zip(strain).map(|(a, b)| a * b).sum())
+            .collect();
+        for (node, &p) in mesh.points.iter().enumerate() {
+            for (axis, value) in exact(p).into_iter().enumerate() {
+                near(solution.displacement[node][axis], value, 1e-10);
+            }
+            for (c, &value) in sigma.iter().enumerate() {
+                near(solution.stress[node][c] / sigma[0], value / sigma[0], 1e-10);
+            }
+        }
+        assert!(solution.error_percent < 1e-7);
+    }
+
+    /// End load on the right face; returns the mesh, solution and nodal forces.
+    fn cantilever(n: usize) -> (Mesh6, Solution, Vec<f64>) {
+        let (points, triangles) = rectangle(10 * n, n, [0., 100.], [0., 10.]);
+        let mesh = build(&points, &triangles, NO).unwrap();
+        let mut fixed = vec![None; 2 * mesh.points.len()];
+        for (node, p) in mesh.points.iter().enumerate() {
+            if p[0] == 0. {
+                fixed[2 * node] = Some(0.);
+                fixed[2 * node + 1] = Some(0.);
+            }
+        }
+        let mut force = vec![0.; fixed.len()];
+        for &edge in &mesh.boundary {
+            let [a, b] = [mesh.points[edge[0]], mesh.points[edge[2]]];
+            if a[0] == 100. && b[0] == 100. {
+                add_edge_load(&mut force, edge, [0., -100. * (a[1] - b[1]).abs()]);
+            }
+        }
+        let solution = analyse(&mesh, matrix(200_000., 0.3), 5., &fixed, &force).unwrap();
+        (mesh, solution, force)
+    }
+
+    #[test]
+    fn cantilever_matches_timoshenko_and_converges_with_balanced_reactions() {
+        // P L^3 / (3 E I) + P L / (kappa G A), Cowper's kappa for a rectangle.
+        let (load, l, h, t, e, nu) = (1000., 100f64, 10f64, 5., 200_000., 0.3);
+        let inertia = t * h.powi(3) / 12.;
+        let kappa = 10. * (1. + nu) / (12. + 11. * nu);
+        let beam = load * l.powi(3) / (3. * e * inertia)
+            + load * l / (kappa * e / (2. * (1. + nu)) * t * h);
+        let mut tips = Vec::new();
+        let mut errors = Vec::new();
+        for n in [1, 2, 4, 8] {
+            let (mesh, solution, force) = cantilever(n);
+            // Work-conjugate end deflection.
+            let tip: f64 = force
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .zip(&solution.displacement)
+                .map(|(f, u)| f[1] * u[1])
+                .sum::<f64>()
+                / load;
+            tips.push(tip);
+            errors.push(solution.error_percent);
+            for (axis, applied) in [(0, 0.), (1, -load)] {
+                let reaction: f64 = solution.reaction.iter().skip(axis).step_by(2).sum();
+                near(reaction + applied, 0., 1e-9 * load);
+            }
+            assert_eq!(mesh.points.len(), solution.von_mises.len());
+        }
+        near(tips[3], beam, 0.0025 * beam);
+        // The clamped corners are weakly singular, so the order stays below 4.
+        for w in tips.windows(3) {
+            let order = ((w[1] - w[0]) / (w[2] - w[1])).log2();
+            assert!(order > 1.4, "tip order {order}");
+        }
+        assert!(errors.windows(2).all(|w| w[1] < 0.75 * w[0]), "{errors:?}");
+    }
+
+    #[test]
+    fn smooth_exact_solution_converges_at_second_order_in_energy() {
+        // Timoshenko & Goodier end-loaded cantilever (plane stress).
+        let (l, c, e, nu, p) = (8., 1., 1000., 0.3, 2.);
+        let inertia = 2. * c * c * c / 3.;
+        let shear = e / (2. * (1. + nu));
+        let exact = move |[x, y]: [f64; 2]| {
+            [
+                -p * x * x * y / (2. * e * inertia) - nu * p * y * y * y / (6. * e * inertia)
+                    + p * y * y * y / (6. * inertia * shear)
+                    + (p * l * l / (2. * e * inertia) - p * c * c / (2. * inertia * shear)) * y,
+                nu * p * x * y * y / (2. * e * inertia) + p * x * x * x / (6. * e * inertia)
+                    - p * l * l * x / (2. * e * inertia)
+                    + p * l * l * l / (3. * e * inertia),
+            ]
+        };
+        let mut last: Option<f64> = None;
+        for n in [2, 4, 8] {
+            let (points, triangles) = rectangle(4 * n, n, [0., l], [-c, c]);
+            let mesh = build(&points, &triangles, NO).unwrap();
+            let mut fixed = vec![None; 2 * mesh.points.len()];
+            for &node in mesh.boundary.iter().flatten() {
+                let u = exact(mesh.points[node]);
+                fixed[2 * node] = Some(u[0]);
+                fixed[2 * node + 1] = Some(u[1]);
+            }
+            let force = vec![0.; fixed.len()];
+            let solution = analyse(&mesh, matrix(e, nu), 1., &fixed, &force).unwrap();
+            let energy = |s: [f64; 3]| {
+                (s[0] * s[0] + s[1] * s[1] - 2. * nu * s[0] * s[1]) / e + s[2] * s[2] / shear
+            };
+            // Edge midpoints integrate quadratics exactly; the error is not
+            // quadratic, so this is a sampled norm with the same order.
+            let (mut error, mut norm) = (0., 0.);
+            for (el, gauss) in mesh.elements.iter().zip(&solution.gauss_stress) {
+                let q: [[f64; 2]; 3] = std::array::from_fn(|k| mesh.points[el[k]]);
+                let area = 0.5
+                    * ((q[1][0] - q[0][0]) * (q[2][1] - q[0][1])
+                        - (q[1][1] - q[0][1]) * (q[2][0] - q[0][0]))
+                        .abs();
+                for (g, weights) in [
+                    [2. / 3., 1. / 6., 1. / 6.],
+                    [1. / 6., 2. / 3., 1. / 6.],
+                    [1. / 6., 1. / 6., 2. / 3.],
+                ]
+                .iter()
+                .enumerate()
+                {
+                    let [x, y]: [f64; 2] =
+                        std::array::from_fn(|k| (0..3).map(|i| weights[i] * q[i][k]).sum());
+                    let sigma: [f64; 3] = [
+                        -p * x * y / inertia,
+                        0.,
+                        -p / (2. * inertia) * (c * c - y * y),
+                    ];
+                    let delta = std::array::from_fn(|k| gauss[g][k] - sigma[k]);
+                    error += area / 3. * energy(delta);
+                    norm += area / 3. * energy(sigma);
+                }
+            }
+            let relative = 100. * f64::sqrt(error / norm);
+            // The recovery estimate tracks the error without being a bound.
+            let effectivity = solution.error_percent / relative;
+            assert!((0.5..1.5).contains(&effectivity), "{effectivity}");
+            if let Some(previous) = last {
+                let order = (previous / relative).log2();
+                assert!((1.8..2.2).contains(&order), "order {order}");
+            }
+            last = Some(relative);
+        }
+    }
+
+    #[test]
+    fn plate_with_hole_approaches_the_finite_width_concentration() {
+        // Quarter model: hole radius 10, half width 50, half length 150.
+        let (a, b, half_length, sigma) = (10., 50., 150., 10.);
+        let n = 32;
+        let half = n / 2;
+        let id = |j: usize, k: usize| j * (n + 1) + k;
+        let mut points = Vec::new();
+        let mut triangles = Vec::new();
+        for j in 0..=n {
+            let s = (j as f64 / n as f64).powf(1.6);
+            for k in 0..=n {
+                let angle = std::f64::consts::FRAC_PI_2 * k as f64 / n as f64;
+                let inner = [a * angle.cos(), a * angle.sin()];
+                let outer = if k <= half {
+                    [b, b * k as f64 / half as f64]
+                } else {
+                    [b * (n - k) as f64 / half as f64, b]
+                };
+                points.push([
+                    inner[0] + (outer[0] - inner[0]) * s,
+                    inner[1] + (outer[1] - inner[1]) * s,
+                ]);
+            }
+        }
+        for j in 0..n {
+            for k in 0..n {
+                let q = [id(j, k), id(j + 1, k), id(j + 1, k + 1), id(j, k + 1)];
+                triangles.extend([[q[0], q[1], q[2]], [q[0], q[2], q[3]]]);
+            }
+        }
+        let mut previous: Vec<usize> = (half..=n).map(|k| id(n, k)).collect();
+        for row in 1..=n {
+            let y = b + (half_length - b) * row as f64 / n as f64;
+            let current: Vec<usize> = (0..=half)
+                .map(|i| {
+                    points.push([b * (half - i) as f64 / half as f64, y]);
+                    points.len() - 1
+                })
+                .collect();
+            for i in 0..half {
+                let q = [previous[i], current[i], current[i + 1], previous[i + 1]];
+                triangles.extend([[q[0], q[1], q[2]], [q[0], q[2], q[3]]]);
+            }
+            previous = current;
+        }
+        let mesh = build(&points, &triangles, NO).unwrap();
+        let mut fixed = vec![None; 2 * mesh.points.len()];
+        for (node, p) in mesh.points.iter().enumerate() {
+            if p[0].abs() < 1e-9 {
+                fixed[2 * node] = Some(0.);
+            }
+            if p[1].abs() < 1e-9 {
+                fixed[2 * node + 1] = Some(0.);
+            }
+        }
+        let mut force = vec![0.; fixed.len()];
+        for &edge in &mesh.boundary {
+            let [u, w] = [mesh.points[edge[0]], mesh.points[edge[2]]];
+            if (u[1] - half_length).abs() < 1e-9 && (w[1] - half_length).abs() < 1e-9 {
+                add_edge_load(&mut force, edge, [0., sigma * (u[0] - w[0]).abs()]);
+            }
+        }
+        let solution = analyse(&mesh, matrix(70_000., 0.3), 1., &fixed, &force).unwrap();
+        // Peterson, finite-width strip with a central hole, net-section value:
+        // Ktn = 3 - 3.14 r + 3.667 r^2 - 1.527 r^3 with r = d / W.
+        let r: f64 = a / b;
+        let reference = 3. - 314. / 100. * r + 3.667 * r * r - 1.527 * r * r * r;
+        let net = solution.stress[id(0, 0)][1] / sigma * (1. - r);
+        near(net, reference, 0.015 * reference);
+        let reaction: f64 = solution.reaction.iter().skip(1).step_by(2).sum();
+        near(reaction, -sigma * b, 1e-9 * sigma * b);
+    }
+
+    #[test]
+    fn missing_supports_bad_meshes_and_cancellation_are_rejected() {
+        let (points, triangles) = rectangle(2, 1, [0., 2.], [0., 1.]);
+        let mesh = build(&points, &triangles, NO).unwrap();
+        let d = matrix(1000., 0.3);
+        let force = vec![0.; 2 * mesh.points.len()];
+        let try_fixed = |dofs: &[usize]| {
+            let mut fixed = vec![None; force.len()];
+            for &dof in dofs {
+                fixed[dof] = Some(0.);
+            }
+            analyse(&mesh, d, 1., &fixed, &force)
+        };
+        // Nothing; one pinned node (rotation free); two x-supports (y free).
+        for dofs in [&[][..], &[0, 1][..], &[0, 6][..]] {
+            assert!(try_fixed(dofs).unwrap_err().contains("拘束が足りません"));
+        }
+        assert!(try_fixed(&[0, 1, 3]).is_ok());
+
+        // A second, loose component is reported even when the first is held.
+        let mut two = points.clone();
+        two.extend(points.iter().map(|p| [p[0] + 5., p[1]]));
+        let mut both = triangles.clone();
+        both.extend(triangles.iter().map(|t| t.map(|v| v + points.len())));
+        let split = build(&two, &both, NO).unwrap();
+        let mut fixed = vec![None; 2 * split.points.len()];
+        for dof in [0, 1, 3] {
+            fixed[dof] = Some(0.);
+        }
+        let error = analyse(&split, d, 1., &fixed, &vec![0.; fixed.len()]).unwrap_err();
+        assert!(error.contains("全2部品"), "{error}");
+
+        let corner = [[0., 0.], [1., 0.], [0., 1.], [-1., 0.], [0., -1.]];
+        let hinge = build(&corner, &[[0, 1, 2], [0, 3, 4]], NO).unwrap();
+        let held = vec![Some(0.); 2 * hinge.points.len()];
+        let zero = vec![0.; held.len()];
+        assert!(
+            analyse(&hinge, d, 1., &held, &zero)
+                .unwrap_err()
+                .contains("頂点1点")
+        );
+
+        let square = [[0., 0.], [1., 0.], [1., 1.], [0., 1.]];
+        // Degenerate, inverted neighbour, out of range, folded over.
+        assert!(build(&[[0., 0.], [1., 0.], [2., 0.]], &[[0, 1, 2]], NO).is_err());
+        assert!(build(&square, &[[0, 1, 2], [0, 3, 2]], NO).is_err());
+        assert!(build(&square, &[[0, 1, 9]], NO).is_err());
+        assert!(build(&square, &[[0, 1, 2], [0, 1, 3]], NO).is_err());
+        assert!(build(&[[f64::NAN, 0.]; 3], &[[0, 1, 2]], NO).is_err());
+        assert!(build(&points, &triangles, &|| true).is_err());
+
+        // Cancellation during the solve, at every poll point.
+        let (mesh, _, force) = cantilever(1);
+        let mut fixed = vec![None; 2 * mesh.points.len()];
+        for dof in [0, 1, 3] {
+            fixed[dof] = Some(0.);
+        }
+        for after in [0, 1, 3, 8] {
+            let calls = Cell::new(0);
+            let stop = || {
+                calls.set(calls.get() + 1);
+                calls.get() > after
+            };
+            let model = Model {
+                mesh: &mesh,
+                d,
+                sigma_z: 0.,
+                thickness: 1.,
+                fixed: &fixed,
+                force: &force,
+            };
+            assert!(solve(&model, &stop).unwrap_err().contains("中止"));
+        }
+    }
+
+    #[test]
+    fn nodes_report_deformation_values_and_input_errors() {
+        let flat = Value::Mesh(Arc::new(Mesh {
+            vertices: vec![[0., 0., 0.], [20., 0., 0.], [20., 5., 0.], [0., 5., 0.]],
+            triangles: vec![[0, 1, 2], [0, 2, 3]],
+        }));
+        let line = |x: f64| {
+            Value::Curve(Arc::new(Curve {
+                points: vec![[x, 0., 0.], [x, 5., 0.]],
+                closed: false,
+                geometry: None,
+            }))
+        };
+        let defaults = |kind: NodeKind| -> Vec<Vec<Value>> {
+            let mut lists = vec![vec![flat.clone()], vec![line(0.)], vec![line(20.)]];
+            lists.extend(
+                kind.spec().inputs[3..]
+                    .iter()
+                    .map(|i| vec![Value::Number(i.default.unwrap())]),
+            );
+            lists
+        };
+        let call = |kind, lists: &[Vec<Value>]| {
+            let slices: Vec<&[Value]> = lists.iter().map(Vec::as_slice).collect();
+            run(kind, &slices, NO)
+        };
+        let mut lists = defaults(NodeKind::FeaPlaneValues);
+        let summary = call(NodeKind::FeaPlaneValues, &lists).unwrap();
+        assert_eq!(summary.len(), 3);
+        assert!(summary.iter().all(|v| v.number().unwrap() > 0.));
+        lists[11] = vec![Value::Number(1.)];
+        let nodal = call(NodeKind::FeaPlaneValues, &lists).unwrap();
+        let shape = call(NodeKind::FeaPlaneShape, &defaults(NodeKind::FeaPlaneShape)).unwrap();
+        let Value::Mesh(mesh) = &shape[0] else {
+            panic!("mesh expected");
+        };
+        assert_eq!(nodal.len(), 3 + mesh.vertices.len());
+        assert_eq!(mesh.triangles.len(), 2 * 4 * 4);
+        assert!(mesh.vertices.iter().any(|v| v[1] < -1e-4));
+        for (slot, bad) in [
+            (1, vec![line(7.)]),
+            (2, Vec::new()),
+            (5, vec![Value::Number(0.)]),
+            (6, vec![Value::Number(0.5)]),
+            (7, vec![Value::Number(f64::INFINITY)]),
+            (9, vec![Value::Number(1.5)]),
+        ] {
+            let mut lists = defaults(NodeKind::FeaPlaneValues);
+            lists[slot] = bad;
+            assert!(call(NodeKind::FeaPlaneValues, &lists).is_err(), "{slot}");
+        }
+    }
+}

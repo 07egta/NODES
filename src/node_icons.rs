@@ -3451,6 +3451,28 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
             Part::Line(&[[0.1, 0.68], [0.9, 0.68]]),
         ],
     ),
+    (
+        NodeKind::FeaPlaneShape,
+        &[
+            // A meshed cantilever bent down at its free end, beside its wall.
+            Part::Line(&[[0.1, 0.1], [0.1, 0.9]]),
+            Part::Line(&[[0.1, 0.3], [0.5, 0.36], [0.9, 0.58]]),
+            Part::Line(&[[0.1, 0.56], [0.5, 0.62], [0.9, 0.84]]),
+            Part::Line(&[[0.9, 0.58], [0.9, 0.84]]),
+            Part::Line(&[[0.1, 0.56], [0.5, 0.36], [0.5, 0.62], [0.9, 0.58]]),
+        ],
+    ),
+    (
+        NodeKind::FeaPlaneValues,
+        &[
+            // A six-node element around a stress peak.
+            Part::Line(&[[0.5, 0.08], [0.94, 0.88], [0.06, 0.88], [0.5, 0.08]]),
+            Part::Dot([0.72, 0.48]),
+            Part::Dot([0.5, 0.88]),
+            Part::Dot([0.28, 0.48]),
+            Part::Ring([0.5, 0.62, 0.12]),
+        ],
+    ),
 ];
 
 /// Draws the icon of `kind` into `rect`. `category` picks the fallback when the kind has no icon.

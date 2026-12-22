@@ -73,6 +73,7 @@ pub fn uses_list_access(kind: NodeKind) -> bool {
         || crate::point_cloud::is_list_kind(kind)
         || crate::gh_extra::is_list_kind(kind)
         || crate::scientific::is_kind(kind)
+        || crate::fea_plane::is_kind(kind)
         || crate::text_nodes::is_list_kind(kind)
 }
 
@@ -181,6 +182,13 @@ pub fn for_input(kind: NodeKind, index: usize) -> Option<InputAccess> {
         }
         SetSortByKeys | SetStack | SetSymmetricDifference | SetIsSubset if index <= 1 => List,
         MathWeightedAverage | CloudDirectedDeviation if index <= 1 => List,
+        k if crate::fea_plane::is_kind(k) => {
+            if crate::fea_plane::input_is_list(index) {
+                List
+            } else {
+                FirstItem
+            }
+        }
         k if crate::scientific::is_kind(k) => {
             if crate::scientific::input_is_list(k, index) {
                 List
