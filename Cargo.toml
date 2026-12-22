@@ -32,7 +32,7 @@ getrandom = "=0.2.17"
 # Already locked via build dependencies; parse only, for lossless Codex settings checks.
 toml_edit = { version = "=0.25.21", default-features = false, features = ["parse"] }
 # Non-backtracking Unicode text matching; bounded by src/text_ops.rs.
-regex = "=1.12.4"
+regex = "=1.13.2"
 # Already locked via the geometry kernel; large planar Delaunay backend.
 spade = "=2.15.1"
 # Existing locked MIT/Apache font parser; outlines only, no shaping engine.
