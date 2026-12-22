@@ -1,7 +1,8 @@
 use nodes::multi_port::PortProject;
+use sha2::{Digest, Sha256};
 use std::{
     fs::{self, OpenOptions},
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicUsize, Ordering},
 };
@@ -36,15 +37,60 @@ impl Drop for Temporary {
     }
 }
 
+/// Identity of the bytes actually staged, not a later read of the destination.
+#[derive(Clone, Copy)]
+pub(super) struct Fingerprint {
+    length: u64,
+    digest: [u8; 32],
+}
+
+impl Fingerprint {
+    /// File IO belongs on the close-check worker. Read at most the known
+    /// project length plus one, and refuse non-regular destination entries.
+    pub(super) fn still_matches(self, destination: &Path) -> bool {
+        let matches_length =
+            |metadata: fs::Metadata| metadata.is_file() && metadata.len() == self.length;
+        if !fs::symlink_metadata(destination).is_ok_and(matches_length) {
+            return false;
+        }
+        let Ok(file) = fs::File::open(destination) else {
+            return false;
+        };
+        if !file.metadata().is_ok_and(matches_length) {
+            return false;
+        }
+        let mut limited = file.take(self.length + 1);
+        let mut hasher = Sha256::new();
+        let mut read = 0;
+        let mut buf = [0; 8192];
+        loop {
+            match limited.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    read += n as u64;
+                    hasher.update(&buf[..n]);
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => return false,
+            }
+        }
+        read == self.length && <[u8; 32]>::from(hasher.finalize()) == self.digest
+    }
+}
+
 /// A fresh filename only. This does not change the document mode, filename,
 /// history, recovery slot or dirty flag, even after successful export.
-pub fn publish_copy(
+pub(super) fn publish_copy(
     source: &PortProject,
     destination: &Path,
     before_publish: impl FnOnce(&Path) -> Result<(), CopyError>,
-) -> Result<(), CopyError> {
+) -> Result<Fingerprint, CopyError> {
     let bytes = source.encode().map_err(CopyError::Encode)?;
-    publish_bytes(&bytes, destination, before_publish)
+    publish_bytes(&bytes, destination, before_publish)?;
+    Ok(Fingerprint {
+        length: bytes.len() as u64,
+        digest: Sha256::digest(&bytes).into(),
+    })
 }
 
 pub fn publish_normal_copy(

@@ -1,5 +1,5 @@
 //! File operations for the native ordered port graph.
-//! Ordinary v1 and staged v2 readers remain available to their current owners.
+//! Ordinary V1 and staged V2 remain available; native V3 is explicit-copy only.
 use super::{SourceFormat, publish_new, read_project_bytes, save_existing_tagged, source_format};
 use crate::multi_port::native_file::NativePortProject;
 use crate::persistence::encode_normal_copy;
@@ -47,16 +47,34 @@ impl NativePortFile {
     }
 
     /// Preserve the old v1 file; initial migration requires Save As.
-    /// Tagged saves share the existing stale-source and exact backup boundary.
+    /// V3 writes require a new explicit copy (never change the version in place).
+    /// Existing V2 saves retain their stale-source and exact backup boundary.
     pub fn save(&mut self) -> Result<(), String> {
         if self.format == SourceFormat::LegacyV1 {
             return Err("旧形式の作品は別名で保存してください。".into());
         }
+        if self.format == SourceFormat::NativeV3 {
+            return Err("複数出力のV3作品は別名で保存してください。".into());
+        }
         let bytes = self.document.encode()?;
+        if source_format(&bytes)? != self.format {
+            return Err("保存形式を変更する場合は別名で保存してください。".into());
+        }
         save_existing_tagged(&self.path, &self.source, &bytes)?;
         self.source = bytes;
         Ok(())
     }
+}
+
+/// Admit only a validated V3 document to the read-only inspector. Format
+/// detection and decoding refer to the same bounded read; the viewer receives
+/// neither a file-owner handle nor the bytes needed for an in-place save.
+pub fn open_v3_read_only(path: &Path) -> Result<NativePortProject, String> {
+    let file = NativePortFile::open(path)?;
+    if file.format != SourceFormat::NativeV3 {
+        return Err("この確認画面は複数出力のV3作品専用です。".into());
+    }
+    Ok(file.document)
 }
 
 /// Publish a new tagged file only; never overwrite another file.

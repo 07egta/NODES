@@ -14,6 +14,7 @@ const DIRECTORY_SCAN_LIMIT: usize = 10_000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileTask {
     Open,
+    InspectNativePorts,
     Save,
     SaveCopy,
     ManualBackup,
@@ -70,6 +71,7 @@ impl FileTask {
         matches!(
             self,
             Self::Open
+                | Self::InspectNativePorts
                 | Self::LoadPart
                 | Self::ImportMesh
                 | Self::ImportStep
@@ -80,6 +82,7 @@ impl FileTask {
     pub(crate) fn title(self) -> &'static str {
         match self {
             Self::Open => "作品を開く",
+            Self::InspectNativePorts => "複数出力の接続を確認（読み取り専用）",
             Self::Save => "名前を付けて保存（保存先を切り替える）",
             Self::SaveCopy => "作品コピーを保存（編集中の作品はそのまま）",
             Self::ManualBackup => "作品のバックアップを作成",
@@ -103,7 +106,11 @@ impl FileTask {
 
     fn extension(self) -> &'static str {
         match self {
-            Self::Open | Self::Save | Self::SaveCopy | Self::ManualBackup => "morph",
+            Self::Open
+            | Self::InspectNativePorts
+            | Self::Save
+            | Self::SaveCopy
+            | Self::ManualBackup => "morph",
             Self::ExportStl | Self::ImportMesh => "stl",
             Self::ExportObj => "obj",
             Self::ExportPly => "ply",
@@ -136,7 +143,11 @@ impl FileTask {
     /// Extension text for the footer line.
     fn filter_hint(self) -> &'static str {
         match self {
-            Self::Open | Self::Save | Self::SaveCopy | Self::ManualBackup => ".morph",
+            Self::Open
+            | Self::InspectNativePorts
+            | Self::Save
+            | Self::SaveCopy
+            | Self::ManualBackup => ".morph",
             Self::ExportStl => ".stl",
             Self::ExportObj => ".obj",
             Self::ExportPly => ".ply",
@@ -155,6 +166,7 @@ impl FileTask {
     fn action_label(self) -> &'static str {
         match self {
             Self::Open => "開く",
+            Self::InspectNativePorts => "接続を確認",
             Self::Save => "保存",
             Self::SaveCopy => "コピーを保存",
             Self::ManualBackup => "バックアップを作成",
