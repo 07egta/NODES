@@ -1070,16 +1070,6 @@ fn export_overwrite_snapshot(
     })
 }
 
-pub(crate) fn export_destination_snapshot(
-    path: &Path,
-) -> Result<Option<ExportOverwriteSnapshot>, String> {
-    export_destination_metadata(path).and_then(|metadata| {
-        metadata
-            .map(|m| export_overwrite_snapshot(path, m))
-            .transpose()
-    })
-}
-
 fn export_destination_metadata(path: &Path) -> Result<Option<fs::Metadata>, String> {
     validate_export_filename(path)?;
     let parent = path
