@@ -70,7 +70,7 @@ impl EvolutionRequest {
         &self,
         workers: usize,
         stop: &AtomicBool,
-        mut observe: impl FnMut(GenerationProgress),
+        observe: impl FnMut(GenerationProgress),
     ) -> Result<Vec<f64>, String> {
         if super::evolution_method(&self.inputs)? != 0 {
             return Err(INTERACTIVE_METHOD_ERROR.into());
@@ -79,8 +79,19 @@ impl EvolutionRequest {
         if !(1. ..=2000.).contains(&limit) || limit.fract() != 0. {
             return Err("時間上限が無効です。".into());
         }
+        let deadline = Instant::now() + Duration::from_millis(limit as u64);
+        self.run_until(workers, stop, deadline, observe)
+    }
+
+    fn run_until(
+        &self,
+        workers: usize,
+        stop: &AtomicBool,
+        deadline: Instant,
+        mut observe: impl FnMut(GenerationProgress),
+    ) -> Result<Vec<f64>, String> {
         let budget = Budget {
-            deadline: Instant::now() + Duration::from_millis(limit as u64),
+            deadline,
             cancel: &|| stop.load(Ordering::Relaxed),
         };
         budget.check()?;
@@ -220,6 +231,11 @@ mod tests {
     use super::*;
     use crate::{engine::Evaluator, model::Value};
 
+    /// Result checks must not depend on how fast the test machine is.
+    fn relaxed() -> Instant {
+        Instant::now() + Duration::from_secs(120)
+    }
+
     fn request(population: f64) -> EvolutionRequest {
         let mut graph = Graph::default();
         let lo = graph.add(NodeKind::Number, [0., 0.]).unwrap();
@@ -259,9 +275,13 @@ mod tests {
         let req = request(24.);
         let stop = AtomicBool::new(false);
         let mut serial = Vec::new();
-        let a = req.run(1, &stop, |p| serial.push(p)).unwrap();
+        let a = req
+            .run_until(1, &stop, relaxed(), |p| serial.push(p))
+            .unwrap();
         let mut parallel = Vec::new();
-        let b = req.run(4, &stop, |p| parallel.push(p)).unwrap();
+        let b = req
+            .run_until(4, &stop, relaxed(), |p| parallel.push(p))
+            .unwrap();
         assert_eq!(a, b);
         assert_eq!(serial, parallel);
         assert_eq!(serial.len(), 41);
@@ -283,7 +303,9 @@ mod tests {
         req.script = "7 - (x - 3)^2".into();
         let stop = AtomicBool::new(false);
         let mut history = Vec::new();
-        let genes = req.run(4, &stop, |p| history.push(p)).unwrap();
+        let genes = req
+            .run_until(4, &stop, relaxed(), |p| history.push(p))
+            .unwrap();
         assert_eq!(genes, vec![3.]);
         assert_eq!(history.len(), 41);
         for (generation, progress) in history.iter().enumerate() {
