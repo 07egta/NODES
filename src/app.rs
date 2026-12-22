@@ -71,6 +71,8 @@ mod work_plane_ui;
 
 mod design_study;
 #[cfg(test)]
+mod part_load_transaction_tests;
+#[cfg(test)]
 mod save_as_overwrite_snapshot_tests;
 #[cfg(test)]
 mod save_filesystem_boundary_tests;
@@ -730,6 +732,17 @@ pub struct NodesApp {
     saved_lists: node_shelf::ListPersistence,
     /// First-run guide (3 steps).
     tutorial: crate::tutorial::Tutorial,
+}
+
+/// Import a `.morphpart` and place it as one transaction. On failure the graph
+/// is left unchanged, including definitions that imported successfully before
+/// placement failed (for example at the node limit).
+fn load_and_place_part(graph: &mut Graph, path: &Path, at: [f32; 2]) -> Result<NodeId, String> {
+    let mut next = graph.clone();
+    let def_id = cluster::load_part(path, &mut next)?;
+    let id = cluster::instantiate(&mut next, def_id, at)?;
+    *graph = next;
+    Ok(id)
 }
 
 impl NodesApp {
@@ -1751,16 +1764,11 @@ impl NodesApp {
                     FileTask::Save => unreachable!("ordinary Save must authorize its destination"),
                     FileTask::SavePart => self.finish_part_export(&path, None),
                     FileTask::LoadPart => {
-                        match cluster::load_part(&path, &mut self.project.graph) {
-                            Ok(def_id) => {
-                                let at = self.canvas.center_for_add(&self.project);
-                                match cluster::instantiate(&mut self.project.graph, def_id, at) {
-                                    Ok(id) => {
-                                        self.canvas.select_only(id);
-                                        self.notify("部品を読み込みました", false);
-                                    }
-                                    Err(e) => self.notify(e, true),
-                                }
+                        let at = self.canvas.center_for_add(&self.project);
+                        match load_and_place_part(&mut self.project.graph, &path, at) {
+                            Ok(id) => {
+                                self.canvas.select_only(id);
+                                self.notify("部品を読み込みました", false);
                             }
                             Err(e) => self.notify(e, true),
                         }
@@ -4414,6 +4422,7 @@ impl NodesApp {
             let linked = node.inputs.get(input.key).copied();
             let label = cluster::input_label(&self.project.graph, &node, index, input);
             let needs_link = cluster::input_needs_link(&self.project.graph, &node, index, input);
+            let input_default = cluster::input_default(&self.project.graph, &node, index, input);
             let optional = cluster::input_is_optional(&node, input);
             // Stable widget IDs preserve text editing even when an error appears
             // above this row while the user is still typing a multi-digit value.
@@ -4454,7 +4463,7 @@ impl NodesApp {
                             if ui.small_button("切断").clicked() {
                                 disconnect = Some(input.key);
                             }
-                        } else if let (Some(default), false) = (input.default, needs_link) {
+                        } else if let (Some(default), false) = (input_default, needs_link) {
                             let control = inspector_numeric_spec(&self.project.graph, &node, input);
                             let edit_spec = control.as_ref().unwrap_or(input);
                             if let Some(n) = self.project.graph.node_mut(id)
@@ -4488,7 +4497,7 @@ impl NodesApp {
                         };
                         ui.label(theme::small(format!("読み取り専用 · {summary}")))
                             .on_hover_text("接続元の出力（入力変換・データマッチング前）");
-                    } else if !needs_link && let Some(default) = input.default {
+                    } else if !needs_link && let Some(default) = input_default {
                         let control = inspector_numeric_spec(&self.project.graph, &node, input);
                         let edit_spec = control.as_ref().unwrap_or(input);
                         let value = self
@@ -4885,6 +4894,11 @@ impl NodesApp {
             });
     }
     fn right_panel(&mut self, ctx: &egui::Context) {
+        // Earlier input in this frame may have changed the graph, before
+        // finish_document_edits advances the compute revision. Paint the
+        // adopted geometry, but don't interact with it in that interval.
+        let result_current = interactions_are_current(self.stale())
+            && same_calculation(&self.edits.previous.graph, &self.project.graph);
         let bounds = sidebar_width::workspace(ctx.available_rect().width());
         self.sidebar_widths.prepare(ctx, "workspace", bounds);
         egui::SidePanel::right("workspace")
@@ -4946,7 +4960,7 @@ impl NodesApp {
                             {
                                 self.fit_preview();
                             }
-                            let current = interactions_are_current(self.stale());
+                            let current = result_current;
                             self.viewport.selected_camera_controls(
                                 ui,
                                 &self.canvas.selected,
@@ -4987,20 +5001,18 @@ impl NodesApp {
                 // selection or the ordinary preview cache for a held key.
                 let hovered = if self.coordinate_popup_allowed()
                     && !self.command_palette.open
-                    && !self.stale()
+                    && result_current
                 {
                     self.canvas.temporary_preview_target(ctx, &self.project)
                 } else {
                     None
                 };
                 let temporary = hovered.filter(|id| {
-                    same_calculation(&self.edits.previous.graph, &self.project.graph)
-                        && self
-                            .evaluation
-                            .as_ref()
-                            .and_then(|e| e.outputs.get(id))
-                            .and_then(|result| result.as_ref().ok())
-                            .is_some_and(crate::diagnostics_ui::temporary_preview_tree_fits)
+                    self.evaluation
+                        .as_ref()
+                        .and_then(|e| e.outputs.get(id))
+                        .and_then(|result| result.as_ref().ok())
+                        .is_some_and(crate::diagnostics_ui::temporary_preview_tree_fits)
                 });
                 // Read the mode after its controls so a completed snapshot uses
                 // the current selection/filter immediately.
@@ -5011,7 +5023,7 @@ impl NodesApp {
                     "一時表示できる形状がないか、表示上限を超えています。".to_owned()
                 } else {
                     preview_result_label(
-                        self.stale(),
+                        !result_current,
                         self.worker_failed,
                         self.evaluation.as_ref(),
                         self.preview_cache
@@ -5033,7 +5045,7 @@ impl NodesApp {
                 // Rendering follows the last adopted result even while a newer
                 // revision is pending; interaction and picking stay on the
                 // latest revision only.
-                let current = temporary.is_none() && interactions_are_current(self.stale());
+                let current = temporary.is_none() && result_current;
                 if items.is_none() {
                     self.discard_outdated_preview();
                 }
@@ -5044,8 +5056,7 @@ impl NodesApp {
                     && !self.suppress_history
                     && !self.replaced_document_this_frame
                     && self.coordinate_popup_allowed()
-                    && !self.command_palette.open
-                    && same_calculation(&self.edits.previous.graph, &self.project.graph);
+                    && !self.command_palette.open;
                 let gumball_selected =
                     crate::viewport::gumball::single_selected(&self.canvas.selected);
                 let candidate = if gumball_current {

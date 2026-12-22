@@ -175,5 +175,19 @@ fn emit_cg_fixture_for_external_reader() {
         PathBuf::from(std::env::var_os("NODES_CG_FIXTURE_DIR").expect("set NODES_CG_FIXTURE_DIR"));
     fs::create_dir(&dir).expect("fixture directory must not already exist");
     export_and_verify(&dir);
+    let split = write_bodies_colored(
+        OutputFormat::Ply,
+        &dir.join("分割.ply"),
+        &bodies(),
+        true,
+        true,
+    )
+    .unwrap();
+    assert_eq!(split.triangles, 8);
+    assert_eq!(
+        split.files,
+        [dir.join("分割_01.ply"), dir.join("分割_02.ply")]
+    );
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 5);
     println!("CG fixture files: {}", dir.display());
 }
