@@ -158,7 +158,12 @@ pub(super) fn transformation_basis(
     // The orthogonal complement of X and Z is one-dimensional. Projecting
     // axis 2 therefore selects a sign, including an explicitly mirrored basis.
     let side = axis2.unwrap_or_else(mt::Vector3::unit_y).dot(y);
-    if !side.is_finite() || side.abs() <= 1e-12 {
+    // For two orthogonal, exactly cardinal authored axes, y is also cardinal.
+    // Its projection reads a single authored ratio with no cancellation. Keep
+    // the existing ambiguity guard for default or non-cardinal axes.
+    let cardinal = |v: mt::Vector3| [mt::Vector3::unit_x(), mt::Vector3::unit_y(), mt::Vector3::unit_z()].into_iter().any(|a| v == a || v == -a);
+    let exact_projection = || axis2.is_some() && axis1.is_some_and(cardinal) && axis3.is_some_and(cardinal);
+    if !side.is_finite() || side == 0.0 || (side.abs() <= 1e-12 && !exact_projection()) {
         return Err("transformation axis 2 is in the plane of axes 1 and 3".into());
     }
     Ok((x, if side < 0.0 { -y } else { y }, z))
