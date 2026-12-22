@@ -2866,7 +2866,16 @@ fn stack_indexed(a: &Body, b: &Body, op: BoolOp, [ia, ib]: [&LazyIndex; 2], comm
     if op == BoolOp::Cut && !changed {
         return None;
     }
-    let history = lineage::Context::new(op, [a, b], [ia.get(), ib.get()], plane, tol, None);
+    let (stock_lo, stock_hi) = ends(&pa);
+    let mut history = lineage::Context::new(op, [a, b], [ia.get(), ib.get()], plane, tol, None);
+    if op == BoolOp::Cut
+        && a.boundary_tol.is_none()
+        && b.boundary_tol.is_none()
+        && !FREE_FORM.with(|v| v.get())
+        && heights_of(a, &plane) == (stock_lo, stock_hi)
+    {
+        history = history.with_exterior_cut_stock(stock_lo, stock_hi);
+    }
     let coalesce = op == BoolOp::Cut
         && !a.regularization_protected
         && !b.regularization_protected
@@ -2905,6 +2914,11 @@ pub(crate) fn prism_boolean(a: &Body, b: &Body, op: BoolOp) -> Option<Result<Opt
     // Each operand's index is built once, and only if it is read as a prism.
     let index = [&LazyIndex::new(a, 0), &LazyIndex::new(b, 1)];
     crate::guard("prism boolean", || Ok(simple_prism_indexed(a, b, op, index).or_else(|| stack_indexed(a, b, op, index, true)))).ok().flatten()
+}
+
+#[cfg(test)]
+pub(crate) fn raw_stack_cut_for_test(a: &Body, b: &Body) -> Option<Result<Option<Body>>> {
+    stack_indexed(a, b, BoolOp::Cut, [&LazyIndex::new(a, 0), &LazyIndex::new(b, 1)], true)
 }
 
 /// [`prism_boolean`] of a union of stepped prisms along one direction that end at different

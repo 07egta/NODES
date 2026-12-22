@@ -1,16 +1,23 @@
 //! Opt-in read-only viewer for v3 connection metadata. No evaluation or editing.
 use eframe::egui;
-use nodes::model::NodeId;
-use nodes::multi_port::OutputPort;
+use nodes::model::{InputSpec, NodeId, NodeKind};
 use nodes::multi_port::native_file::NativePortProject;
 use nodes::multi_port::native_inspect::inspect_node_wire_indices;
+use nodes::multi_port::{OutputPort, PRIMARY_PORT};
 use nodes::persistence::ports::native::open_v3_read_only as open;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
 struct Details {
+    output_is_fixed: bool,
     outputs: Vec<OutputPort>,
+    outgoing_by_output: Vec<usize>,
+    declared_inputs: Vec<(InputSpec, usize)>,
     incoming: Vec<usize>,
+    incoming_positions: Vec<(usize, usize)>,
+    list_item_primary_sources: std::collections::BTreeSet<NodeId>,
+    target_input_labels:
+        std::collections::BTreeMap<NodeId, std::collections::BTreeMap<&'static str, &'static str>>,
     outgoing: Vec<usize>,
 }
 
@@ -25,6 +32,7 @@ struct View {
 struct SidebarSearch {
     query: String,
     matches: Vec<usize>,
+    composing: bool,
 }
 
 fn normalize_sidebar_search(text: &str) -> String {
@@ -46,13 +54,105 @@ impl View {
             return;
         }
         self.selected = Some(id);
-        self.details = Some(
-            inspect_node_wire_indices(&self.document.graph, id).map(|detail| Details {
+        let graph = &self.document.graph;
+        self.details = Some(inspect_node_wire_indices(graph, id).map(|detail| {
+            let mut counts = std::collections::BTreeMap::new();
+            for &index in &detail.outgoing {
+                let endpoint = graph.wires()[index].from;
+                *counts.entry(endpoint.port).or_insert(0usize) += 1;
+            }
+            // The visually sorted output index need not match the stored
+            // endpoint ID. Keep these counts in the display order only now.
+            let outgoing_by_output = detail
+                .outputs
+                .iter()
+                .map(|port| counts.get(&port.id).copied().unwrap_or(0))
+                .collect();
+            let mut incoming_by_key = std::collections::BTreeMap::new();
+            let mut ordinals = Vec::with_capacity(detail.incoming.len());
+            for &index in &detail.incoming {
+                let count = incoming_by_key
+                    .entry(graph.wires()[index].input.as_str())
+                    .or_insert(0usize);
+                *count += 1;
+                ordinals.push(*count);
+            }
+            let incoming_positions = detail
+                .incoming
+                .iter()
+                .zip(ordinals)
+                .map(|(&index, position)| {
+                    (
+                        position,
+                        incoming_by_key[graph.wires()[index].input.as_str()],
+                    )
+                })
+                .collect();
+            let declared_inputs = detail
+                .node
+                .kind
+                .spec()
+                .inputs
+                .iter()
+                .map(|spec| (*spec, incoming_by_key.get(spec.key).copied().unwrap_or(0)))
+                .collect();
+            // Only selected primary connections need the signed List Item label.
+            // Scan metadata once, never resolve a node with a linear search in a rendered row.
+            let related_primary: std::collections::BTreeSet<_> = detail
+                .incoming
+                .iter()
+                .chain(detail.outgoing.iter())
+                .map(|&i| graph.wires()[i].from)
+                .filter(|source| source.port == PRIMARY_PORT)
+                .map(|source| source.node)
+                .collect();
+            let list_item_primary_sources = graph
+                .metadata()
+                .nodes
+                .iter()
+                .filter(|n| {
+                    n.kind == NodeKind::ListItem
+                        && n.baked.is_none()
+                        && related_primary.contains(&n.id)
+                })
+                .map(|n| n.id)
+                .collect();
+            let touched_targets: std::collections::BTreeSet<_> = detail
+                .incoming
+                .iter()
+                .chain(detail.outgoing.iter())
+                .map(|&i| graph.wires()[i].to)
+                .collect();
+            let target_input_labels = graph
+                .metadata()
+                .nodes
+                .iter()
+                .filter(|n| touched_targets.contains(&n.id))
+                .map(|n| {
+                    (
+                        n.id,
+                        n.kind
+                            .spec()
+                            .inputs
+                            .iter()
+                            .filter(|spec| !spec.label.eq_ignore_ascii_case(spec.key))
+                            .map(|spec| (spec.key, spec.label))
+                            .collect(),
+                    )
+                })
+                .collect();
+            Details {
+                list_item_primary_sources,
+                target_input_labels,
+                output_is_fixed: detail.node.baked.is_some(),
                 outputs: detail.outputs,
+                declared_inputs,
                 incoming: detail.incoming,
+                incoming_positions,
                 outgoing: detail.outgoing,
-            }),
-        );
+                outgoing_by_output,
+            }
+        }));
     }
 
     fn show(&mut self, ctx: &egui::Context) {
@@ -69,13 +169,47 @@ impl View {
                     return;
                 }
                 let search_id = egui::Id::new("native-v3-node-search");
+                let focused = ui.memory(|m| m.has_focus(search_id));
+                let (fresh_enter, ime_event) = ui.input(|input| {
+                    let mut fresh = false;
+                    let mut ime = false;
+                    if !focused {
+                        self.search.composing = false;
+                    }
+                    for event in &input.events {
+                        match event {
+                            egui::Event::Key {
+                                key: egui::Key::Enter,
+                                pressed: true,
+                                repeat: false,
+                                modifiers,
+                                ..
+                            } if *modifiers == egui::Modifiers::NONE => fresh = true,
+                            egui::Event::Ime(e) if focused => {
+                                ime = true;
+                                match e {
+                                    egui::ImeEvent::Preedit(mark) => {
+                                        self.search.composing = !mark.is_empty()
+                                    }
+                                    egui::ImeEvent::Commit(_) | egui::ImeEvent::Disabled => {
+                                        self.search.composing = false
+                                    }
+                                    egui::ImeEvent::Enabled => {}
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    (fresh, ime)
+                });
                 let label = ui.label("ノード検索");
-                let change = ui
+                let (change, cleared_search) = ui
                     .horizontal_wrapped(|ui| {
                         let edited = ui
                             .add(
                                 egui::TextEdit::singleline(&mut self.search.query)
                                     .id(search_id)
+                                    .return_key(None)
                                     .hint_text("ノード名または #番号")
                                     .char_limit(96)
                                     .desired_width((ui.available_width() - 20.).clamp(100., 170.)),
@@ -88,7 +222,7 @@ impl View {
                             self.search.query.clear();
                             ui.memory_mut(|m| m.request_focus(search_id));
                         }
-                        edited || cleared
+                        (edited || cleared, cleared)
                     })
                     .inner;
                 let active = !self.search.query.trim().is_empty();
@@ -112,6 +246,21 @@ impl View {
                         }
                     }
                 }
+                if active
+                    && focused
+                    && !change
+                    && fresh_enter
+                    && !ime_event
+                    && !self.search.composing
+                    && ui.memory(|m| m.has_focus(search_id))
+                    && let Some(id) = normalize_sidebar_search(&self.search.query)
+                        .strip_prefix('#')
+                        .and_then(|digits| digits.parse::<NodeId>().ok())
+                    && let [index] = self.search.matches.as_slice()
+                    && nodes[*index].id == id
+                {
+                    selected = Some(id);
+                }
                 let count = if active {
                     self.search.matches.len()
                 } else {
@@ -122,10 +271,27 @@ impl View {
                     return;
                 }
                 let mut scroll = egui::ScrollArea::vertical();
-                if change {
-                    scroll = scroll.vertical_scroll_offset(0.);
-                }
                 let height = ui.spacing().interact_size.y;
+                if change {
+                    let offset = if cleared_search {
+                        // A virtual list cannot scroll to a widget that was
+                        // not laid out. Map the retained selection to its
+                        // full-list index on explicit clear, exactly once.
+                        self.selected
+                            .and_then(|id| nodes.iter().position(|node| node.id == id))
+                            .map_or(0., |index| {
+                                let gap = ui.spacing().item_spacing.y;
+                                let pitch = height + gap;
+                                let viewport = ui.available_height().max(height);
+                                let center = index as f32 * pitch - (viewport - height) / 2.;
+                                let end = (nodes.len() as f32 * pitch - gap - viewport).max(0.);
+                                center.clamp(0., end)
+                            })
+                    } else {
+                        0.
+                    };
+                    scroll = scroll.vertical_scroll_offset(offset);
+                }
                 scroll.show_rows(ui, height, count, |ui, range| {
                     for index in range {
                         let node = &nodes[if active {
@@ -176,6 +342,9 @@ impl View {
                     ui.label(clip(error));
                 }
                 Some(Ok(d)) => {
+                    if d.output_is_fixed {
+                        ui.label("出力を固定済み。入力は計算に使われません。");
+                    }
                     ui.label(format!(
                         "出力 {} 件｜入力接続 {} 件｜出力接続 {} 件",
                         d.outputs.len(),
@@ -184,7 +353,10 @@ impl View {
                     ));
                     ui.separator();
                     let height = ui.text_style_height(&egui::TextStyle::Monospace);
-                    let total = d.outputs.len() + d.incoming.len() + d.outgoing.len();
+                    let total = d.outputs.len()
+                        + d.declared_inputs.len()
+                        + d.incoming.len()
+                        + d.outgoing.len();
                     egui::ScrollArea::vertical()
                         .id_salt(self.selected)
                         .show_rows(ui, height, total, |ui, range| {
@@ -193,16 +365,27 @@ impl View {
                                     mono_row(
                                         ui,
                                         format!(
-                                            "出力  {}  [ID {}]  {:?}",
-                                            port.label, port.id, port.kind
+                                            "出力  {}  [ID {}]  接続 {} 件  {:?}",
+                                            port.label, port.id, d.outgoing_by_output[i], port.kind
+                                        ),
+                                    );
+                                } else if let Some((input, count)) =
+                                    d.declared_inputs.get(i - d.outputs.len())
+                                {
+                                    mono_row(
+                                        ui,
+                                        format!(
+                                            "入力端子  {}  [{}]  配線 {} 件  {:?}",
+                                            input.label, input.key, count, input.kind
                                         ),
                                     );
                                 } else {
-                                    let j = i - d.outputs.len();
+                                    let j = i - d.outputs.len() - d.declared_inputs.len();
                                     let (name, index) = if let Some(&index) = d.incoming.get(j) {
-                                        ("入力", index)
+                                        let (position, count) = d.incoming_positions[j];
+                                        (format!("入力 {position}/{count}"), index)
                                     } else {
-                                        ("接続", d.outgoing[j - d.incoming.len()])
+                                        ("接続".to_owned(), d.outgoing[j - d.incoming.len()])
                                     };
                                     let wire = &self.document.graph.wires()[index];
                                     let signed_label = self
@@ -213,7 +396,13 @@ impl View {
                                         .and_then(|ports| {
                                             ports.iter().find(|port| port.id == wire.from.port)
                                         })
-                                        .map(|port| port.label);
+                                        .map(|port| port.label)
+                                        .or_else(|| {
+                                            (wire.from.port == PRIMARY_PORT
+                                                && d.list_item_primary_sources
+                                                    .contains(&wire.from.node))
+                                            .then_some("i")
+                                        });
                                     let endpoint = if let Some(label) = signed_label {
                                         format!(
                                             "#{}:{label} [ID {}]",
@@ -222,13 +411,16 @@ impl View {
                                     } else {
                                         format!("#{}:{}", wire.from.node, wire.from.port)
                                     };
+                                    let key = clip(&wire.input);
+                                    let target = d
+                                        .target_input_labels
+                                        .get(&wire.to)
+                                        .and_then(|labels| labels.get(wire.input.as_str()))
+                                        .map(|label| format!("{} [{key}]", clip(label)))
+                                        .unwrap_or(key);
                                     mono_row(
                                         ui,
-                                        format!(
-                                            "{name}  {endpoint} → #{}:{}",
-                                            wire.to,
-                                            clip(&wire.input)
-                                        ),
+                                        format!("{name}  {endpoint} → #{}:{target}", wire.to),
                                     );
                                 }
                             }
@@ -619,7 +811,7 @@ mod tests {
     #[test]
     fn selecting_native_nodes_paints_read_only_connection_metadata() {
         use super::{View, egui, open};
-        use nodes::model::{Graph, NodeKind};
+        use nodes::model::{Graph, NodeKind, Tree, Value};
         use nodes::multi_port::{PortRef, X_PORT, list_item, native_file::NativePortProject};
         use nodes::persistence::{Project, ports::native::save_copy};
         use std::{
@@ -660,6 +852,29 @@ mod tests {
         let list = graph.add(NodeKind::ListItem, [0.; 2]).unwrap();
         let add = graph.add(NodeKind::Add, [0.; 2]).unwrap();
         let point = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let second_target = graph.add(NodeKind::Add, [0.; 2]).unwrap();
+        let literal = graph.add(NodeKind::Number, [0.; 2]).unwrap();
+        let fixed = graph.add(NodeKind::Add, [0.; 2]).unwrap();
+        let unwired = graph.add(NodeKind::Add, [0.; 2]).unwrap();
+        let downstream = graph.add(NodeKind::Add, [0.; 2]).unwrap();
+        let primary_target = graph.add(NodeKind::Add, [0.; 2]).unwrap();
+        let reroute_target = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
+        graph.connect(literal, fixed, "a").unwrap();
+        graph
+            .bake_node(fixed, &Tree::single(Value::Number(3.)))
+            .unwrap();
+        assert_eq!(
+            graph
+                .node(fixed)
+                .unwrap()
+                .baked
+                .as_ref()
+                .unwrap()
+                .inputs
+                .get("a"),
+            Some(&literal)
+        );
+        graph.connect(fixed, downstream, "a").unwrap();
         let mut doc = NativePortProject::from_legacy(Project::new("端子確認", graph)).unwrap();
         list_item::resize(&mut doc.graph, list, (0, 0), (1, 1)).unwrap();
         let previous = PortRef {
@@ -683,6 +898,27 @@ mod tests {
             )
             .unwrap();
         doc.graph.connect(next, add, "b").unwrap();
+        doc.graph
+            .connect(PortRef::primary(list), reroute_target, "value")
+            .unwrap();
+        doc.graph
+            .connect(PortRef::primary(list), primary_target, "a")
+            .unwrap();
+        doc.graph
+            .connect(PortRef::primary(literal), primary_target, "b")
+            .unwrap();
+        doc.graph.connect(previous, second_target, "a").unwrap();
+        doc.graph
+            .connect(
+                PortRef {
+                    node: point,
+                    port: X_PORT,
+                },
+                second_target,
+                "a",
+            )
+            .unwrap();
+
         save_copy(&path, &doc).unwrap();
         let initial = fs::read(&path).unwrap();
 
@@ -702,7 +938,7 @@ mod tests {
                     egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(
                             egui::Pos2::ZERO,
-                            egui::vec2(540., 360.),
+                            egui::vec2(650., 600.),
                         )),
                         ..Default::default()
                     },
@@ -725,7 +961,7 @@ mod tests {
             }
         }
         let click_node = |view: &mut View, id| {
-            let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(540., 360.));
+            let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(650., 600.));
             let run = |view: &mut View, events| {
                 ctx.run(
                     egui::RawInput {
@@ -770,10 +1006,28 @@ mod tests {
         assert!(idle.iter().any(|s| s == "左からノードを選んでください。"));
         click_node(&mut view, list);
         let source = paint(&mut view);
+        let author_label = format!("#{}:i [ID 0] → #{}:入力 [value]", list, reroute_target);
+        assert!(
+            source.contains(&format!("接続  {author_label}")),
+            "a visible V3 wire must show the target declaration label and canonical key"
+        );
+        click_node(&mut view, reroute_target);
+        let reroute = paint(&mut view);
+        assert!(reroute.contains(&format!("入力 1/1  {author_label}")));
+        click_node(&mut view, list);
+        let primary = PortRef::primary(list);
+        let primary_source_label = format!(
+            "接続  #{list}:i [ID {}] → #{primary_target}:a",
+            primary.port
+        );
+        assert!(
+            source.contains(&primary_source_label),
+            "List Item primary wires must use the declared i label"
+        );
         assert!(
             source
                 .iter()
-                .any(|s| s == "出力 3 件｜入力接続 0 件｜出力接続 2 件")
+                .any(|s| s == "出力 3 件｜入力接続 0 件｜出力接続 5 件")
         );
         let row = |label: &str| {
             source
@@ -782,6 +1036,28 @@ mod tests {
                 .expect("signed output label visible")
         };
         assert!(row("-1") < row("i") && row("i") < row("+1"));
+        for (label, n) in [("-1", 2), ("i", 2), ("+1", 1)] {
+            assert!(
+                source[row(label)].contains(&format!("接続 {n} 件")),
+                "port fan-out must count stable endpoints in each declared signed row"
+            );
+        }
+
+        click_node(&mut view, primary_target);
+        let primary_input = paint(&mut view);
+        assert!(primary_input.contains(&format!(
+            "入力 1/1  #{list}:i [ID {}] → #{primary_target}:a",
+            primary.port
+        )));
+        assert!(primary_input.contains(&format!(
+            "入力 1/1  #{literal}:{} → #{primary_target}:b",
+            primary.port
+        )));
+        assert!(
+            !primary_input
+                .iter()
+                .any(|row| row.contains(&format!("#{literal}:i")))
+        );
         click_node(&mut view, add);
         let target = paint(&mut view);
         assert!(
@@ -789,24 +1065,154 @@ mod tests {
                 .iter()
                 .any(|s| s == "出力 1 件｜入力接続 3 件｜出力接続 0 件")
         );
-        for (expected, label, input) in [(previous, "-1", "a"), (next, "+1", "b")] {
+        let signed_a = format!(
+            "入力 1/2  #{}:-1 [ID {}] → #{add}:a",
+            previous.node, previous.port
+        );
+        let ordinary_a = format!("入力 2/2  #{point}:{X_PORT} → #{add}:a");
+        let signed_b = format!("入力 1/1  #{}:+1 [ID {}] → #{add}:b", next.node, next.port);
+        let visible_slots = |labels: &[String], target_id| {
+            labels
+                .iter()
+                .filter(|row| row.starts_with("入力 ") && row.contains(&format!("→ #{target_id}:")))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            visible_slots(&target, add),
+            [signed_a, ordinary_a, signed_b],
+            "each input must restart wire positions in authored order"
+        );
+        for (expected, label, input, position) in
+            [(previous, "-1", "a", "1/2"), (next, "+1", "b", "1/1")]
+        {
             let full = format!(
-                "入力  #{}:{label} [ID {}] → #{add}:{input}",
+                "入力 {position}  #{}:{label} [ID {}] → #{add}:{input}",
                 expected.node, expected.port
             );
             let old = format!(
-                "入力  #{}:{} → #{add}:{input}",
+                "入力 {position}  #{}:{} → #{add}:{input}",
                 expected.node, expected.port
             );
             assert!(target.contains(&full), "missing signed lane: {full}");
             assert!(!target.contains(&old), "numeric-only signed lane: {old}");
         }
-        let ordinary = format!("入力  #{point}:{X_PORT} → #{add}:a");
+        let ordinary = format!("入力 2/2  #{point}:{X_PORT} → #{add}:a");
         assert!(target.contains(&ordinary));
         assert!(!target.iter().any(|s| s.contains("出力  +1  [ID ")));
+        click_node(&mut view, second_target);
+        let declared = paint(&mut view);
+        assert!(
+            declared
+                .iter()
+                .any(|row| row.starts_with("入力端子  A  [a]  配線 2 件"))
+                && declared
+                    .iter()
+                    .any(|row| row.starts_with("入力端子  B  [b]  配線 0 件")),
+            "declared input rows include both the fan-in and unwired canonical input"
+        );
+        let from_signed = format!(
+            "入力 1/2  #{}:-1 [ID {}] → #{second_target}:a",
+            previous.node, previous.port
+        );
+        let from_ordinary = format!("入力 2/2  #{point}:{X_PORT} → #{second_target}:a");
+        let first = declared
+            .iter()
+            .position(|s| s == &from_signed)
+            .expect("signed input wire is preserved");
+        let second = declared
+            .iter()
+            .position(|s| s == &from_ordinary)
+            .expect("ordinary input wire is preserved");
+        assert!(
+            first < second,
+            "declared inputs must retain wire append order"
+        );
+
+        const FIXED_NOTICE: &str = "出力を固定済み。入力は計算に使われません。";
+        click_node(&mut view, fixed);
+        let fixed_rows = paint(&mut view);
+        assert!(
+            fixed_rows.iter().any(|r| r == FIXED_NOTICE),
+            "fixed input notice must distinguish intentionally inactive inputs"
+        );
+        assert!(
+            fixed_rows
+                .iter()
+                .any(|r| r == "出力 1 件｜入力接続 0 件｜出力接続 1 件")
+        );
+        let saved_fixed = view
+            .document
+            .graph
+            .metadata()
+            .node(fixed)
+            .unwrap()
+            .baked
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            saved_fixed.inputs.get("a"),
+            Some(&literal),
+            "the restoration link was carried in the file"
+        );
+        click_node(&mut view, unwired);
+        let ordinary_rows = paint(&mut view);
+        assert!(!ordinary_rows.iter().any(|r| r == FIXED_NOTICE));
+        assert!(
+            ordinary_rows
+                .iter()
+                .any(|r| r == "出力 1 件｜入力接続 0 件｜出力接続 0 件")
+        );
+        for rows in [&fixed_rows, &ordinary_rows] {
+            for prefix in ["入力端子  A  [a]  配線 0 件", "入力端子  B  [b]  配線 0 件"]
+            {
+                assert!(rows.iter().any(|r| r.starts_with(prefix)));
+            }
+        }
         assert_eq!(view.document, doc);
         assert_eq!(fs::read(&path).unwrap(), initial);
         assert_eq!(fs::read_dir(&cleanup.0).unwrap().count(), 1);
+
+        let mut reversed = doc.clone();
+        let point_endpoint = PortRef {
+            node: point,
+            port: X_PORT,
+        };
+        assert!(
+            reversed
+                .graph
+                .replace_inputs(
+                    add,
+                    "a",
+                    &[previous, point_endpoint],
+                    &[point_endpoint, previous]
+                )
+                .unwrap()
+        );
+        let shifted_path = cleanup.0.join("parallel-reversed.morph");
+        save_copy(&shifted_path, &reversed).unwrap();
+        let shifted_bytes = fs::read(&shifted_path).unwrap();
+        view.document = open(&shifted_path).unwrap();
+        view.selected = None;
+        view.details = None;
+        click_node(&mut view, add);
+        let shifted = paint(&mut view);
+        assert_eq!(
+            visible_slots(&shifted, add),
+            [
+                format!("入力 1/2  #{point}:{X_PORT} → #{add}:a"),
+                format!(
+                    "入力 2/2  #{}:-1 [ID {}] → #{add}:a",
+                    previous.node, previous.port
+                ),
+                format!("入力 1/1  #{}:+1 [ID {}] → #{add}:b", next.node, next.port),
+            ],
+            "changing one input's authored order is reflected after persisted reload only there"
+        );
+        assert_eq!(view.document, reversed);
+        assert_eq!(fs::read(&shifted_path).unwrap(), shifted_bytes);
+        assert_eq!(fs::read(&path).unwrap(), initial);
+        assert_eq!(fs::read_dir(&cleanup.0).unwrap().count(), 2);
     }
 
     #[test]
@@ -930,10 +1336,25 @@ mod tests {
                 .iter()
                 .any(|s| find(&s.shape, &format!("#{first}  同名の候補")).is_some())
         );
+        let enter = |pressed| egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: Some(egui::Key::Enter),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = paint(&mut view, vec![enter(true)]);
+        assert_eq!(
+            view.selected,
+            Some(late),
+            "fresh Enter must inspect the exact ID"
+        );
+        let _ = paint(&mut view, vec![enter(false)]);
+        assert!(ctx.memory(|m| m.has_focus(egui::Id::new("native-v3-node-search"))));
         click(
             &mut view,
             &format!("#{late}  同名の候補"),
-            "known late id must be reachable",
+            "known late id must stay mouse reachable",
         );
         assert_eq!(view.selected, Some(late));
         assert_eq!(
@@ -976,6 +1397,120 @@ mod tests {
                 .len(),
             3
         );
+        let restored = paint(&mut view, vec![]);
+        let selected_label = format!("#{late}  同名の候補");
+        assert!(
+            restored.shapes.iter().any(|shape| {
+                find(&shape.shape, &selected_label).is_some_and(|p| shape.clip_rect.contains(p))
+            }),
+            "clearing the filter must reveal the selected row inside the sidebar"
+        );
+        assert!(ctx.memory(|m| m.has_focus(egui::Id::new("native-v3-node-search"))));
+        // Guard synthetic IME frames and a held Enter without losing focus.
+        let set = |view: &mut View, text: &str| {
+            let _ = paint(view, vec![all(true)]);
+            let _ = paint(view, vec![all(false), egui::Event::Paste(text.into())]);
+        };
+        set(&mut view, "同名");
+        let _ = paint(&mut view, vec![enter(true)]);
+        let _ = paint(&mut view, vec![enter(false)]);
+        assert_eq!(view.selected, Some(late), "name queries must not navigate");
+        set(&mut view, "#18446744073709551615");
+        let _ = paint(&mut view, vec![enter(true)]);
+        let _ = paint(&mut view, vec![enter(false)]);
+        assert_eq!(view.selected, Some(late), "missing ID must not navigate");
+        set(&mut view, &format!("#{first}"));
+        let _ = paint(
+            &mut view,
+            vec![egui::Event::Ime(egui::ImeEvent::Disabled), enter(true)],
+        );
+        assert_eq!(view.selected, Some(late), "IME frame must not navigate");
+        let _ = paint(&mut view, vec![enter(true)]);
+        assert!(ctx.input(|i| i.events.iter().any(|e| matches!(
+            e,
+            egui::Event::Key {
+                key: egui::Key::Enter,
+                pressed: true,
+                repeat: true,
+                ..
+            }
+        ))));
+        assert_eq!(view.selected, Some(late), "held Enter must not navigate");
+        let _ = paint(&mut view, vec![enter(false)]);
+        let _ = paint(&mut view, vec![enter(true)]);
+        let _ = paint(&mut view, vec![enter(false)]);
+        assert_eq!(
+            view.selected,
+            Some(first),
+            "fresh Enter after IME follows exact ID"
+        );
+        // Real text-edit preedit of a currently valid full-width ID. The
+        // next fresh Enter frame contains no IME event: only the retained
+        // composing state distinguishes it from a normal exact-ID lookup.
+        let fullwidth: String = format!("#{late}")
+            .chars()
+            .map(|c| char::from_u32(c as u32 + 0xfee0).unwrap())
+            .collect();
+        let _ = paint(&mut view, vec![all(true)]);
+        let preedit = paint(
+            &mut view,
+            vec![
+                all(false),
+                egui::Event::Ime(egui::ImeEvent::Enabled),
+                egui::Event::Ime(egui::ImeEvent::Preedit(fullwidth.clone())),
+            ],
+        );
+        assert!(view.search.composing);
+        assert_eq!(
+            super::normalize_sidebar_search(&view.search.query),
+            format!("#{late}")
+        );
+        assert!(
+            preedit
+                .shapes
+                .iter()
+                .any(|s| find(&s.shape, &format!("#{late}  同名の候補")).is_some())
+        );
+        assert_eq!(view.selected, Some(first));
+
+        let _ = paint(&mut view, vec![enter(true)]);
+        assert!(ctx.input(|i| !i.events.iter().any(|e| matches!(e, egui::Event::Ime(_)))));
+        assert_eq!(
+            super::normalize_sidebar_search(&view.search.query),
+            format!("#{late}")
+        );
+        assert_eq!(
+            view.selected,
+            Some(first),
+            "Enter on a still-composing valid query must not navigate"
+        );
+        let _ = paint(&mut view, vec![enter(false)]);
+
+        let _ = paint(
+            &mut view,
+            vec![
+                egui::Event::Ime(egui::ImeEvent::Commit(fullwidth)),
+                enter(true),
+            ],
+        );
+        assert!(!view.search.composing);
+        assert_eq!(
+            super::normalize_sidebar_search(&view.search.query),
+            format!("#{late}")
+        );
+        assert_eq!(
+            view.selected,
+            Some(first),
+            "the commit frame must not navigate"
+        );
+        let _ = paint(&mut view, vec![enter(false)]);
+        let _ = paint(&mut view, vec![enter(true)]);
+        assert_eq!(
+            view.selected,
+            Some(late),
+            "only a separate fresh Enter after commit may navigate"
+        );
+        let _ = paint(&mut view, vec![enter(false)]);
         assert_eq!(fs::read(&file).unwrap(), bytes);
         assert_eq!(fs::read_dir(&root.0).unwrap().count(), 1);
     }
