@@ -1,6 +1,6 @@
 //! The Japanese STL / 3MF / OBJ export dialog. Logic lives in `nodes::stl_export`.
 
-use crate::file_picker::{FileTask, export_destination_exists};
+use crate::file_picker::{ExportOverwriteSnapshot, FileTask, export_destination_snapshot};
 use crate::theme;
 use eframe::egui::{self, Align2, Color32, RichText};
 use nodes::model::{Mesh, NodeId, Tree};
@@ -68,6 +68,8 @@ struct SplitOverwrite {
     key: ExportKey,
     base: PathBuf,
     existing: Vec<PathBuf>,
+    stamps: Vec<ExportOverwriteSnapshot>,
+    destinations_changed: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -104,6 +106,8 @@ pub struct StlExportUi {
     settings_loaded: bool,
     project_destination: Option<PathBuf>,
     last_files: Vec<PathBuf>,
+    slicer_file_index: usize,
+    last_export_stamps: std::collections::HashMap<PathBuf, ExportOverwriteSnapshot>,
     status: Option<(String, bool)>,
     notice: Option<(String, bool)>,
     output_stl_success: bool,
@@ -130,6 +134,8 @@ impl StlExportUi {
             settings_loaded: false,
             project_destination: None,
             last_files: Vec::new(),
+            slicer_file_index: 0,
+            last_export_stamps: std::collections::HashMap::new(),
             status: None,
             notice: None,
             output_stl_success: false,
@@ -347,6 +353,8 @@ impl StlExportUi {
         self.cancel_picker();
         self.project_destination = None;
         self.last_files.clear();
+        self.slicer_file_index = 0;
+        self.last_export_stamps.clear();
         self.status = None;
         self.notice = None;
         self.output_stl_success = false;
@@ -375,13 +383,13 @@ impl StlExportUi {
         sources: &StlSources,
         base: &Path,
         include_single_base: bool,
-    ) -> Result<Vec<PathBuf>, String> {
+    ) -> Result<Vec<(PathBuf, ExportOverwriteSnapshot)>, String> {
         let mut existing = Vec::new();
         if !self.options.split_bodies {
             // Ordinary picker approval covers this exact base. Quick export
             // bypasses the picker and must check even a single-file destination.
-            if include_single_base && export_destination_exists(base)? {
-                existing.push(base.to_path_buf());
+            if include_single_base && let Some(stamp) = export_destination_snapshot(base)? {
+                existing.push((base.to_path_buf(), stamp));
             }
             return Ok(existing);
         }
@@ -393,8 +401,8 @@ impl StlExportUi {
         }
         for index in 1..=bodies.len() {
             let target = numbered_path(base, index, bodies.len());
-            if export_destination_exists(&target)? {
-                existing.push(target);
+            if let Some(stamp) = export_destination_snapshot(&target)? {
+                existing.push((target, stamp));
             }
         }
         Ok(existing)
@@ -414,12 +422,12 @@ impl StlExportUi {
                 return;
             }
         };
+        let (existing, stamps): (Vec<_>, Vec<_>) = existing.into_iter().unzip();
         let previously_written = if quick && !existing.is_empty() {
-            let last_files: std::collections::HashSet<_> =
-                self.last_files.iter().map(PathBuf::as_path).collect();
             existing
                 .iter()
-                .all(|path| last_files.contains(path.as_path()))
+                .zip(&stamps)
+                .all(|(path, current)| self.last_export_stamps.get(path) == Some(current))
         } else {
             false
         };
@@ -431,6 +439,8 @@ impl StlExportUi {
                 key,
                 base: base.to_owned(),
                 existing,
+                stamps,
+                destinations_changed: false,
             });
         }
     }
@@ -444,14 +454,40 @@ impl StlExportUi {
             return;
         }
         match self.existing_split_destinations(sources, &review.base, true) {
-            Ok(existing) if existing == review.existing || existing.is_empty() => {
-                self.export_to(sources, &review.base);
-            }
-            Ok(existing) => {
-                self.split_overwrite = Some(SplitOverwrite { existing, ..review });
+            Ok(snapshots) => {
+                let (existing, stamps): (Vec<_>, Vec<_>) = snapshots.into_iter().unzip();
+                if (existing == review.existing && stamps == review.stamps) || existing.is_empty() {
+                    self.export_to(sources, &review.base);
+                } else {
+                    self.split_overwrite = Some(SplitOverwrite {
+                        existing,
+                        stamps,
+                        destinations_changed: true,
+                        ..review
+                    });
+                    self.say("書き出し先が変わりました。もう一度確認してください。", true);
+                }
             }
             Err(error) => self.say(error, true),
         }
+    }
+
+    fn observe_exported_files(&mut self, files: Vec<PathBuf>) {
+        // Metadata is read after writing; an unavailable observation never
+        // turns a path into a known overwrite target for quick re-export.
+        self.last_export_stamps = files
+            .iter()
+            .filter_map(|path| {
+                export_destination_snapshot(path)
+                    .ok()
+                    .flatten()
+                    .map(|stamp| (path.clone(), stamp))
+            })
+            .collect();
+        if self.last_files != files || self.slicer_file_index >= files.len() {
+            self.slicer_file_index = 0;
+        }
+        self.last_files = files;
     }
 
     /// Writes to `base` (the chosen name; split bodies get numbered suffixes).
@@ -479,13 +515,13 @@ impl StlExportUi {
                         summary.files.len()
                     ),
                 };
-                self.last_files = summary.files;
+                self.observe_exported_files(summary.files);
                 self.say(text, false);
             }
             Err(error) => {
                 let message = error.to_string();
                 if !error.completed.files.is_empty() {
-                    self.last_files = error.completed.files;
+                    self.observe_exported_files(error.completed.files);
                     self.remember_destination(base);
                 }
                 self.say(message, true);
@@ -535,12 +571,37 @@ impl StlExportUi {
         }
     }
 
+    fn slicer_target(&self) -> Option<&Path> {
+        self.last_files
+            .get(self.slicer_file_index)
+            .or_else(|| self.last_files.first())
+            .map(PathBuf::as_path)
+    }
+
     fn open_slicer(&mut self, sources: &StlSources) -> Option<UiRequest> {
+        self.open_slicer_with(sources, launch_slicer)
+    }
+
+    fn open_slicer_with(
+        &mut self,
+        sources: &StlSources,
+        launch: impl FnOnce(&Path, &Path) -> Result<(), String>,
+    ) -> Option<UiRequest> {
         self.ensure_settings();
-        let Some(file) = self.last_files.first().cloned() else {
+        let Some(file) = self.slicer_target().map(Path::to_path_buf) else {
             self.say("先に書き出してから開いてください。", true);
             return None;
         };
+        if !file.is_file() {
+            self.say(
+                format!(
+                    "{} を開けません。ファイルが移動・削除されていないか確認してください。",
+                    display_name(&file)
+                ),
+                true,
+            );
+            return None;
+        }
         let exe = self
             .stored
             .slicer_exe
@@ -553,11 +614,22 @@ impl StlExportUi {
                 directory: sources.start_dir.clone(),
             });
         };
-        match launch_slicer(&exe, &file) {
+        match launch(&exe, &file) {
             Ok(()) => {
                 self.stored.slicer_exe = Some(exe);
                 self.persist();
-                self.say("スライサーを起動しました。", false);
+                if self.last_files.len() > 1 {
+                    self.say(
+                        format!(
+                            "{} を指定してスライサーを起動しました（ほか{}件は未指定）。",
+                            display_name(&file),
+                            self.last_files.len() - 1
+                        ),
+                        false,
+                    );
+                } else {
+                    self.say("スライサーを起動しました。", false);
+                }
             }
             Err(error) => self.say(error, true),
         }
@@ -567,11 +639,25 @@ impl StlExportUi {
 
 /// Ctrl+Shift+E: re-export to the last file. Checked by the app before its other shortcuts.
 pub fn quick_export_pressed(ctx: &egui::Context) -> bool {
-    ctx.input_mut(|i| {
-        i.consume_key(
-            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-            egui::Key::E,
-        )
+    ctx.input_mut(|input| {
+        let shortcut = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+        let mut fresh = false;
+        input.events.retain(|event| {
+            if let egui::Event::Key {
+                key: egui::Key::E,
+                modifiers,
+                pressed: true,
+                repeat,
+                ..
+            } = event
+                && modifiers.matches_logically(shortcut)
+            {
+                fresh |= !repeat;
+                return false;
+            }
+            true
+        });
+        fresh
     })
 }
 
@@ -636,6 +722,12 @@ impl StlExportUi {
     fn body(&mut self, ui: &mut egui::Ui, sources: &StlSources) -> Option<UiRequest> {
         if let Some(review) = &self.split_overwrite {
             ui.heading("書き出し先を上書きしますか？");
+            if review.destinations_changed {
+                ui.colored_label(
+                    warning_color(),
+                    "書き出し先が変わりました。もう一度確認してください。",
+                );
+            }
             ui.label(format!(
                 "既存の {} 個のファイルが置き換わります。",
                 review.existing.len()
@@ -733,8 +825,11 @@ impl StlExportUi {
             {
                 action = Some(Action::Quick);
             }
-            if !self.last_files.is_empty() && ui.button("スライサーで開く").clicked() {
-                action = Some(Action::OpenSlicer);
+            if !self.last_files.is_empty() {
+                let label = if self.last_files.len()>1 {"選んだファイルをスライサーで開く"}else{"スライサーで開く"};
+                if ui.button(label).clicked() {
+                    action = Some(Action::OpenSlicer);
+                }
             }
             if ui.small_button("スライサー設定…")
                 .on_hover_text(self.stored.slicer_exe.as_ref().map_or_else(
@@ -746,6 +841,32 @@ impl StlExportUi {
                 action = Some(Action::PickSlicer);
             }
         });
+        if self.last_files.len() > 1 {
+            let files = &self.last_files;
+            let picked = &mut self.slicer_file_index;
+            *picked = (*picked).min(files.len() - 1);
+            ui.horizontal_wrapped(|ui| {
+                ui.label("スライサーに渡すファイル");
+                egui::ComboBox::from_id_salt("stl-export-slicer-file")
+                    .selected_text(display_name(&files[*picked]))
+                    .width(ui.available_width().clamp(100., 220.))
+                    .show_ui(ui, |ui| {
+                        for (index, path) in files.iter().enumerate() {
+                            ui.selectable_value(picked, index, display_name(path));
+                        }
+                    });
+            });
+            let label = format!(
+                "開くファイル：{}",
+                display_name(self.slicer_target().expect("multiple eligible outputs"))
+            );
+            ui.add(egui::Label::new(theme::small(label.as_str())).truncate())
+                .on_hover_text(label);
+            ui.label(theme::small(format!(
+                "残り{}件は自動で開きません。",
+                files.len() - 1
+            )));
+        }
         if let Some((text, error)) = &self.status {
             let color = if *error {
                 theme::error()
@@ -1179,6 +1300,16 @@ mod split_overwrite_tests {
         ui
     }
 
+    fn assert_binary_stl_triangles(path: &Path, triangles: usize) {
+        let bytes = std::fs::read(path).unwrap();
+        assert!(bytes.starts_with(b"NODES binary STL"));
+        assert_eq!(bytes.len(), 84 + 50 * triangles);
+        assert_eq!(
+            u32::from_le_bytes(bytes[80..84].try_into().unwrap()) as usize,
+            triangles
+        );
+    }
+
     #[test]
     fn normal_split_picker_waits_to_replace_the_actual_numbered_files() {
         let dir = Temp::new("confirm");
@@ -1210,6 +1341,43 @@ mod split_overwrite_tests {
                     .starts_with(b"NODES binary STL")
             );
         }
+        assert!(ui.take_output_stl_success());
+        assert!(!base.exists());
+    }
+
+    #[test]
+    fn replaced_numbered_destination_requires_a_new_approval() {
+        let dir = Temp::new("same-path-new-numbered");
+        let base = dir.0.join("part.stl");
+        let first = dir.0.join("part_01.stl");
+        let second = dir.0.join("part_02.stl");
+        std::fs::write(&first, b"first old file").unwrap();
+        std::fs::write(&second, b"second original").unwrap();
+        let src = split_sources(&dir.0);
+        let mut ui = split_ui();
+        assert!(ui.pick_request(&src).is_some());
+        ui.finish_picker(&src, &base);
+        assert!(ui.split_overwrite.is_some());
+        std::fs::remove_file(&second).unwrap();
+        std::fs::write(&second, b"new same-path target with different bytes").unwrap();
+
+        ui.approve_split_overwrite(&src);
+        assert!(
+            ui.split_overwrite.is_some(),
+            "same-path numbered replacement must require a fresh confirmation"
+        );
+        assert!(ui.split_overwrite.as_ref().unwrap().destinations_changed);
+        assert_eq!(std::fs::read(&first).unwrap(), b"first old file");
+        assert_eq!(
+            std::fs::read(&second).unwrap(),
+            b"new same-path target with different bytes"
+        );
+        assert!(!ui.take_output_stl_success());
+
+        ui.approve_split_overwrite(&src);
+        assert!(ui.split_overwrite.is_none());
+        assert_binary_stl_triangles(&first, 1);
+        assert_binary_stl_triangles(&second, 1);
         assert!(ui.take_output_stl_success());
         assert!(!base.exists());
     }
@@ -1277,6 +1445,370 @@ mod split_overwrite_tests {
         assert!(ui.quick(&src).is_none());
         assert!(ui.split_overwrite.is_none());
         assert!(ui.take_output_stl_success());
+    }
+
+    #[test]
+    fn quick_repeat_does_not_overwrite_a_replaced_known_destination() {
+        for split in [false, true] {
+            let dir = Temp::new(if split {
+                "quick-known-replacement-split"
+            } else {
+                "quick-known-replacement-single"
+            });
+            let base = dir.0.join("part.stl");
+            let src = split_sources(&dir.0);
+            let mut ui = split_ui();
+            ui.options.split_bodies = split;
+            assert!(ui.pick_request(&src).is_some());
+            ui.finish_picker(&src, &base);
+            assert!(ui.split_overwrite.is_none() && ui.take_output_stl_success());
+            // split_sources has two single-triangle bodies: split exports one
+            // triangle per numbered file, while the single file has both.
+            let (target, triangles) = if split {
+                (dir.0.join("part_02.stl"), 1)
+            } else {
+                (base, 2)
+            };
+            // The untouched previous output still has the one-click path.
+            assert!(ui.quick(&src).is_none());
+            assert!(ui.split_overwrite.is_none() && ui.take_output_stl_success());
+            assert_binary_stl_triangles(&target, triangles);
+
+            std::fs::remove_file(&target).unwrap();
+            std::fs::write(&target, b"externally replaced output").unwrap();
+            assert!(ui.quick(&src).is_none());
+            assert!(
+                ui.split_overwrite.is_some(),
+                "quick must not assume a same-path file is still its own output"
+            );
+            assert_eq!(
+                std::fs::read(&target).unwrap(),
+                b"externally replaced output"
+            );
+            assert!(!ui.take_output_stl_success());
+            ui.approve_split_overwrite(&src);
+            assert!(ui.split_overwrite.is_none() && ui.take_output_stl_success());
+            assert_binary_stl_triangles(&target, triangles);
+            assert!(ui.quick(&src).is_none());
+            assert!(ui.split_overwrite.is_none() && ui.take_output_stl_success());
+        }
+    }
+
+    #[test]
+    fn held_quick_export_shortcut_writes_once_per_fresh_press() {
+        let dir = Temp::new("quick-key-held");
+        let base = dir.0.join("part.stl");
+        let src = split_sources(&dir.0);
+        let mut ui = split_ui();
+        ui.options.split_bodies = false;
+        assert!(ui.pick_request(&src).is_some());
+        ui.finish_picker(&src, &base);
+        assert!(ui.take_output_stl_success());
+        let ctx = egui::Context::default();
+        let modifiers = egui::Modifiers {
+            command: true,
+            ctrl: true,
+            shift: true,
+            ..Default::default()
+        };
+        let key = |key, pressed| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            modifiers,
+            pressed,
+            repeat: false,
+        };
+        let dispatch = |ui: &mut StlExportUi, events| {
+            let mut seen_repeat = false;
+            let mut fired = false;
+            let mut remaining = Vec::new();
+            let _ = ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    modifiers,
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    seen_repeat = ctx.input(|i| {
+                        i.events.iter().any(|event| {
+                            matches!(
+                                event,
+                                egui::Event::Key {
+                                    key: egui::Key::E,
+                                    pressed: true,
+                                    repeat: true,
+                                    ..
+                                }
+                            )
+                        })
+                    });
+                    fired = quick_export_pressed(ctx);
+                    if fired {
+                        assert!(ui.quick(&src).is_none());
+                    }
+                    remaining = ctx.input(|i| i.events.clone());
+                },
+            );
+            (seen_repeat, fired, remaining)
+        };
+        let (repeat, fired, left) = dispatch(&mut ui, vec![key(egui::Key::E, true)]);
+        assert!(!repeat && fired && left.is_empty() && ui.take_output_stl_success());
+        let before = std::fs::read(&base).unwrap();
+        ui.options.scale = 1.5;
+        let (repeat, fired, left) = dispatch(
+            &mut ui,
+            vec![key(egui::Key::E, true), key(egui::Key::F4, true)],
+        );
+        assert!(
+            repeat,
+            "egui must identify the held shortcut before testing the guard"
+        );
+        assert!(
+            !fired,
+            "held Quick Export chord must not dispatch another write"
+        );
+        assert_eq!(
+            left,
+            [key(egui::Key::F4, true)],
+            "consume only the matching keydown"
+        );
+        assert!(!ui.take_output_stl_success());
+        assert_eq!(std::fs::read(&base).unwrap(), before);
+
+        let (repeat, fired, left) = dispatch(
+            &mut ui,
+            vec![key(egui::Key::E, false), key(egui::Key::F4, false)],
+        );
+        assert!(!repeat && !fired);
+        assert_eq!(left, [key(egui::Key::E, false), key(egui::Key::F4, false)]);
+        let (repeat, fired, _) = dispatch(&mut ui, vec![key(egui::Key::E, true)]);
+        assert!(!repeat && fired && ui.take_output_stl_success());
+        assert_ne!(std::fs::read(&base).unwrap(), before);
+    }
+
+    #[test]
+    fn split_export_names_the_one_file_opened_by_slicer() {
+        fn contains(shape: &egui::Shape, expected: &str, clip: egui::Rect) -> bool {
+            match shape {
+                egui::Shape::Text(t) => t.galley.text() == expected && clip.contains(t.pos),
+                egui::Shape::Vec(children) => children.iter().any(|c| contains(c, expected, clip)),
+                _ => false,
+            }
+        }
+
+        for split in [false, true] {
+            let dir = Temp::new(if split {
+                "slicer-scope-split"
+            } else {
+                "slicer-scope-one"
+            });
+            let base = dir.0.join("part.stl");
+            let src = split_sources(&dir.0);
+            let mut ui = split_ui();
+            ui.options.split_bodies = split;
+            assert!(ui.pick_request(&src).is_some());
+            ui.finish_picker(&src, &base);
+            assert!(ui.take_output_stl_success());
+            assert_eq!(ui.last_files.len(), if split { 2 } else { 1 });
+            let files = ui.last_files.clone();
+            let before: Vec<_> = files.iter().map(|f| std::fs::read(f).unwrap()).collect();
+            let ctx = egui::Context::default();
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(460., 700.),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |panel| {
+                        assert!(ui.body(panel, &src).is_none());
+                    });
+                },
+            );
+            let shown = |text| {
+                output
+                    .shapes
+                    .iter()
+                    .any(|s| contains(&s.shape, text, s.clip_rect))
+            };
+            if split {
+                assert!(
+                    shown("選んだファイルをスライサーで開く"),
+                    "split export must disclose the first-only slicer action"
+                );
+                assert!(shown("開くファイル：part_01.stl"));
+                assert!(shown("残り1件は自動で開きません。"));
+                assert!(!shown("スライサーで開く"));
+            } else {
+                assert!(shown("スライサーで開く"));
+                assert!(!shown("選んだファイルをスライサーで開く"));
+            }
+            assert_eq!(ui.last_files, files);
+            assert_eq!(
+                files
+                    .iter()
+                    .map(|f| std::fs::read(f).unwrap())
+                    .collect::<Vec<_>>(),
+                before
+            );
+        }
+    }
+
+    #[test]
+    fn moved_slicer_selection_never_launches_or_falls_back() {
+        let d = Temp::new("slicer-moved-selection");
+        let mut ui = split_ui();
+        let src = split_sources(&d.0);
+        let base = d.0.join("part.stl");
+        assert!(ui.pick_request(&src).is_some());
+        ui.finish_picker(&src, &base);
+        assert!(ui.take_output_stl_success());
+        let paths = ui.last_files.clone();
+        assert_eq!(paths.len(), 2);
+        let first_bytes = std::fs::read(&paths[0]).unwrap();
+        let second_bytes = std::fs::read(&paths[1]).unwrap();
+        let fake_exe = d.0.join("slicer-stub.exe");
+        std::fs::write(&fake_exe, b"never executed").unwrap();
+        ui.stored.slicer_exe = Some(fake_exe.clone());
+        ui.slicer_file_index = 1;
+        let moved = d.0.join("moved-away.stl");
+        std::fs::rename(&paths[1], &moved).unwrap();
+        let called = std::cell::Cell::new(false);
+        assert!(
+            ui.open_slicer_with(&src, |_, _| {
+                called.set(true);
+                Ok(())
+            })
+            .is_none()
+        );
+        assert!(
+            !called.get(),
+            "missing selected export must not reach the launcher"
+        );
+        let (message, is_error) = ui.take_notice().unwrap();
+        assert!(is_error && message.contains(&display_name(&paths[1])));
+        assert_eq!(ui.last_files, paths);
+        assert_eq!(std::fs::read(&paths[0]).unwrap(), first_bytes);
+        assert_eq!(std::fs::read(&moved).unwrap(), second_bytes);
+        // Positive control: restoring the same path sends only the second file.
+        std::fs::rename(&moved, &paths[1]).unwrap();
+        assert!(
+            ui.open_slicer_with(&src, |exe, selected| {
+                assert_eq!(exe, fake_exe);
+                assert_eq!(selected, paths[1]);
+                called.set(true);
+                Ok(())
+            })
+            .is_none()
+        );
+        assert!(called.get());
+    }
+
+    #[test]
+    fn split_slicer_selector_can_choose_second_export_without_writing() {
+        fn find(shape: &egui::Shape, label: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    Some(shape.visual_bounding_rect().center())
+                }
+                egui::Shape::Vec(children) => children.iter().find_map(|child| find(child, label)),
+                _ => None,
+            }
+        }
+        let d = Temp::new("slicer-second-output");
+        let mut ui = split_ui();
+        let src = split_sources(&d.0);
+        let base = d.0.join("part.stl");
+        assert!(ui.pick_request(&src).is_some());
+        ui.finish_picker(&src, &base);
+        assert!(ui.take_output_stl_success());
+        let paths = ui.last_files.clone();
+        assert_eq!(paths.len(), 2);
+        let before = paths
+            .iter()
+            .map(std::fs::read)
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let ctx = egui::Context::default();
+        ctx.style_mut(|s| s.animation_time = 0.);
+        let frame = |ui: &mut StlExportUi, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(550., 750.),
+                    )),
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |p| {
+                        assert!(ui.body(p, &src).is_none());
+                    });
+                },
+            )
+        };
+        let locate = |frame: &egui::FullOutput, label: &str| {
+            frame.shapes.iter().find_map(|shape| {
+                find(&shape.shape, label).filter(|p| shape.clip_rect.contains(*p))
+            })
+        };
+        let click = |ui: &mut StlExportUi, at| {
+            let mouse = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let _ = frame(ui, vec![egui::Event::PointerMoved(at), mouse(true)]);
+            frame(ui, vec![mouse(false)])
+        };
+        let initial = frame(&mut ui, vec![]);
+        let selector = locate(&initial, "part_01.stl")
+            .expect("a visible slicer-file selector must offer the current split output");
+        let _ = click(&mut ui, selector);
+        let menu = frame(&mut ui, vec![]);
+        let next = locate(&menu, "part_02.stl").expect("second result must be a real menu option");
+        let _ = click(&mut ui, next);
+        let final_ui = frame(&mut ui, vec![]);
+        assert!(
+            locate(&final_ui, "開くファイル：part_02.stl").is_some(),
+            "only the chosen path is the indicated launch target"
+        );
+        assert!(locate(&final_ui, "残り1件は自動で開きません。").is_some());
+        assert_eq!(ui.last_files, paths);
+        assert_eq!(
+            paths
+                .iter()
+                .map(std::fs::read)
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap(),
+            before
+        );
+        assert!(!ui.take_output_stl_success());
+        assert_eq!(
+            ui.slicer_target(),
+            Some(paths[1].as_path()),
+            "the existing launch path must use the selected receipt"
+        );
+        ui.observe_exported_files(paths.clone());
+        assert_eq!(
+            ui.slicer_target(),
+            Some(paths[1].as_path()),
+            "observing the same output list preserves selection"
+        );
+        ui.observe_exported_files(vec![paths[0].clone()]);
+        assert_eq!(
+            ui.slicer_target(),
+            Some(paths[0].as_path()),
+            "a changed output list resets selection"
+        );
+        ui.project_changed();
+        assert!(ui.slicer_target().is_none());
     }
 
     #[test]
