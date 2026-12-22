@@ -89,7 +89,7 @@ fn canonical_parent(path: &Path) -> Option<PathBuf> {
 
 /// A manually retained copy must not become a managed rotation/checkpoint
 /// merely because its chosen filename was not occupied at publication time.
-fn managed_destination(destination: &Path) -> bool {
+pub(super) fn managed_destination(destination: &Path) -> bool {
     let Some(parent) = canonical_parent(destination) else {
         return false;
     };

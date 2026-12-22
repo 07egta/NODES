@@ -1303,6 +1303,13 @@ impl NodesApp {
     }
 
     fn save_copy_to(&mut self, path: PathBuf) -> bool {
+        if manual_backup::managed_destination(&path) {
+            self.notify(
+                "自動管理されるバックアップ先には作品コピーを保存できません。別の場所を選んでください。",
+                true,
+            );
+            return false;
+        }
         // Do not let a copy overwrite the currently edited document, even if
         // it was reached through a different spelling or a directory symlink.
         if self
