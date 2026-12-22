@@ -1211,6 +1211,17 @@ impl Viewport {
         self.refresh_section();
         let rect = ui.available_rect_before_wrap();
         if rect.width() < 2.0 || rect.height() < 2.0 {
+            // A temporarily collapsed pane still observes real focus loss.
+            // Don't discard a completed measurement or an ordinary resize.
+            if ui.input(|i| {
+                !i.focused
+                    || i.events
+                        .iter()
+                        .any(|event| matches!(event, egui::Event::WindowFocused(false)))
+            }) {
+                self.precision_measure
+                    .validate_capture(self.generation, false);
+            }
             self.hover.0 = None;
             self.empty_box_press = None;
             self.box_drag = None;
@@ -4654,6 +4665,92 @@ mod box_select_gesture_tests {
         assert_eq!(fixture.picked, Some(POINT_NODE));
     }
 
+    #[test]
+    fn collapsed_window_focus_loss_does_not_finish_an_old_measurement_on_restore() {
+        let none = egui::Modifiers::NONE;
+        let seeded = || {
+            let mut fixture = BoxGestureFixture::new();
+            fixture.view.snap.enable_for_test();
+            fixture.view.precision_measure.begin_capture();
+            fixture.press(fixture.point, none);
+            fixture.release(fixture.point, none);
+            assert!(fixture.view.precision_measure.capturing());
+            assert!(fixture.view.precision_measure.captured_value().is_none());
+            assert!(fixture.picked.is_none());
+            fixture
+        };
+        let click_second = |fixture: &mut BoxGestureFixture| {
+            let second = fixture.view.test_project([60., 0., 0.]).unwrap();
+            fixture.press(second, none);
+            fixture.release(second, none);
+        };
+
+        // The same real focus loss already cancels a measurement in a drawable pane.
+        let mut visible_blur = seeded();
+        visible_blur.frame_in(
+            [800., 600.],
+            false,
+            none,
+            vec![egui::Event::WindowFocused(false)],
+        );
+        assert!(visible_blur.view.test_viewport_rect().is_some());
+        assert!(!visible_blur.view.precision_measure.capturing());
+
+        // A resize alone is not loss of focus; it must not discard the first point.
+        let mut benign = seeded();
+        let generation = benign.view.generation;
+        benign.frame_in([1., 1.], true, none, vec![]);
+        assert!(benign.view.test_viewport_rect().is_none());
+        benign.frame(none, vec![]);
+        assert_eq!(benign.view.generation, generation);
+        click_second(&mut benign);
+        assert_eq!(benign.view.precision_measure.captured_value(), Some(60.));
+
+        // Do not clear a completed result on blur, whether the pane is visible or not.
+        benign.frame_in(
+            [1., 1.],
+            false,
+            none,
+            vec![egui::Event::WindowFocused(false)],
+        );
+        assert!(benign.view.test_viewport_rect().is_none());
+        benign.frame(none, vec![egui::Event::WindowFocused(true)]);
+        assert_eq!(benign.view.generation, generation);
+        assert_eq!(benign.view.precision_measure.captured_value(), Some(60.));
+
+        let mut collapsed_blur = seeded();
+        let generation = collapsed_blur.view.generation;
+        collapsed_blur.frame_in(
+            [1., 1.],
+            false,
+            none,
+            vec![egui::Event::WindowFocused(false)],
+        );
+        assert!(collapsed_blur.view.test_viewport_rect().is_none());
+        collapsed_blur.frame(none, vec![egui::Event::WindowFocused(true)]);
+        assert!(collapsed_blur.view.test_viewport_rect().is_some());
+        assert_eq!(collapsed_blur.view.generation, generation);
+        let capture_survived = collapsed_blur.view.precision_measure.capturing();
+        click_second(&mut collapsed_blur);
+        assert_eq!(
+            collapsed_blur.view.precision_measure.captured_value(),
+            None,
+            "a focus loss while collapsed left a stale measurement endpoint active on restore"
+        );
+        assert!(!capture_survived);
+
+        // The cancellation doesn't disable subsequent deliberate measurements.
+        collapsed_blur.view.precision_measure.begin_capture();
+        let first = collapsed_blur.view.test_project([0., 0., 0.]).unwrap();
+        collapsed_blur.press(first, none);
+        collapsed_blur.release(first, none);
+        click_second(&mut collapsed_blur);
+        assert_eq!(
+            collapsed_blur.view.precision_measure.captured_value(),
+            Some(60.)
+        );
+    }
+
     impl BoxGestureFixture {
         fn new() -> Self {
             let items = vec![
@@ -4693,11 +4790,22 @@ mod box_select_gesture_tests {
         }
 
         fn frame(&mut self, modifiers: egui::Modifiers, events: Vec<egui::Event>) {
+            self.frame_in([800., 600.], true, modifiers, events);
+        }
+
+        fn frame_in(
+            &mut self,
+            size: [f32; 2],
+            focused: bool,
+            modifiers: egui::Modifiers,
+            events: Vec<egui::Event>,
+        ) {
             self.time += 1.0 / 60.0;
             let _ = self.ctx.run(
                 egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 600.))),
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(size[0], size[1]))),
                     time: Some(self.time),
+                    focused,
                     modifiers,
                     events,
                     ..Default::default()
