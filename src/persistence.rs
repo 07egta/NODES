@@ -1200,6 +1200,7 @@ fn lock_conflict_error() -> io::Error {
 /// dead lease on the same host is recovered under an atomic recovery guard,
 /// while a live, foreign-host, reused-PID-ambiguous or legacy/corrupt lease is
 /// never removed automatically.
+#[derive(Debug)]
 struct SaveLease(PathBuf, SaveLockOwner);
 
 impl SaveLease {
