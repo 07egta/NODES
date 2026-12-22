@@ -804,28 +804,37 @@ impl RecoverySlot {
     /// abandoned because they could not be replaced are this session's own
     /// and are removed only here, after the saved document is safely on disk.
     pub fn clear(self) -> Result<(), String> {
-        let mut files = Vec::new();
-        for snapshot in std::iter::once(&self.path).chain(&self.abandoned) {
-            let fallback = snapshot.with_file_name("previous.morph");
-            files.push(recovery_checksum_path(snapshot));
-            files.push(recovery_checksum_path(&fallback));
-            files.push(snapshot.clone());
-            files.push(fallback);
-        }
+        self.clear_with_remove_file(|path| fs::remove_file(path))
+    }
+
+    fn clear_with_remove_file(
+        self,
+        mut remove_file: impl FnMut(&Path) -> std::io::Result<()>,
+    ) -> Result<(), String> {
         let mut directories = BTreeSet::new();
-        for path in &files {
-            if let Some(directory) = path.parent() {
+        let mut first_error = None;
+        let mut remember_error = |error: std::io::Error| {
+            first_error
+                .get_or_insert_with(|| format!("復旧ファイルを削除できませんでした: {error}"));
+        };
+        for snapshot in std::iter::once(&self.path).chain(&self.abandoned) {
+            if let Some(directory) = snapshot.parent() {
                 directories.insert(directory.to_path_buf());
             }
-        }
-        let mut first_error = None;
-        for path in files {
-            match fs::remove_file(path) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => {
-                    first_error
-                        .get_or_insert_with(|| format!("復旧ファイルを削除できませんでした: {e}"));
+            let fallback = snapshot.with_file_name("previous.morph");
+            for path in [snapshot.as_path(), fallback.as_path()] {
+                // A surviving payload still needs its checksum. Continue
+                // cleaning unrelated generations after any unlink failure.
+                if let Err(error) = remove_file(path)
+                    && error.kind() != std::io::ErrorKind::NotFound
+                {
+                    remember_error(error);
+                    continue;
+                }
+                if let Err(error) = remove_file(&recovery_checksum_path(path))
+                    && error.kind() != std::io::ErrorKind::NotFound
+                {
+                    remember_error(error);
                 }
             }
         }
@@ -2037,6 +2046,158 @@ mod manual_save_interruption_regression {
 #[cfg(test)]
 mod atomic_save_regression {
     use super::*;
+
+    struct CleanupScratch(PathBuf);
+
+    impl CleanupScratch {
+        fn new() -> Self {
+            let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+            let directory = std::env::temp_dir().join(format!(
+                "nodes-recovery-cleanup-injection-{}-{sequence}",
+                std::process::id()
+            ));
+            fs::create_dir(&directory).unwrap();
+            Self(directory)
+        }
+    }
+
+    impl Drop for CleanupScratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn recovery_cleanup_retains_checksum_if_its_payload_unlink_is_denied() {
+        for deny_latest in [true, false] {
+            let root = CleanupScratch::new();
+            let legacy = root.0.join("recovery.morph");
+            let slot = RecoverySlot::new(&legacy).unwrap();
+            let unrelated = RecoverySlot::new(&legacy).unwrap();
+            let first = Project::new("Older recovery", Graph::default());
+            let second = Project::new("Newer recovery", Graph::default());
+            slot.save(&first).unwrap();
+            slot.save(&second).unwrap();
+            unrelated.save(&first).unwrap();
+            let latest = slot.path().to_path_buf();
+            let fallback = latest.with_file_name("previous.morph");
+            let (blocked, removable, expected) = if deny_latest {
+                (latest, fallback, &second)
+            } else {
+                (fallback, latest, &first)
+            };
+            assert_eq!(load_recovery(&blocked).unwrap(), *expected);
+            let blocked_checksum = recovery_checksum_path(&blocked);
+            let removable_checksum = recovery_checksum_path(&removable);
+            let prior_bytes = fs::read(&blocked).unwrap();
+            let prior_checksum = fs::read(&blocked_checksum).unwrap();
+            assert!(removable_checksum.is_file());
+            let leftover = blocked.with_file_name(".morphlet-abandoned.tmp");
+            fs::write(&leftover, b"unfinished unrelated staging").unwrap();
+
+            let mut injected = 0;
+            let error = slot
+                .clear_with_remove_file(|path| {
+                    if path == blocked {
+                        injected += 1;
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::PermissionDenied,
+                            "injected recovery payload unlink denial",
+                        ));
+                    }
+                    fs::remove_file(path)
+                })
+                .unwrap_err();
+            assert_eq!(injected, 1);
+            assert!(error.contains("injected recovery payload unlink denial"));
+            assert!(!removable.exists() && !removable_checksum.exists());
+            assert_eq!(load_recovery(unrelated.path()).unwrap(), first);
+            assert_eq!(fs::read(leftover).unwrap(), b"unfinished unrelated staging");
+            assert_eq!(fs::read(&blocked).unwrap(), prior_bytes);
+            assert!(
+                blocked_checksum.is_file(),
+                "cleanup removed the checksum of a recovery payload it could not unlink"
+            );
+            assert_eq!(fs::read(&blocked_checksum).unwrap(), prior_checksum);
+            assert_eq!(load_recovery(&blocked).unwrap(), *expected);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_sharing_violation_retains_locked_recovery_payload_and_checksum() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        for deny_latest in [true, false] {
+            let root = CleanupScratch::new();
+            let legacy = root.0.join("recovery.morph");
+            let slot = RecoverySlot::new(&legacy).unwrap();
+            let unrelated = RecoverySlot::new(&legacy).unwrap();
+            let first = Project::new("Older recovery", Graph::default());
+            let second = Project::new("Newer recovery", Graph::default());
+            slot.save(&first).unwrap();
+            slot.save(&second).unwrap();
+            unrelated.save(&first).unwrap();
+            let latest = slot.path().to_path_buf();
+            let fallback = latest.with_file_name("previous.morph");
+            let (blocked, removable, expected) = if deny_latest {
+                (latest, fallback, &second)
+            } else {
+                (fallback, latest, &first)
+            };
+            assert_eq!(load_recovery(&blocked).unwrap(), *expected);
+            let blocked_checksum = recovery_checksum_path(&blocked);
+            let removable_checksum = recovery_checksum_path(&removable);
+            let prior_bytes = fs::read(&blocked).unwrap();
+            let prior_checksum = fs::read(&blocked_checksum).unwrap();
+            assert!(removable_checksum.is_file());
+            let leftover = blocked.with_file_name(".morphlet-abandoned.tmp");
+            fs::write(&leftover, b"unfinished unrelated staging").unwrap();
+
+            // Permit reads and writes, but not deletion or replacement while
+            // the handle is open, so production clear meets a real sharing violation.
+            let lock = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0x0000_0003) // FILE_SHARE_READ | FILE_SHARE_WRITE
+                .open(&blocked)
+                .unwrap();
+            let probe = fs::OpenOptions::new()
+                .access_mode(0x0001_0000) // DELETE
+                .share_mode(0x0000_0007)
+                .open(&blocked)
+                .expect_err("the open handle must prevent DELETE access");
+            assert_eq!(probe.raw_os_error(), Some(32)); // ERROR_SHARING_VIOLATION
+
+            let error = slot.clear().unwrap_err();
+            assert!(error.contains("復旧ファイルを削除できませんでした"));
+            assert!(!removable.exists() && !removable_checksum.exists());
+            assert_eq!(load_recovery(unrelated.path()).unwrap(), first);
+            assert_eq!(fs::read(leftover).unwrap(), b"unfinished unrelated staging");
+            assert_eq!(fs::read(&blocked).unwrap(), prior_bytes);
+            assert!(
+                blocked_checksum.is_file(),
+                "cleanup removed the checksum of a locked recovery payload"
+            );
+            assert_eq!(fs::read(&blocked_checksum).unwrap(), prior_checksum);
+            assert_eq!(load_recovery(&blocked).unwrap(), *expected);
+            drop(lock);
+        }
+    }
+
+    #[test]
+    fn recovery_cleanup_removes_an_orphaned_checksum_when_payload_is_already_absent() {
+        let root = CleanupScratch::new();
+        let slot = RecoverySlot::new(&root.0.join("recovery.morph")).unwrap();
+        slot.save(&Project::new("Cleanup orphan", Graph::default()))
+            .unwrap();
+        let payload = slot.path().to_path_buf();
+        let checksum = recovery_checksum_path(&payload);
+        assert!(checksum.is_file());
+        fs::remove_file(&payload).unwrap();
+        slot.clear().unwrap();
+        assert!(!checksum.exists());
+        assert!(!payload.parent().unwrap().exists());
+    }
 
     #[test]
     fn recovered_copy_write_failure_and_late_collision_preserve_files() {
