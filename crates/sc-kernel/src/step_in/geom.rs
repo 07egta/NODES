@@ -423,6 +423,69 @@ fn bspline_curve(cx: &Ctx, e: &Entity) -> R<CurveGeo> {
     }
 }
 
+fn polyline_points(cx: &Ctx, p: &[Param], limit: usize) -> R<Vec<mt::Point3>> {
+    let ids = p.get(1).and_then(Param::as_list).ok_or("POLYLINE without points")?;
+    if !(2..=limit).contains(&ids.len()) {
+        return Err("polyline point count".into());
+    }
+    ids.iter().map(|c| point(cx, c.as_ref_id().ok_or("bad polyline point")?)).collect()
+}
+
+fn linear_spline(pts: Vec<mt::Point3>) -> R<CurveGeo> {
+    let mut knots = vec![0.0];
+    knots.extend((0..pts.len()).map(|i| i as f64));
+    knots.push((pts.len() - 1) as f64);
+    let curve = mt::BSplineCurve::try_new(mt::KnotVec::from(knots), pts).map_err(|e| format!("polyline: {e}"))?;
+    Ok(CurveGeo::BSpline(curve))
+}
+
+/// An exact limited subset of STEP composites: open chains of bounded POLYLINEs.
+/// The degree-one spline preserves the segment corners and accumulated interval
+/// lengths. Decline higher-order continuity, near joins and non-polyline parents
+/// rather than silently replacing pieces, moving points or bridging gaps.
+fn composite_polyline(cx: &Ctx, p: &[Param]) -> R<CurveGeo> {
+    const MAX_COMPOSITE_SEGMENTS: usize = 1024;
+    const MAX_COMPOSITE_POINTS: usize = 16_384;
+    let segments = p.get(1).and_then(Param::as_list).ok_or("COMPOSITE_CURVE without segments")?;
+    if !(1..=MAX_COMPOSITE_SEGMENTS).contains(&segments.len()) {
+        return Err("COMPOSITE_CURVE segment count".into());
+    }
+    let mut joined = Vec::new();
+    for (i, segment) in segments.iter().enumerate() {
+        let seg = entity(cx, segment.as_ref_id().ok_or("COMPOSITE_CURVE segment reference")?)?;
+        if seg.is_complex() || seg.name() != "COMPOSITE_CURVE_SEGMENT" {
+            return Err("unsupported COMPOSITE_CURVE segment type".into());
+        }
+        let seg = seg.params();
+        let expected = if i + 1 == segments.len() { "DISCONTINUOUS" } else { "CONTINUOUS" };
+        if seg.first().and_then(Param::as_enum) != Some(expected) {
+            return Err("unsupported COMPOSITE_CURVE transition in open polyline chain".into());
+        }
+        let sense = seg.get(1).and_then(Param::as_bool).ok_or("COMPOSITE_CURVE segment sense")?;
+        let parent = entity(cx, seg.get(2).and_then(Param::as_ref_id).ok_or("COMPOSITE_CURVE parent reference")?)?;
+        if parent.is_complex() || parent.name() != "POLYLINE" {
+            return Err("COMPOSITE_CURVE requires bounded POLYLINE parents".into());
+        }
+        let skip = usize::from(!joined.is_empty());
+        let budget = MAX_COMPOSITE_POINTS - joined.len() + skip;
+        let mut segment = polyline_points(cx, parent.params(), budget)?;
+        if !sense {
+            segment.reverse();
+        }
+        if segment.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err("COMPOSITE_CURVE has a zero-length POLYLINE segment".into());
+        }
+        if joined.last().is_some_and(|end| *end != segment[0]) {
+            return Err("COMPOSITE_CURVE segment endpoints are not coincident".into());
+        }
+        joined.extend(segment.into_iter().skip(skip));
+    }
+    if joined.first() == joined.last() {
+        return Err("closed COMPOSITE_CURVE is outside the open polyline subset".into());
+    }
+    linear_spline(joined)
+}
+
 /// A STEP curve entity (unbounded or bounded).
 pub(crate) fn curve(cx: &Ctx, id: u64, depth: usize) -> R<CurveGeo> {
     if depth > MAX_GEOM_DEPTH {
@@ -473,22 +536,8 @@ pub(crate) fn curve(cx: &Ctx, id: u64, depth: usize) -> R<CurveGeo> {
             Ok(CurveGeo::Parabola { f, focal })
         }
         "B_SPLINE_CURVE_WITH_KNOTS" | "BEZIER_CURVE" | "UNIFORM_CURVE" | "QUASI_UNIFORM_CURVE" => bspline_curve(cx, e),
-        "POLYLINE" => {
-            let pts: Vec<mt::Point3> = p
-                .get(1)
-                .and_then(Param::as_list)
-                .ok_or("POLYLINE without points")?
-                .iter()
-                .map(|c| point(cx, c.as_ref_id().ok_or("bad polyline point")?))
-                .collect::<R<_>>()?;
-            if pts.len() < 2 || pts.len() > MAX_CTRL {
-                return Err("polyline point count".into());
-            }
-            let mut k = vec![0.0];
-            k.extend((0..pts.len()).map(|i| i as f64));
-            k.push((pts.len() - 1) as f64);
-            Ok(CurveGeo::BSpline(mt::BSplineCurve::try_new(mt::KnotVec::from(k), pts).map_err(|e| format!("polyline: {e}"))?))
-        }
+        "POLYLINE" => linear_spline(polyline_points(cx, p, MAX_CTRL)?),
+        "COMPOSITE_CURVE" => composite_polyline(cx, p),
         "TRIMMED_CURVE" => trimmed_curve(cx, p, depth),
         "SURFACE_CURVE" | "SEAM_CURVE" | "INTERSECTION_CURVE" | "BOUNDED_SURFACE_CURVE" => {
             curve(cx, p.get(1).and_then(Param::as_ref_id).ok_or("surface curve without 3D curve")?, depth + 1)
@@ -525,8 +574,30 @@ fn conic_trim_angle(cx: &Ctx, trim: Option<&Param>, master: &str, f: &Frame, a: 
     if master == "CARTESIAN" { cartesian.or(angle) } else { angle.or(cartesian) }.ok_or_else(|| "conic trimming information missing".into())
 }
 
+/// Recognize the newly supported composite even through STEP's 3D-curve
+/// aliases. Older non-composite trim behavior is unchanged. The same geometric
+/// nesting cap bounds the walk; the curve reader handles malformed references.
+fn composite_basis(cx: &Ctx, mut id: u64) -> bool {
+    for _ in 0..=MAX_GEOM_DEPTH {
+        let Some(e) = cx.ex.get(id) else { return false };
+        match e.name() {
+            "COMPOSITE_CURVE" => return true,
+            "TRIMMED_CURVE" | "SURFACE_CURVE" | "SEAM_CURVE" | "INTERSECTION_CURVE" | "BOUNDED_SURFACE_CURVE" => {
+                let Some(next) = e.params().get(1).and_then(Param::as_ref_id) else { return false };
+                id = next;
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
 fn trimmed_curve(cx: &Ctx, p: &[Param], depth: usize) -> R<CurveGeo> {
-    let basis = curve(cx, p.get(1).and_then(Param::as_ref_id).ok_or("TRIMMED_CURVE without basis")?, depth + 1)?;
+    let basis_id = p.get(1).and_then(Param::as_ref_id).ok_or("TRIMMED_CURVE without basis")?;
+    if composite_basis(cx, basis_id) {
+        return Err("TRIMMED_CURVE on a composite polyline is unsupported".into());
+    }
+    let basis = curve(cx, basis_id, depth + 1)?;
     // This slice covers circle/ellipse only. In particular, do not map spline
     // parameter values to conic angles or alter existing non-conic behavior.
     let CurveGeo::Conic { f, a, b } = basis else {
@@ -1022,6 +1093,49 @@ fn revolved_line(p: mt::Point3, d: mt::Vector3, o: mt::Point3, axis: mt::Vector3
         let v = q - o;
         v - axis * v.dot(axis)
     };
+    // A genuinely skew generator has no common meridian plane with the
+    // revolution axis, and never crosses that axis. Rotation preserves height,
+    // so use the axial component to recover its parameter instead.
+    let cross = d.cross(axis);
+    let perpendicular = cross.magnitude();
+    let height = d.dot(axis);
+    let origin = p - o;
+    let skew_distance = origin.dot(cross).abs();
+    if height.abs() > 1e-12 && perpendicular > 1e-12 && skew_distance > perpendicular * (1e-10 + origin.magnitude() * (32.0 * f64::EPSILON)) {
+        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        for q in extent {
+            let t = (q - p).dot(axis) / height;
+            lo = lo.min(t);
+            hi = hi.max(t);
+        }
+        if !(lo.is_finite() && hi.is_finite()) {
+            return Err("surface of revolution without extent".into());
+        }
+        let m = (hi - lo) * 0.02 + 1e-6;
+        return Ok(mt::Curve::Line(mt::Line(p + d * (lo - m), p + d * (hi + m))));
+    }
+    // A horizontal offset line has two branches at a given radius. Keep
+    // the branch along the authored direction from its closest point to
+    // the axis. Using the meridian projection here would bound a different
+    // set of radii, and crossing the closest point would fold the surface.
+    if height == 0.0 && perpendicular > 1e-12 && skew_distance > perpendicular * (1e-10 + origin.magnitude() * (32.0 * f64::EPSILON)) {
+        let minimum_radius = skew_distance / perpendicular;
+        let closest = -radial(p).dot(d) / perpendicular.powi(2);
+        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        for point in extent {
+            let radius = radial(*point).magnitude();
+            let radial_distance = ((radius - minimum_radius).max(0.0) * (radius + minimum_radius)).sqrt() / perpendicular;
+            lo = lo.min(radial_distance);
+            hi = hi.max(radial_distance);
+        }
+        if !(lo.is_finite() && hi.is_finite() && closest.is_finite()) {
+            return Err("surface of revolution without extent".into());
+        }
+        let margin = (hi - lo) * 0.02 + 1e-6;
+        let lo = (lo - margin).max(0.0);
+        let hi = hi + margin;
+        return Ok(mt::Curve::Line(mt::Line(p + d * (closest + lo), p + d * (closest + hi))));
+    }
     // The meridian half-plane of the profile.
     let e = {
         let r = radial(p);
@@ -1311,7 +1425,11 @@ pub(crate) fn surface(cx: &Ctx, id: u64, extent: &[mt::Point3], seam: &[mt::Poin
         }
         "B_SPLINE_SURFACE_WITH_KNOTS" | "BEZIER_SURFACE" | "UNIFORM_SURFACE" | "QUASI_UNIFORM_SURFACE" => bspline_surface(cx, e).map(flip),
         "SURFACE_OF_REVOLUTION" => {
-            let g = curve(cx, p.get(1).and_then(Param::as_ref_id).ok_or("revolution without profile")?, depth + 1)?;
+            let profile_id = p.get(1).and_then(Param::as_ref_id).ok_or("revolution without profile")?;
+            if composite_basis(cx, profile_id) {
+                return Err("composite polyline profiles are unsupported outside EDGE_CURVE".into());
+            }
+            let g = curve(cx, profile_id, depth + 1)?;
             let (o, axis) = axis1(cx, p.get(2).and_then(Param::as_ref_id).ok_or("revolution without axis")?)?;
             let profile = match &g {
                 CurveGeo::Line { p, d } => revolved_line(*p, *d, o, axis, extent)?,
@@ -1323,7 +1441,11 @@ pub(crate) fn surface(cx: &Ctx, id: u64, extent: &[mt::Point3], seam: &[mt::Poin
             Ok(revolved(profile, o, -axis * sign))
         }
         "SURFACE_OF_LINEAR_EXTRUSION" => {
-            let g = curve(cx, p.get(1).and_then(Param::as_ref_id).ok_or("extrusion without profile")?, depth + 1)?;
+            let profile_id = p.get(1).and_then(Param::as_ref_id).ok_or("extrusion without profile")?;
+            if composite_basis(cx, profile_id) {
+                return Err("composite polyline profiles are unsupported outside EDGE_CURVE".into());
+            }
+            let g = curve(cx, profile_id, depth + 1)?;
             let (_, v) = ent_of(cx, p.get(2), "extrusion vector")?;
             let d = direction(cx, v.params().get(1).and_then(Param::as_ref_id).ok_or("VECTOR without direction")?)?;
             let profile = match &g {

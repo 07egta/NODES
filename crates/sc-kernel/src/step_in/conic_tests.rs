@@ -350,6 +350,903 @@ fn reversed_trim_behind_surface_curve_keeps_closed_cone_piece() {
 }
 
 #[test]
+fn skew_revolved_line_carrier_contains_hyperboloid_trim() {
+    use mt::ParametricSurface;
+    for axial_sign in [1.0, -1.0] {
+        let text = format!(
+            "{HEAD}
+#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=DIRECTION('',(0.,0.,1.));
+#3=AXIS1_PLACEMENT('',#1,#2);
+#4=CARTESIAN_POINT('',(5.,0.,0.));
+#5=DIRECTION('',(0.,1.,{axial_sign:.1}));
+#6=VECTOR('',#5,1.);
+#7=LINE('',#4,#6);
+#8=SURFACE_OF_REVOLUTION('',#7,#3);
+{TAIL}"
+        );
+        let z = |height| height * axial_sign;
+        let extent = [
+            mt::Point3::new(5.0, 10.0, z(10.0)),
+            mt::Point3::new(-10.0, 5.0, z(10.0)),
+            mt::Point3::new(5.0, 12.0, z(12.0)),
+            mt::Point3::new(-12.0, 5.0, z(12.0)),
+        ];
+        let ex = p21::parse(&text).unwrap();
+        let cx = Ctx { ex: &ex, len: 1.0, ang: 1.0, tol: 1e-6, snap: 1e-6 };
+        let surface = geom::surface(&cx, 8, &extent, &[], true, 0).unwrap();
+        let low = surface.subs(0., 0.).z * axial_sign;
+        let high = surface.subs(1., 0.).z * axial_sign;
+        assert!(low < 10.0 && high > 12.0 && high - low < 2.1, "carrier must bound skew generator heights 10..12: found {low}..{high}");
+        for u in [0., 0.25, 0.5, 0.75, 1.] {
+            for angle in [0., FRAC_PI_4, 2. * FRAC_PI_4] {
+                let p = surface.subs(u, angle);
+                assert!((p.x * p.x + p.y * p.y - p.z * p.z - 25.).abs() < 1e-10, "rotating a skew straight line must remain on its hyperboloid");
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum QuarterFrame {
+    Canonical,
+    Tilted,
+}
+
+impl QuarterFrame {
+    fn direction(self, v: solidcraft_geom::Vec3) -> solidcraft_geom::Vec3 {
+        use solidcraft_geom::Vec3;
+        match self {
+            Self::Canonical => v,
+            Self::Tilted => Vec3::new(0.6 * v.x + 0.8 * v.z, v.y, -0.8 * v.x + 0.6 * v.z),
+        }
+    }
+
+    fn point(self, p: solidcraft_geom::Vec3) -> solidcraft_geom::Vec3 {
+        use solidcraft_geom::Vec3;
+        match self {
+            Self::Canonical => p,
+            Self::Tilted => self.direction(p) + Vec3::new(17., -11., 13.),
+        }
+    }
+
+    fn to_local(self, p: solidcraft_geom::Vec3) -> solidcraft_geom::Vec3 {
+        use solidcraft_geom::Vec3;
+        match self {
+            Self::Canonical => p,
+            Self::Tilted => {
+                let q = p - Vec3::new(17., -11., 13.);
+                Vec3::new(0.6 * q.x - 0.8 * q.z, q.y, 0.8 * q.x + 0.6 * q.z)
+            }
+        }
+    }
+}
+
+fn quarter_hyperboloid_step_fixture(frame: QuarterFrame) -> String {
+    use solidcraft_geom::Vec3;
+    let tuple = |v: Vec3| format!("({:.17},{:.17},{:.17})", v.x, v.y, v.z);
+    let p = |x, y, z| tuple(frame.point(Vec3::new(x, y, z)));
+    let d = |x, y, z| tuple(frame.direction(Vec3::new(x, y, z)));
+    let bottom = 125.0_f64.sqrt();
+    format!(
+        "{HEAD}
+#1=CARTESIAN_POINT('',{p1});
+#2=DIRECTION('',{d2});
+#3=AXIS1_PLACEMENT('',#1,#2);
+#4=CARTESIAN_POINT('',{p4});
+#5=DIRECTION('',{d5});
+#6=VECTOR('',#5,1.);
+#7=LINE('',#4,#6);
+#8=SURFACE_OF_REVOLUTION('',#7,#3);
+#10=CARTESIAN_POINT('',{p10});
+#11=CARTESIAN_POINT('',{p11});
+#12=CARTESIAN_POINT('',{p12});
+#13=CARTESIAN_POINT('',{p13});
+#20=VERTEX_POINT('',#10);
+#21=VERTEX_POINT('',#11);
+#22=VERTEX_POINT('',#12);
+#23=VERTEX_POINT('',#13);
+#30=DIRECTION('',{d30});
+#31=DIRECTION('',{d31});
+#32=CARTESIAN_POINT('',{p32});
+#33=CARTESIAN_POINT('',{p33});
+#34=AXIS2_PLACEMENT_3D('',#32,#2,#30);
+#35=AXIS2_PLACEMENT_3D('',#33,#2,#31);
+#36=CIRCLE('',#34,{bottom:.17});
+#37=CIRCLE('',#35,13.);
+#38=DIRECTION('',{d38});
+#39=VECTOR('',#38,1.);
+#40=LINE('',#11,#39);
+#50=EDGE_CURVE('',#20,#21,#36,.T.);
+#51=EDGE_CURVE('',#21,#22,#40,.T.);
+#52=EDGE_CURVE('',#23,#22,#37,.T.);
+#53=EDGE_CURVE('',#20,#23,#7,.T.);
+#60=ORIENTED_EDGE('',*,*,#50,.T.);
+#61=ORIENTED_EDGE('',*,*,#51,.T.);
+#62=ORIENTED_EDGE('',*,*,#52,.F.);
+#63=ORIENTED_EDGE('',*,*,#53,.F.);
+#64=EDGE_LOOP('',(#60,#61,#62,#63));
+#65=FACE_OUTER_BOUND('',#64,.T.);
+#66=ADVANCED_FACE('',(#65),#8,.T.);
+#67=OPEN_SHELL('',(#66));
+#68=SHELL_BASED_SURFACE_MODEL('Ruled quarter',(#67));
+#69=SHAPE_REPRESENTATION('',(#68),#90);
+#90=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#93))GLOBAL_UNIT_ASSIGNED_CONTEXT((#91,#92))REPRESENTATION_CONTEXT('',''));
+#91=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#92=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+#93=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-7),#91,'distance_accuracy_value','');
+{TAIL}",
+        p1 = p(0., 0., 0.),
+        p4 = p(5., 0., 0.),
+        p10 = p(5., 10., 10.),
+        p11 = p(-10., 5., 10.),
+        p12 = p(-12., 5., 12.),
+        p13 = p(5., 12., 12.),
+        p32 = p(0., 0., 10.),
+        p33 = p(0., 0., 12.),
+        d2 = d(0., 0., 1.),
+        d5 = d(0., 1., 1.),
+        d30 = d(5., 10., 0.),
+        d31 = d(5., 12., 0.),
+        d38 = d(-1., 0., 1.),
+    )
+}
+
+#[test]
+fn native_step_quarter_hyperboloid_keeps_open_trim_and_orientation() {
+    let frame = QuarterFrame::Canonical;
+    let doc = step_import(&quarter_hyperboloid_step_fixture(frame)).unwrap();
+    assert_quarter_hyperboloid_open_sheet(&doc, frame);
+}
+
+fn assert_quarter_hyperboloid_open_sheet(doc: &StepImport, frame: QuarterFrame) {
+    assert_quarter_hyperboloid_orientation(doc, frame, 1.);
+}
+
+fn assert_quarter_hyperboloid_orientation(doc: &StepImport, frame: QuarterFrame, sense: f64) {
+    use solidcraft_geom::Vec3;
+    assert!(doc.warnings.is_empty(), "{:?}", doc.warnings);
+    let [sheet] = doc.bodies.as_slice() else { panic!("expected one analytic open shell") };
+    assert!(!sheet.closed && !sheet.body.is_mesh());
+    assert_eq!((sheet.file_faces, sheet.body.face_count()), (1, 1));
+    let mut mesh = sheet.body.display_plan_without_fills(0.02).unwrap().evaluate();
+    for p in &mut mesh.positions {
+        *p = frame.to_local(*p);
+    }
+    assert!(!mesh.triangles.is_empty());
+    let area = mesh.measure().area;
+    let exact = |z: f64| 0.5 * z * (25.0 + 2.0 * z * z).sqrt() + 25.0 / (2.0 * 2.0_f64.sqrt()) * (2.0_f64.sqrt() * z / 5.0).asinh();
+    let expected = (exact(12.0) - exact(10.0)) * std::f64::consts::FRAC_PI_2;
+    assert!((area - expected).abs() < 0.12, "quarter area {area} vs {expected}");
+    let aabb = mesh.bounds();
+    assert!(aabb.min.dist(Vec3::new(-12.0, 5.0, 10.0)) < 0.04, "{:?}", aabb);
+    assert!(aabb.max.dist(Vec3::new(5.0, 13.0, 12.0)) < 0.04, "{:?}", aabb);
+    for triangle in &mesh.triangles {
+        let [a, b, c] = triangle.map(|i| mesh.positions[i as usize]);
+        let mid = (a + b + c) / 3.0;
+        assert!(sense * (b - a).cross(c - a).dot(Vec3::new(mid.x, mid.y, -mid.z)) > 0.0);
+    }
+    for (phi, expected_hit) in [(-0.1, false), (FRAC_PI_4, true), (std::f64::consts::FRAC_PI_2 + 0.1, false)] {
+        let angle = 11.0_f64.atan2(5.0) + phi;
+        let hit = mesh.raycast(Vec3::new(0.0, 0.0, 11.0), Vec3::new(angle.cos(), angle.sin(), 0.0));
+        assert_eq!(hit.is_some(), expected_hit, "phi={phi}");
+        if let Some((r, _)) = hit {
+            assert!((r - 146.0_f64.sqrt()).abs() < 0.05, "radius={r}");
+        }
+    }
+}
+
+#[test]
+fn native_step_quarter_hyperboloid_file_roundtrip_keeps_open_trim() {
+    roundtrip_quarter_hyperboloid(QuarterFrame::Canonical, false);
+}
+
+#[test]
+fn tilted_step_quarter_hyperboloid_file_roundtrip_keeps_open_trim() {
+    roundtrip_quarter_hyperboloid(QuarterFrame::Tilted, false);
+}
+
+#[test]
+fn reversed_quarter_hyperboloid_open_shell_roundtrip_keeps_inward_winding() {
+    roundtrip_quarter_hyperboloid(QuarterFrame::Canonical, true);
+}
+
+fn quarter_hyperboloid_input(frame: QuarterFrame, inward: bool) -> String {
+    let input = quarter_hyperboloid_step_fixture(frame);
+    if inward {
+        input.replacen(
+            "#68=SHELL_BASED_SURFACE_MODEL('Ruled quarter',(#67));",
+            "#68=SHELL_BASED_SURFACE_MODEL('Ruled quarter',(#70));\n#70=ORIENTED_OPEN_SHELL('',*,#67,.F.);",
+            1,
+        )
+    } else {
+        input
+    }
+}
+
+fn roundtrip_quarter_hyperboloid(frame: QuarterFrame, inward: bool) {
+    use std::fs;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct ScratchFile(PathBuf);
+    impl Drop for ScratchFile {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+
+    let fixture = step_import(&quarter_hyperboloid_input(frame, inward)).unwrap();
+    let sense = if inward { -1. } else { 1. };
+    assert_quarter_hyperboloid_orientation(&fixture, frame, sense);
+    let exported = step_export(&[&fixture.bodies[0].body], "NODES test").expect("export open STEP sheet");
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let path = std::env::temp_dir().join(format!("nodes-skew-sheet-{}-{nonce}.step", std::process::id()));
+    let mut file = fs::File::create_new(&path).unwrap();
+    let path = ScratchFile(path);
+    std::io::Write::write_all(&mut file, exported.as_bytes()).unwrap();
+    drop(file);
+    let bytes = fs::read_to_string(&path.0).unwrap();
+    assert_eq!(bytes, exported);
+    let exchange = p21::parse(&bytes).unwrap();
+    let mut shells = exchange.entities.values().filter(|e| e.name() == "SHELL_BASED_SURFACE_MODEL");
+    let shell = shells.next().expect("written STEP has a shell-based surface model");
+    assert!(shells.next().is_none());
+    let [open] = shell.params()[1].as_list().unwrap() else { panic!("expected a sole emitted shell") };
+    let open = exchange.get(open.as_ref_id().unwrap()).unwrap();
+    assert_eq!(open.name(), "OPEN_SHELL");
+    let [face] = open.params()[1].as_list().unwrap() else { panic!("expected a sole emitted face") };
+    let face = exchange.get(face.as_ref_id().unwrap()).unwrap();
+    assert_eq!(face.name(), "ADVANCED_FACE");
+    let carrier = exchange.get(face.params()[2].as_ref_id().unwrap()).unwrap();
+    assert_eq!(carrier.name(), "SURFACE_OF_REVOLUTION");
+    let generator = exchange.get(carrier.params()[1].as_ref_id().unwrap()).unwrap();
+    assert_eq!(generator.name(), "LINE");
+    let reopened = step_import(&bytes).expect("reopen actual STEP file");
+    assert_quarter_hyperboloid_orientation(&reopened, frame, sense);
+}
+
+#[test]
+#[ignore = "writes the exact STEP exchange files for an independent CAD reader"]
+fn emit_quarter_hyperboloid_step_for_external_reader() {
+    use std::fs;
+    use std::io::Write;
+    use std::path::PathBuf;
+
+    let dir = PathBuf::from(std::env::var_os("NODES_QUARTER_STEP_FIXTURE_DIR").expect("set NODES_QUARTER_STEP_FIXTURE_DIR"));
+    fs::create_dir(&dir).expect("must choose an unused fixture directory");
+    for (name, frame, inward) in
+        [("canonical", QuarterFrame::Canonical, false), ("tilted", QuarterFrame::Tilted, false), ("inward", QuarterFrame::Canonical, true)]
+    {
+        let original = quarter_hyperboloid_input(frame, inward);
+        let doc = step_import(&original).unwrap();
+        assert_quarter_hyperboloid_orientation(&doc, frame, if inward { -1. } else { 1. });
+        let native = step_export(&[&doc.bodies[0].body], "NODES external STEP test").unwrap();
+        for (kind, text) in [("source", original), ("native", native)] {
+            fs::File::create_new(dir.join(format!("{name}-{kind}.step"))).unwrap().write_all(text.as_bytes()).unwrap();
+        }
+    }
+}
+
+fn planar_offset_annulus_step() -> String {
+    format!(
+        "{HEAD}
+#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=DIRECTION('',(0.,0.,1.));
+#3=AXIS1_PLACEMENT('',#1,#2);
+#4=CARTESIAN_POINT('',(5.,0.,3.));
+#5=DIRECTION('',(0.,1.,0.));
+#6=VECTOR('',#5,1.);
+#7=LINE('',#4,#6);
+#8=SURFACE_OF_REVOLUTION('',#7,#3);
+#9=CARTESIAN_POINT('',(0.,0.,3.));
+#10=CARTESIAN_POINT('',(10.,0.,3.));
+#11=CARTESIAN_POINT('',(12.,0.,3.));
+#12=CARTESIAN_POINT('',(0.,12.,3.));
+#13=CARTESIAN_POINT('',(0.,10.,3.));
+#20=VERTEX_POINT('',#10);
+#21=VERTEX_POINT('',#11);
+#22=VERTEX_POINT('',#12);
+#23=VERTEX_POINT('',#13);
+#30=DIRECTION('',(1.,0.,0.));
+#31=AXIS2_PLACEMENT_3D('',#9,#2,#30);
+#32=CIRCLE('',#31,12.);
+#33=CIRCLE('',#31,10.);
+#34=VECTOR('',#30,1.);
+#35=LINE('',#10,#34);
+#36=LINE('',#13,#6);
+#50=EDGE_CURVE('',#20,#21,#35,.T.);
+#51=EDGE_CURVE('',#21,#22,#32,.T.);
+#52=EDGE_CURVE('',#23,#22,#36,.T.);
+#53=EDGE_CURVE('',#20,#23,#33,.T.);
+#60=ORIENTED_EDGE('',*,*,#50,.T.);
+#61=ORIENTED_EDGE('',*,*,#51,.T.);
+#62=ORIENTED_EDGE('',*,*,#52,.F.);
+#63=ORIENTED_EDGE('',*,*,#53,.F.);
+#64=EDGE_LOOP('',(#60,#61,#62,#63));
+#65=FACE_OUTER_BOUND('',#64,.T.);
+#66=ADVANCED_FACE('',(#65),#8,.F.);
+#67=OPEN_SHELL('',(#66));
+#68=SHELL_BASED_SURFACE_MODEL('planar offset revolution',(#67));
+#69=SHAPE_REPRESENTATION('',(#68),#90);
+#90=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#93))GLOBAL_UNIT_ASSIGNED_CONTEXT((#91,#92))REPRESENTATION_CONTEXT('',''));
+#91=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#92=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+#93=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-7),#91,'distance_accuracy_value','');
+{TAIL}"
+    )
+}
+
+#[test]
+fn offset_planar_revolution_carrier_spans_the_authored_radii() {
+    use mt::ParametricSurface;
+    let ex = p21::parse(&planar_offset_annulus_step()).unwrap();
+    let cx = Ctx { ex: &ex, len: 1.0, ang: 1.0, tol: 1e-7, snap: 1e-7 };
+    let extent = [mt::Point3::new(10., 0., 3.), mt::Point3::new(12., 0., 3.), mt::Point3::new(0., 12., 3.), mt::Point3::new(0., 10., 3.)];
+    let carrier = geom::surface(&cx, 8, &extent, &[], false, 0).unwrap();
+    let radial = |u: f64| {
+        let p = carrier.subs(u, 0.);
+        assert!((p.z - 3.0).abs() < 1e-12);
+        p.x.hypot(p.y)
+    };
+    let (lo, hi) = (radial(0.), radial(1.));
+    assert!(lo.min(hi) <= 10. && lo.max(hi) >= 12., "authored radii 10..12 missing from carrier {lo:.10}..{hi:.10}");
+    assert!(lo.min(hi) > 5.0, "carrier must not fold at its tangency");
+}
+
+#[test]
+fn offset_planar_revolution_imports_a_quarter_annular_open_face() {
+    let doc = step_import(&planar_offset_annulus_step()).unwrap();
+    assert_offset_planar_quarter(&doc);
+}
+
+fn assert_offset_planar_quarter(doc: &StepImport) {
+    use solidcraft_geom::Vec3;
+    assert!(doc.warnings.is_empty(), "{:?}", doc.warnings);
+    let [open] = doc.bodies.as_slice() else { panic!("expected sole analytic open shell") };
+    assert!(!open.closed && !open.body.is_mesh());
+    assert_eq!((open.file_faces, open.body.face_count()), (1, 1));
+    let mesh = open.body.display_plan_without_fills(0.02).unwrap().evaluate();
+    let area = mesh.measure().area;
+    assert!((area - 11. * PI).abs() < 0.08, "analytic quarter annulus area: {area}");
+    assert!(mesh.positions.iter().all(|p| (p.z - 3.).abs() < 1e-9));
+    for (angle, radius, expected) in [(FRAC_PI_4, 11., true), (FRAC_PI_4, 9.8, false), (FRAC_PI_4, 12.2, false), (-0.1, 11., false)] {
+        let ray = Vec3::new(radius * angle.cos(), radius * angle.sin(), 1.);
+        assert_eq!(mesh.raycast(ray, Vec3::Z).is_some(), expected, "radius={radius}, angle={angle}");
+    }
+    for t in &mesh.triangles {
+        let [a, b, c] = t.map(|i| mesh.positions[i as usize]);
+        assert!((b - a).cross(c - a).z > 0., "quarter shell must face +Z");
+    }
+}
+
+#[test]
+#[ignore = "writes and reopens the native STEP exchange for an optional external reader"]
+fn emit_offset_planar_quarter_for_external_reader() {
+    use std::fs;
+    use std::io::Write;
+    use std::path::PathBuf;
+
+    let dir = PathBuf::from(std::env::var_os("NODES_OFFSET_ANNULUS_DIR").expect("set NODES_OFFSET_ANNULUS_DIR"));
+    fs::create_dir(&dir).expect("use an unused directory");
+    let doc = step_import(&planar_offset_annulus_step()).unwrap();
+    assert_offset_planar_quarter(&doc);
+    let output = step_export(&[&doc.bodies[0].body], "NODES offset annulus verification").unwrap();
+    let output_path = dir.join("offset-annulus-native.step");
+    fs::File::create_new(&output_path).unwrap().write_all(output.as_bytes()).unwrap();
+    let read = fs::read_to_string(output_path).unwrap();
+    assert_eq!(read, output);
+    let exchange = p21::parse(&read).unwrap();
+    let face = exchange.entities.values().find(|e| e.name() == "ADVANCED_FACE").unwrap();
+    let surface = exchange.get(face.params()[2].as_ref_id().unwrap()).unwrap();
+    assert_eq!(surface.name(), "PLANE", "exported annulus must use its analytic plane");
+    assert_offset_planar_quarter(&step_import(&read).unwrap());
+}
+
+#[test]
+fn offset_annulus_exact_plane_and_one_sided_spline_are_positive_controls() {
+    let raw = planar_offset_annulus_step();
+    let plane = raw.replacen("#8=SURFACE_OF_REVOLUTION('',#7,#3);", "#8=PLANE('',#31);", 1).replacen(
+        "#66=ADVANCED_FACE('',(#65),#8,.F.);",
+        "#66=ADVANCED_FACE('',(#65),#8,.T.);",
+        1,
+    );
+    let one_sided = raw.replacen(
+        "#7=LINE('',#4,#6);",
+        "#7=B_SPLINE_CURVE_WITH_KNOTS('',1,(#71,#72),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);\n#71=CARTESIAN_POINT('',(5.,8.,3.));\n#72=CARTESIAN_POINT('',(5.,12.,3.));",
+        1,
+    );
+    assert_offset_planar_quarter(&step_import(&plane).unwrap());
+    assert_offset_planar_quarter(&step_import(&one_sided).unwrap());
+}
+
+fn offset_planar_annulus_with_window() -> String {
+    planar_offset_annulus_step().replace(
+        "#66=ADVANCED_FACE('',(#65),#8,.F.);",
+        "#100=CARTESIAN_POINT('',(7.5,7.5,3.));
+#101=CARTESIAN_POINT('',(7.5,8.,3.));
+#102=CARTESIAN_POINT('',(8.,8.,3.));
+#103=CARTESIAN_POINT('',(8.,7.5,3.));
+#104=VERTEX_POINT('',#100);
+#105=VERTEX_POINT('',#101);
+#106=VERTEX_POINT('',#102);
+#107=VERTEX_POINT('',#103);
+#108=LINE('',#100,#6);
+#109=LINE('',#101,#34);
+#110=LINE('',#103,#6);
+#111=LINE('',#100,#34);
+#112=EDGE_CURVE('',#104,#105,#108,.T.);
+#113=EDGE_CURVE('',#105,#106,#109,.T.);
+#114=EDGE_CURVE('',#107,#106,#110,.T.);
+#115=EDGE_CURVE('',#104,#107,#111,.T.);
+#116=ORIENTED_EDGE('',*,*,#112,.T.);
+#117=ORIENTED_EDGE('',*,*,#113,.T.);
+#118=ORIENTED_EDGE('',*,*,#114,.F.);
+#119=ORIENTED_EDGE('',*,*,#115,.F.);
+#120=EDGE_LOOP('',(#116,#117,#118,#119));
+#121=FACE_BOUND('',#120,.T.);
+#66=ADVANCED_FACE('',(#65,#121),#8,.F.);",
+    )
+}
+
+fn assert_offset_window(doc: &StepImport) {
+    use solidcraft_geom::Vec3;
+    assert!(doc.warnings.is_empty(), "{:?}", doc.warnings);
+    let [open] = doc.bodies.as_slice() else { panic!("expected one open shell") };
+    assert!(!open.closed && !open.body.is_mesh());
+    assert_eq!((open.file_faces, open.body.face_count()), (1, 1));
+    let mesh = open.body.display_plan_without_fills(0.01).unwrap().evaluate();
+    let area = mesh.measure().area;
+    assert!((area - (11. * PI - 0.25)).abs() < 0.06, "analytic window area: {area}");
+    for (x, y, retained) in [(7.75, 7.75, false), (7.25, 7.75, true), (7.75, 8.25, true), (6.9, 6.9, false), (8.7, 8.7, false)] {
+        let ray = Vec3::new(x, y, 1.);
+        assert_eq!(mesh.raycast(ray, Vec3::Z).is_some(), retained, "({x},{y})");
+    }
+    assert!(mesh.positions.iter().all(|p| (p.z - 3.).abs() < 1e-9));
+    for t in &mesh.triangles {
+        let [a, b, c] = t.map(|i| mesh.positions[i as usize]);
+        assert!((b - a).cross(c - a).z > 0.);
+    }
+}
+
+#[test]
+fn offset_planar_window_survives_saved_step_roundtrip() {
+    let original = step_import(&offset_planar_annulus_with_window()).unwrap();
+    assert_offset_window(&original);
+    let step = step_export(&[&original.bodies[0].body], "NODES offset annulus window").unwrap();
+    let parsed = p21::parse(&step).unwrap();
+    let face = parsed.entities.values().find(|e| e.name() == "ADVANCED_FACE").unwrap();
+    assert_eq!(parsed.get(face.params()[2].as_ref_id().unwrap()).unwrap().name(), "PLANE");
+    assert_eq!(parsed.entities.values().filter(|e| matches!(e.name(), "FACE_OUTER_BOUND" | "FACE_BOUND")).count(), 2);
+    assert_offset_window(&step_import(&step).unwrap());
+    if let Some(path) = std::env::var_os("NODES_OFFSET_WINDOW_STEP") {
+        use std::io::Write;
+        std::fs::File::create_new(&path).unwrap().write_all(step.as_bytes()).unwrap();
+        let persisted = std::fs::read_to_string(path).unwrap();
+        assert_eq!(persisted, step);
+        assert_offset_window(&step_import(&persisted).unwrap());
+    }
+}
+
+#[test]
+fn decreasing_radius_window_exports_an_upward_analytic_plane() {
+    use solidcraft_geom::{
+        Vec3,
+        brep::{Curve, Surface},
+    };
+    let import = step_import(&offset_planar_annulus_with_window()).unwrap();
+    assert_offset_window(&import);
+    let (mut portable, _) = import.bodies[0].body.inspection_topology().unwrap();
+    let [shell] = portable.shells.as_mut_slice() else { panic!("one input shell") };
+    let [face] = shell.faces.as_mut_slice() else { panic!("one input face") };
+    let Surface::PlacedRevolution { profile, origin, axis, .. } = &mut face.surface else {
+        panic!("must exercise the native placed revolution, not an existing plane");
+    };
+    let Curve::Line { start, end } = profile.as_mut() else { panic!("must exercise the linear branch") };
+    let [ox, oy, _] = *origin;
+    let radial = |p: [f64; 3]| (p[0] - ox).hypot(p[1] - oy);
+    assert_eq!(*axis, [0., 0., 1.]);
+    assert!(radial(*end) > radial(*start));
+    std::mem::swap(start, end);
+    face.forward = !face.forward;
+    let expected_surface = face.surface.clone();
+    let expected_forward = face.forward;
+    // Compression can renumber vertices/edges; compare directed physical loops.
+    let endpoints = |shell: &solidcraft_geom::brep::Shell| {
+        shell.faces[0]
+            .loops
+            .iter()
+            .map(|wire| {
+                wire.iter()
+                    .map(|usage| {
+                        let mut edge = shell.edges[usage.edge as usize].vertices;
+                        if !usage.forward {
+                            edge.swap(0, 1);
+                        }
+                        edge.map(|i| shell.vertices[i as usize])
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+    };
+    let expected_loops = endpoints(shell);
+    let body = crate::from_portable_brep(portable).unwrap();
+    let (actual, _) = body.inspection_topology().unwrap();
+    let [actual_shell] = actual.shells.as_slice() else { panic!("one reconstructed shell") };
+    let [actual_face] = actual_shell.faces.as_slice() else { panic!("one reconstructed face") };
+    assert_eq!(actual_face.surface, expected_surface);
+    assert_eq!(actual_face.forward, expected_forward);
+    assert_eq!(endpoints(actual_shell), expected_loops);
+    let mesh = body.display_plan_without_fills(0.01).unwrap().evaluate();
+    assert!((mesh.measure().area - (11. * PI - 0.25)).abs() < 0.06);
+    assert!(mesh.positions.iter().all(|p| (p.z - 3.).abs() < 1e-9));
+    assert!(!mesh.triangles.is_empty());
+    assert!(mesh.triangles.iter().all(|t| {
+        let [a, b, c] = t.map(|i| mesh.positions[i as usize]);
+        (b - a).cross(c - a).z > 0.
+    }));
+    assert!(mesh.raycast(Vec3::new(7.75, 7.75, 1.), Vec3::Z).is_none());
+    assert!(mesh.raycast(Vec3::new(7.25, 7.75, 1.), Vec3::Z).is_some());
+    let step = step_export(&[&body], "NODES decreasing radial planar window").unwrap();
+    let parsed = p21::parse(&step).unwrap();
+    let face = parsed.entities.values().find(|e| e.name() == "ADVANCED_FACE").expect("native emitted face");
+    assert_eq!(parsed.get(face.params()[2].as_ref_id().unwrap()).unwrap().name(), "PLANE");
+    assert_offset_window(&step_import(&step).unwrap());
+    if let Some(path) = std::env::var_os("NODES_OFFSET_REVERSED_STEP") {
+        use std::io::Write;
+        std::fs::File::create_new(&path).unwrap().write_all(step.as_bytes()).unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), step);
+    }
+}
+
+/// Two physical closed rings with different anchor azimuths; no shared radial seam.
+fn offset_planar_full_annulus_step(use_plane: bool) -> String {
+    let mut file = planar_offset_annulus_step();
+    let start = file.find("#50=EDGE_CURVE").unwrap();
+    let finish = file.find("#67=OPEN_SHELL").unwrap();
+    file.replace_range(
+        start..finish,
+        "#50=EDGE_CURVE('',#21,#21,#32,.T.);
+#51=EDGE_CURVE('',#23,#23,#33,.T.);
+#60=ORIENTED_EDGE('',*,*,#50,.T.);
+#61=ORIENTED_EDGE('',*,*,#51,.F.);
+#64=EDGE_LOOP('',(#60));
+#65=FACE_OUTER_BOUND('',#64,.T.);
+#71=EDGE_LOOP('',(#61));
+#72=FACE_BOUND('',#71,.T.);
+#66=ADVANCED_FACE('',(#65,#72),#8,.F.);
+",
+    );
+    // Independent exact analytic plane control, without changing any boundary.
+    if use_plane {
+        file = file.replace("#8=SURFACE_OF_REVOLUTION('',#7,#3);", "#8=PLANE('',#31);");
+        file = file.replace("#66=ADVANCED_FACE('',(#65,#72),#8,.F.);", "#66=ADVANCED_FACE('',(#65,#72),#8,.T.);");
+    }
+    file
+}
+
+fn assert_full_annulus(import: &StepImport) {
+    use solidcraft_geom::Vec3;
+    assert!(import.warnings.is_empty(), "{:?}", import.warnings);
+    let [open] = import.bodies.as_slice() else { panic!("expected sole analytic open shell") };
+    assert!(!open.closed && !open.body.is_mesh());
+    assert_eq!((open.file_faces, open.body.face_count()), (1, 1));
+    let (record, _) = open.body.inspection_topology().unwrap();
+    let [shell] = record.shells.as_slice() else { panic!("expected one topology shell") };
+    let [face] = shell.faces.as_slice() else { panic!("expected one topology face") };
+    assert_eq!(face.loops.len(), 2, "outer and inner radial cuts must remain separate loops");
+    let mesh = open.body.display_plan_without_fills(0.01).unwrap().evaluate();
+    assert!(!mesh.triangles.is_empty());
+    assert!(mesh.positions.iter().all(|p| (p.z - 3.).abs() < 1e-9));
+    let area = mesh.measure().area;
+    assert!((area - 44. * PI).abs() < 0.18, "analytic full circle area: {area}");
+    for angle in [0., 0.17, FRAC_PI_4, PI / 2., PI, 4.6, 2. * PI - 0.02] {
+        for (radius, expected) in [(0., false), (9.8, false), (11., true), (12.2, false)] {
+            let a = Vec3::new(radius * angle.cos(), radius * angle.sin(), 1.);
+            assert_eq!(mesh.raycast(a, Vec3::Z).is_some(), expected, "radius {radius}, angle {angle}");
+        }
+    }
+    for t in &mesh.triangles {
+        let [a, b, c] = t.map(|i| mesh.positions[i as usize]);
+        assert!((b - a).cross(c - a).z > 0., "the open full ring must face +Z");
+    }
+}
+
+#[test]
+fn full_annulus_exact_plane_control_has_both_closed_rings() {
+    let doc = step_import(&offset_planar_full_annulus_step(true)).unwrap();
+    assert_full_annulus(&doc);
+}
+
+#[test]
+fn full_annulus_native_revolution_exports_without_inventing_a_seam() {
+    let input = step_import(&offset_planar_full_annulus_step(false)).unwrap();
+    assert_full_annulus(&input);
+    let text = step_export(&[&input.bodies[0].body], "NODES full offset annulus").unwrap();
+    let parsed = p21::parse(&text).unwrap();
+    let face = parsed.entities.values().find(|e| e.name() == "ADVANCED_FACE").unwrap();
+    assert_eq!(parsed.get(face.params()[2].as_ref_id().unwrap()).unwrap().name(), "PLANE");
+    assert_full_annulus(&step_import(&text).unwrap());
+    if let Some(path) = std::env::var_os("NODES_FULL_OFFSET_ANNULUS_STEP") {
+        use std::io::Write;
+        std::fs::File::create_new(&path).unwrap().write_all(text.as_bytes()).unwrap();
+        let read = std::fs::read_to_string(path).unwrap();
+        assert_eq!(read, text);
+        assert_full_annulus(&step_import(&read).unwrap());
+    }
+}
+
+#[test]
+fn full_annulus_explicit_arc_control_varies_only_ring_segmentation() {
+    let half_rings = "#140=CARTESIAN_POINT('',(-12.,0.,3.));
+#141=CARTESIAN_POINT('',(0.,-10.,3.));
+#142=VERTEX_POINT('',#140);
+#143=VERTEX_POINT('',#141);
+#50=EDGE_CURVE('',#21,#142,#32,.T.);
+#54=EDGE_CURVE('',#142,#21,#32,.T.);
+#51=EDGE_CURVE('',#23,#143,#33,.T.);
+#55=EDGE_CURVE('',#143,#23,#33,.T.);
+#60=ORIENTED_EDGE('',*,*,#50,.T.);
+#61=ORIENTED_EDGE('',*,*,#54,.T.);
+#62=ORIENTED_EDGE('',*,*,#55,.F.);
+#63=ORIENTED_EDGE('',*,*,#51,.F.);
+#64=EDGE_LOOP('',(#60,#61));
+#65=FACE_OUTER_BOUND('',#64,.T.);
+#71=EDGE_LOOP('',(#62,#63));
+#72=FACE_BOUND('',#71,.T.);
+";
+    for use_plane in [true, false] {
+        let mut file = offset_planar_full_annulus_step(use_plane);
+        let start = file.find("#50=EDGE_CURVE").unwrap();
+        let finish = file.find("#66=ADVANCED_FACE").unwrap();
+        file.replace_range(start..finish, half_rings);
+        let input = step_import(&file).unwrap();
+        assert_full_annulus(&input);
+    }
+}
+
+/// Two authored complementary faces with shared radial edges, not a single face with a seam.
+fn authored_partitioned_annulus_step(use_plane: bool) -> String {
+    let mut text = offset_planar_full_annulus_step(use_plane);
+    let a = text.find("#50=EDGE_CURVE").unwrap();
+    let b = text.find("#68=SHELL_BASED_SURFACE_MODEL").unwrap();
+    let sense = if use_plane { ".T." } else { ".F." };
+    text.replace_range(
+        a..b,
+        &format!(
+            "#140=CARTESIAN_POINT('',(-12.,0.,3.));
+#141=CARTESIAN_POINT('',(-10.,0.,3.));
+#142=VERTEX_POINT('',#140);
+#143=VERTEX_POINT('',#141);
+#144=DIRECTION('',(-1.,0.,0.));
+#145=VECTOR('',#144,1.);
+#146=LINE('',#141,#145);
+#50=EDGE_CURVE('',#21,#142,#32,.T.);
+#51=EDGE_CURVE('',#142,#21,#32,.T.);
+#52=EDGE_CURVE('',#20,#143,#33,.T.);
+#53=EDGE_CURVE('',#143,#20,#33,.T.);
+#54=EDGE_CURVE('',#20,#21,#35,.T.);
+#55=EDGE_CURVE('',#143,#142,#146,.T.);
+#60=ORIENTED_EDGE('',*,*,#50,.T.);
+#61=ORIENTED_EDGE('',*,*,#55,.F.);
+#62=ORIENTED_EDGE('',*,*,#52,.F.);
+#63=ORIENTED_EDGE('',*,*,#54,.T.);
+#64=EDGE_LOOP('',(#60,#61,#62,#63));
+#65=FACE_OUTER_BOUND('',#64,.T.);
+#66=ADVANCED_FACE('',(#65),#8,{sense});
+#70=ORIENTED_EDGE('',*,*,#51,.T.);
+#71=ORIENTED_EDGE('',*,*,#54,.F.);
+#72=ORIENTED_EDGE('',*,*,#53,.F.);
+#73=ORIENTED_EDGE('',*,*,#55,.T.);
+#74=EDGE_LOOP('',(#70,#71,#72,#73));
+#75=FACE_OUTER_BOUND('',#74,.T.);
+#76=ADVANCED_FACE('',(#75),#8,{sense});
+#67=OPEN_SHELL('',(#66,#76));
+"
+        ),
+    );
+    text
+}
+
+fn assert_partitioned_ring(doc: &StepImport) {
+    use solidcraft_geom::Vec3;
+    assert!(doc.warnings.is_empty(), "{:?}", doc.warnings);
+    let [open] = doc.bodies.as_slice() else { panic!("expected one connected open shell") };
+    assert!(!open.closed && !open.body.is_mesh());
+    assert_eq!((open.file_faces, open.body.face_count()), (2, 2));
+    let (record, _) = open.body.inspection_topology().unwrap();
+    let [shell] = record.shells.as_slice() else { panic!("expected one data shell") };
+    let [first, second] = shell.faces.as_slice() else { panic!("must retain both authored faces") };
+    let [upper] = first.loops.as_slice() else { panic!("each authored half has one closed trim loop") };
+    let [lower] = second.loops.as_slice() else { panic!("each authored half has one closed trim loop") };
+    let shared = upper.iter().filter_map(|a| lower.iter().find(|b| b.edge == a.edge).map(|b| (a, b))).collect::<Vec<_>>();
+    assert_eq!(shared.len(), 2, "both radial partition edges must remain shared between faces");
+    for (a, b) in shared {
+        assert_ne!(a.forward, b.forward, "opposite uses are required across shared edges");
+        let edge = &shell.edges[a.edge as usize];
+        let [x, y] = edge.vertices.map(|i| shell.vertices[i as usize]);
+        assert!((x[0].abs().min(y[0].abs()) - 10.).abs() < 1e-8);
+        assert!((x[0].abs().max(y[0].abs()) - 12.).abs() < 1e-8);
+        assert!(x[0] * y[0] > 0. && x[1].abs() < 1e-8 && y[1].abs() < 1e-8);
+    }
+    let mesh = open.body.display_plan_without_fills(0.01).unwrap().evaluate();
+    let area = mesh.measure().area;
+    assert!((area - 44. * PI).abs() < 0.18, "analytic partitioned ring area: {area}");
+    for angle in [1e-4, -1e-4, PI - 1e-4, PI + 1e-4, PI / 2., 3. * PI / 2.] {
+        for (r, expected) in [(9.8, false), (11., true), (12.2, false)] {
+            assert_eq!(mesh.raycast(Vec3::new(r * angle.cos(), r * angle.sin(), 1.), Vec3::Z).is_some(), expected);
+        }
+    }
+    for t in &mesh.triangles {
+        let [a, b, c] = t.map(|i| mesh.positions[i as usize]);
+        assert!((b - a).cross(c - a).z > 0.);
+    }
+}
+
+#[test]
+fn partitioned_annulus_plane_control_preserves_both_authored_faces() {
+    assert_partitioned_ring(&step_import(&authored_partitioned_annulus_step(true)).unwrap());
+}
+
+#[test]
+fn partitioned_annulus_roundtrip_retains_shared_edges() {
+    let doc = step_import(&authored_partitioned_annulus_step(false)).unwrap();
+    assert_partitioned_ring(&doc);
+    let text = step_export(&[&doc.bodies[0].body], "NODES partitioned offset annulus").unwrap();
+    let ex = p21::parse(&text).unwrap();
+    let faces = ex.entities.values().filter(|entry| entry.name() == "ADVANCED_FACE").collect::<Vec<_>>();
+    assert_eq!(faces.len(), 2);
+    assert!(faces.iter().all(|face| ex.get(face.params()[2].as_ref_id().unwrap()).unwrap().name() == "PLANE"));
+    assert_partitioned_ring(&step_import(&text).unwrap());
+    if let Some(path) = std::env::var_os("NODES_PARTITIONED_ANNULUS_STEP") {
+        use std::io::Write;
+        std::fs::File::create_new(&path).unwrap().write_all(text.as_bytes()).unwrap();
+    }
+}
+
+fn composite_polyline_rectangle(use_composite: bool) -> String {
+    let curve = if use_composite { "#41" } else { "#40" };
+    format!(
+        "{HEAD}
+#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=CARTESIAN_POINT('',(4.,0.,0.));
+#3=CARTESIAN_POINT('',(4.,3.,0.));
+#4=CARTESIAN_POINT('',(0.,3.,0.));
+#5=DIRECTION('',(0.,0.,1.));
+#6=DIRECTION('',(1.,0.,0.));
+#7=AXIS2_PLACEMENT_3D('',#1,#5,#6);
+#8=PLANE('',#7);
+#10=VERTEX_POINT('',#1);
+#11=VERTEX_POINT('',#3);
+#12=VERTEX_POINT('',#4);
+#19=DIRECTION('',(-1.,0.,0.));
+#20=VECTOR('',#19,1.);
+#21=LINE('',#3,#20);
+#22=DIRECTION('',(0.,-1.,0.));
+#23=VECTOR('',#22,1.);
+#24=LINE('',#4,#23);
+#30=POLYLINE('',(#1,#2));
+#31=POLYLINE('',(#3,#2));
+#32=COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.,.T.,#30);
+#33=COMPOSITE_CURVE_SEGMENT(.DISCONTINUOUS.,.F.,#31);
+#40=POLYLINE('',(#1,#2,#3));
+#41=COMPOSITE_CURVE('',(#32,#33),.F.);
+#50=EDGE_CURVE('',#10,#11,{curve},.T.);
+#51=EDGE_CURVE('',#11,#12,#21,.T.);
+#52=EDGE_CURVE('',#12,#10,#24,.T.);
+#60=ORIENTED_EDGE('',*,*,#50,.T.);
+#61=ORIENTED_EDGE('',*,*,#51,.T.);
+#62=ORIENTED_EDGE('',*,*,#52,.T.);
+#63=EDGE_LOOP('',(#60,#61,#62));
+#64=FACE_OUTER_BOUND('',#63,.T.);
+#65=FACE_SURFACE('',(#64),#8,.T.);
+#66=OPEN_SHELL('',(#65));
+#67=SHELL_BASED_SURFACE_MODEL('composite border',(#66));
+#68=SHAPE_REPRESENTATION('',(#67),#90);
+#69=REPRESENTATION('bounded curve parents',(#30,#31),#90);
+#90=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#93))GLOBAL_UNIT_ASSIGNED_CONTEXT((#91,#92))REPRESENTATION_CONTEXT('',''));
+#91=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#92=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+#93=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-7),#91,'distance_accuracy_value','');
+{TAIL}"
+    )
+}
+
+#[test]
+fn open_composite_polyline_preserves_the_authored_corner() {
+    use solidcraft_geom::Vec3;
+    for use_composite in [false, true] {
+        let doc = step_import(&composite_polyline_rectangle(use_composite)).unwrap_or_else(|error| panic!("composite={use_composite}: {error}"));
+        assert!(doc.warnings.is_empty(), "composite={use_composite}: {:?}", doc.warnings);
+        let [part] = doc.bodies.as_slice() else { panic!("one open rectangle") };
+        assert!(!part.closed && !part.body.is_mesh());
+        assert_eq!((part.file_faces, part.body.face_count()), (1, 1));
+        let mesh = part.body.display_plan_without_fills(0.01).unwrap().evaluate();
+        assert!((mesh.measure().area - 12.).abs() < 1e-7, "loss of the right-angle corner");
+        assert!(mesh.raycast(Vec3::new(3.8, 0.2, -1.), Vec3::Z).is_some(), "the L-shaped composite is not the diagonal chord");
+        assert!(mesh.raycast(Vec3::new(4.1, 0.2, -1.), Vec3::Z).is_none());
+        for t in &mesh.triangles {
+            let [a, b, c] = t.map(|i| mesh.positions[i as usize]);
+            assert!((b - a).cross(c - a).z > 0.);
+        }
+    }
+}
+
+#[test]
+fn composite_polyline_rejects_gaps_and_unsupported_segment_types() {
+    let good = composite_polyline_rectangle(true);
+    for (old, new, reason) in [
+        ("#32=COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.", "#32=COMPOSITE_CURVE_SEGMENT(.DISCONTINUOUS.", "transition"),
+        ("#33=COMPOSITE_CURVE_SEGMENT(.DISCONTINUOUS.,.F.,#31)", "#33=COMPOSITE_CURVE_SEGMENT(.DISCONTINUOUS.,.T.,#31)", "coincident"),
+        ("#33=COMPOSITE_CURVE_SEGMENT(.DISCONTINUOUS.,.F.,#31)", "#33=COMPOSITE_CURVE_SEGMENT(.DISCONTINUOUS.,.F.,#41)", "POLYLINE"),
+        ("#33=COMPOSITE_CURVE_SEGMENT(.DISCONTINUOUS.", "#33=COMPOSITE_CURVE_SEGMENT(.CONTINUOUS.", "transition"),
+    ] {
+        assert!(good.contains(old));
+        let ex = p21::parse(&good.replace(old, new)).unwrap();
+        let cx = Ctx { ex: &ex, len: 1., ang: 1., tol: 1e-7, snap: 1e-7 };
+        let Err(error) = geom::curve(&cx, 41, 0) else { panic!("unsafe segment must be rejected: {reason}") };
+        assert!(error.contains(reason), "{reason}: {error}");
+    }
+}
+
+#[test]
+fn composite_polyline_native_rectangle_exports_as_a_bounded_face() {
+    use solidcraft_geom::Vec3;
+    let before = step_import(&composite_polyline_rectangle(true)).unwrap();
+    assert!(before.warnings.is_empty());
+    let text = step_export(&[&before.bodies[0].body], "NODES composite polyline corner").unwrap();
+    fn verify(bytes: &str) {
+        let reopened = step_import(bytes).unwrap();
+        assert!(reopened.warnings.is_empty());
+        let [part] = reopened.bodies.as_slice() else { panic!("not one reopened rectangle") };
+        assert!(!part.closed && !part.body.is_mesh());
+        let mesh = part.body.display_plan_without_fills(0.01).unwrap().evaluate();
+        assert!((mesh.measure().area - 12.).abs() < 1e-7);
+        assert!(mesh.raycast(Vec3::new(3.8, 0.2, -1.), Vec3::Z).is_some());
+        assert!(mesh.raycast(Vec3::new(4.1, 0.2, -1.), Vec3::Z).is_none());
+    }
+    verify(&text);
+    if let Some(path) = std::env::var_os("NODES_COMPOSITE_ROUNDTRIP_STEP") {
+        use std::io::Write;
+        std::fs::File::create_new(&path).unwrap().write_all(text.as_bytes()).unwrap();
+        let bytes = std::fs::read_to_string(path).unwrap();
+        assert_eq!(bytes, text);
+        verify(&bytes);
+    }
+}
+
+#[test]
+fn a_trimmed_composite_cannot_silently_replace_its_authored_interval() {
+    // The lexically valid trim ends at #2, not the far endpoint #3 claimed by
+    // the topological edge. Accepting the full composite would invent a face.
+    let source = composite_polyline_rectangle(true).replace(
+        "#50=EDGE_CURVE('',#10,#11,#41,.T.);",
+        "#42=TRIMMED_CURVE('',#41,(#1),(#2),.T.,.CARTESIAN.);
+#50=EDGE_CURVE('',#10,#11,#42,.T.);",
+    );
+    assert!(source.contains("#42=TRIMMED_CURVE"));
+    let error = match step_import(&source) {
+        Ok(doc) => panic!("nonconic trim incorrectly ignored; {} face(s) admitted", doc.bodies.len()),
+        Err(error) => error,
+    };
+    assert!(error.to_string().contains("TRIMMED_CURVE on a composite polyline"));
+}
+
+#[test]
+fn composite_trim_is_refused_even_behind_a_surface_curve_alias() {
+    let source = composite_polyline_rectangle(true).replace(
+        "#50=EDGE_CURVE('',#10,#11,#41,.T.);",
+        "#44=SURFACE_CURVE('',#41,(),.CURVE_3D.);
+#42=TRIMMED_CURVE('',#44,(#1),(#2),.T.,.CARTESIAN.);
+#50=EDGE_CURVE('',#10,#11,#42,.T.);",
+    );
+    let ex = p21::parse(&source).unwrap();
+    let cx = Ctx { ex: &ex, len: 1., ang: 1., tol: 1e-7, snap: 1e-7 };
+    let Err(error) = geom::curve(&cx, 42, 0) else { panic!("alias must not erase the composite basis provenance") };
+    assert!(error.contains("TRIMMED_CURVE on a composite polyline"));
+}
+
+#[test]
 fn oblique_extruded_line_carrier_covers_remote_trim() {
     use mt::ParametricSurface;
 
