@@ -1711,9 +1711,15 @@ impl Viewport {
         if self.dimension_axes.iter().any(|&shown| shown)
             && let Some(bounds) = self.model_box()
         {
-            dimensions::paint(&painter, rect, bounds, self.dimension_axes, dark, |p| {
-                camera.project(p)
-            });
+            dimensions::paint(
+                &painter,
+                rect,
+                bounds,
+                self.dimension_axes,
+                dark,
+                cube_rect,
+                |p| camera.project(p),
+            );
         }
         if self
             .projected
@@ -5240,6 +5246,56 @@ mod rendering_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn end_on_dimension_label_stays_readable_when_the_view_cube_is_enabled() {
+        let solid = nodes::kernel_bridge::box_solid(40., 30., 12., &|| false).unwrap();
+        let items = [PreviewItem {
+            node_id: 1,
+            tree: Tree::single(Value::Brep(Arc::new(solid))),
+            selected: false,
+        }];
+        let mut view = Viewport {
+            first_fit: false,
+            dimension_axes: [false, false, true],
+            show_orientation_cube: true,
+            span: 100.,
+            ..Default::default()
+        };
+        view.set_view("top");
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640., 480.))),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    assert!(view.show(ui, &items).is_none());
+                });
+            },
+        );
+        let screen = view.test_viewport_rect().unwrap();
+        let cube =
+            orientation::region(screen).expect("the optional view cube has a visible region");
+        let label = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                Shape::Text(text) if text.galley.text() == "Z 12.0 mm" => {
+                    Some(text.galley.mesh_bounds.translate(text.pos.to_vec2()))
+                }
+                _ => None,
+            })
+            .expect("the end-on Z axis must retain its original dimension label");
+        assert!(screen.contains_rect(label));
+        let collision = label.intersect(cube);
+        assert!(
+            collision.width() <= 0. || collision.height() <= 0.,
+            "the view cube obscured the end-on Z dimension label: {label:?} over {cube:?}"
+        );
     }
 
     #[test]

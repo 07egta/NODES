@@ -3072,6 +3072,7 @@ impl NodesApp {
                                 &mut self.project,
                                 &mut self.cad_object_list,
                                 &mut self.cad_object_selection,
+                                self.document_generation,
                             ) {
                                 self.notify(error, true);
                             }
@@ -3877,10 +3878,12 @@ impl NodesApp {
                 self.canvas.restore_graph(&self.project.graph);
                 self.wire_source = None;
                 self.cage_edit = Default::default();
-                let (edited, recalculate) =
+                let (_, recalculate) =
                     self.edits
                         .finish(&self.project, false, false, &mut self.history);
-                self.dirty |= edited;
+                // A remote candidate can return to the saved baseline; an
+                // OR-only update would leave that document marked unsaved.
+                self.refresh_dirty();
                 if recalculate {
                     self.queue_compute();
                 }

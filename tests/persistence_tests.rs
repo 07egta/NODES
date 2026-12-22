@@ -2761,6 +2761,36 @@ mod read_boundary_regressions {
         }
     }
 
+    #[test]
+    fn duplicate_json_members_in_fixed_values_are_rejected_without_rewriting_source() {
+        let temp = TempDir::new();
+        let path = temp.file("duplicate-fixed.morph");
+        let valid_path = temp.file("valid-fixed.morph");
+        let duplicate = FIXED.replace("\"value\":2.0", "\"value\":2.0,\"value\":3.0");
+        assert_ne!(duplicate.as_str(), FIXED);
+        let error = decode_project(duplicate.as_bytes()).unwrap_err();
+        assert!(
+            error.contains("作品のJSONを安全に読み込めません"),
+            "{error}"
+        );
+        assert!(error.contains("duplicate JSON object member"), "{error}");
+
+        fs::write(&path, &duplicate).unwrap();
+        let error = persistence::load(&path).unwrap_err();
+        assert!(error.contains("duplicate JSON object member"), "{error}");
+        assert!(
+            persistence::load_with_bytes(&path)
+                .unwrap_err()
+                .contains("duplicate JSON object member")
+        );
+        assert_eq!(fs::read(&path).unwrap(), duplicate.as_bytes());
+
+        fs::write(&valid_path, FIXED).unwrap();
+        let expected = decode_project(FIXED.as_bytes()).unwrap();
+        assert_eq!(persistence::load(&valid_path).unwrap(), expected);
+        assert_eq!(fs::read(&valid_path).unwrap(), FIXED.as_bytes());
+    }
+
     // Reproducible byte mutation fuzz smoke test, with no additional runtime or
     // Cargo dependency. Any panic fails the normal all-targets CI gate.
     #[test]
