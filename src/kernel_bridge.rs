@@ -163,6 +163,11 @@ impl PartialEq for BrepValue {
 
 impl BrepValue {
     pub fn new(body: Body, stop: Stop) -> R<Self> {
+        Self::new_with_display(body, None, stop)
+    }
+
+    // Only the guarded Boolean outcome may pass an existing ordinary native display.
+    fn new_with_display(body: Body, display: Option<&Arc<Mesh>>, stop: Stop) -> R<Self> {
         let faces = kernel("面の取得", stop, || Ok(body.face_count()))?;
         if faces == 0 {
             return Err(
@@ -181,7 +186,15 @@ impl BrepValue {
         let native_closed = kernel("B-rep の位相検証", stop, || {
             Ok(sk::boolean_checked::has_closed_native_shells(&body))
         })?;
-        let preview = Arc::new(display_mesh(&body, stop)?);
+        let preview = if let Some(display) = display {
+            // Keep the same operation boundaries for cancellation even when no remeshing
+            // or welding is needed. The output's topology above is still checked anew.
+            let preview = kernel("メッシュ化", stop, || Ok(Arc::clone(display)))?;
+            stopped(stop)?;
+            preview
+        } else {
+            Arc::new(display_mesh(&body, stop)?)
+        };
         // Mesh-only imports retain their existing display/volume semantics. A native sheet
         // cannot become a solid just because tessellation welded its boundary shut.
         let closed = is_watertight(&preview) && (body.is_mesh() || native_closed);
@@ -1536,6 +1549,16 @@ pub enum Bool {
 
 /// Exact solid boolean.
 pub fn boolean(a: &BrepValue, b: &BrepValue, op: Bool, stop: Stop) -> R<BrepValue> {
+    boolean_with_native_preview_policy(a, b, op, true, stop)
+}
+
+fn boolean_with_native_preview_policy(
+    a: &BrepValue,
+    b: &BrepValue,
+    op: Bool,
+    reuse_unchanged_cut: bool,
+    stop: Stop,
+) -> R<BrepValue> {
     let (what, kop) = match op {
         Bool::Union => ("和（ブーリアン）", sk::BoolOp::Union),
         Bool::Difference => ("差（ブーリアン）", sk::BoolOp::Cut),
@@ -1546,7 +1569,17 @@ pub fn boolean(a: &BrepValue, b: &BrepValue, op: Bool, stop: Stop) -> R<BrepValu
     match kernel(what, stop, || sk::boolean(a.body(), b.body(), kop))? {
         Some(body) => {
             require_brep_topology(what, &body, stop)?;
-            let mut result = brep(body, stop)?;
+            let display = (reuse_unchanged_cut
+                && op == Bool::Difference
+                && a.is_closed()
+                && a.native_is_closed()
+                && !a.recovered_boolean_preview
+                && body.shares_plain_native_display_source(a.body())
+                && body.history().is_some_and(|h| h.operands == 2))
+            .then(|| a.preview());
+            // Reuse only the display. Do not substitute the stock for the solver's body:
+            // the result carries the current operation's face/edge ancestry.
+            let mut result = BrepValue::new_with_display(body, display, stop)?;
             if !result.is_closed() {
                 // The kernel may produce a valid B-rep whose trimmed faces leave gaps in
                 // the mesh, for example at the tangencies of two equal crossing cylinders.
@@ -4255,5 +4288,165 @@ mod intersection_local_refinement_tests {
             "successes={successes}, max residual={max_residual:e}, evaluations={work}, elapsed={:?}",
             start.elapsed()
         );
+    }
+}
+
+#[cfg(test)]
+mod boolean_preview_reuse_tests {
+    use super::*;
+    use sk::history::FaceOrigin;
+    use std::cell::Cell;
+
+    fn stack_of_boxes(pieces: usize) -> BrepValue {
+        let parts: Vec<_> = (0..pieces)
+            .map(|i| {
+                let base = Vec3::new((i % 8) as f64 * 4., (i / 8) as f64 * 6., 0.);
+                sk::box_solid(base, base + Vec3::new(1., 2., 3.)).unwrap()
+            })
+            .collect();
+        let body = if pieces == 1 {
+            parts.into_iter().next().unwrap()
+        } else {
+            sk::join_apart(&parts).unwrap().unwrap()
+        };
+        assert_eq!(
+            (body.shell_count(), body.face_count()),
+            (pieces, pieces * 6)
+        );
+        let value = brep(body, &|| false).unwrap();
+        assert!(value.native_is_closed() && value.is_closed() && value.mesh_is_watertight());
+        assert!((mesh_volume(value.preview()) - pieces as f64 * 6.).abs() < 1e-9);
+        value
+    }
+
+    fn assert_result(
+        result: &BrepValue,
+        stock: &BrepValue,
+        tool: &BrepValue,
+        expected: f64,
+        occupancy: [bool; 4],
+    ) {
+        let body = result.body();
+        assert!(result.is_closed() && result.native_is_closed() && !body.is_mesh());
+        assert!(result.mesh_is_watertight());
+        assert_eq!(body.shell_count(), 1);
+        assert!((sk::measure_volume(body).unwrap() - expected).abs() < 1e-6);
+        assert!((mesh_volume(result.preview()) - expected).abs() < 1e-6);
+        let mesh = body.tessellate_with(0.01, true).unwrap();
+        let points = [
+            Vec3::new(0., 0., 4.),
+            Vec3::new(6.5, 0., 4.),
+            Vec3::new(5., 0., 4.),
+            Vec3::new(8., 0., 4.),
+        ];
+        assert_eq!(points.map(|point| mesh.contains(point)), occupancy);
+        let history = body
+            .history()
+            .expect("real planar Boolean must expose lineage");
+        assert_eq!(history.operands, 2);
+        history.check(body, &[stock.body(), tool.body()]).unwrap();
+        for operand in [0, 1] {
+            assert!(
+                history.faces.iter().flat_map(|f| &f.origins).any(|origin| {
+                    matches!(origin, FaceOrigin::Face { operand: source, .. } if *source == operand)
+                }),
+                "no native face ancestry from operand {operand}"
+            );
+        }
+        assert!(!history.edges.is_empty());
+    }
+
+    fn assert_exact_parity(old: &BrepValue, new: &BrepValue) {
+        assert_eq!(
+            old.body().inspection_topology().unwrap(),
+            new.body().inspection_topology().unwrap()
+        );
+        assert_eq!(old.body().history(), new.body().history());
+        assert_eq!(old.body().face_sources(), new.body().face_sources());
+        assert_eq!(
+            mesh_volume(old.preview()).to_bits(),
+            mesh_volume(new.preview()).to_bits()
+        );
+        assert_eq!(old.recovered_boolean_preview, new.recovered_boolean_preview);
+    }
+
+    #[test]
+    fn production_difference_reuses_only_a_witnessed_plain_native_display() {
+        let go = || false;
+        let one = box_solid(12., 10., 8., &go).unwrap();
+        let many = stack_of_boxes(64);
+        let tool = box_solid(4., 6., 4., &go).unwrap();
+        let overlap = translate(&tool, [5., 1., 2.], &go).unwrap();
+        let distant = translate(&tool, [501., 1., 2.], &go).unwrap();
+        let lookalike = box_solid(12., 10., 8., &go).unwrap();
+        assert!(
+            !one.body()
+                .shares_plain_native_display_source(lookalike.body())
+        );
+        let moved = translate(&one, [10., 0., 0.], &go).unwrap();
+        assert!(!one.body().shares_plain_native_display_source(moved.body()));
+        let split = one
+            .body()
+            .clone()
+            .with_split_lines(Some(Arc::new(vec![vec![Vec3::ZERO, Vec3::X]])));
+        assert!(one.body().same_shape(&split));
+        assert!(!one.body().shares_plain_native_display_source(&split));
+        for (label, stock, other, want, reuse) in [
+            ("distant-box", &one, &distant, 960., true),
+            ("overlap-box", &one, &overlap, 888., false),
+            ("distant-compound", &many, &distant, 384., true),
+        ] {
+            let original = sk::encode_native_body(stock.body()).unwrap();
+            let control =
+                boolean_with_native_preview_policy(stock, other, Bool::Difference, false, &go)
+                    .unwrap();
+            let polls = Cell::new(0usize);
+            let actual = boolean(stock, other, Bool::Difference, &|| {
+                polls.set(polls.get() + 1);
+                false
+            })
+            .unwrap();
+            assert_eq!(actual, control, "{label} welded display or validity");
+            assert_exact_parity(&control, &actual);
+            assert_eq!(
+                Arc::ptr_eq(actual.preview(), stock.preview()),
+                reuse,
+                "{label}"
+            );
+            assert!(
+                !Arc::ptr_eq(control.preview(), stock.preview()),
+                "{label} control must rebuild"
+            );
+            assert!((sk::measure_volume(actual.body()).unwrap() - want).abs() < 1e-6);
+            assert!(actual.body().history().is_some_and(|h| {
+                h.check(actual.body(), &[stock.body(), other.body()])
+                    .is_ok()
+            }));
+            if label == "overlap-box" {
+                assert_result(&actual, stock, other, want, [true, false, false, false]);
+            }
+            for boundary in [1, polls.get()] {
+                let seen = Cell::new(0usize);
+                let stopped = boolean(stock, other, Bool::Difference, &|| {
+                    seen.set(seen.get() + 1);
+                    seen.get() >= boundary
+                });
+                assert_eq!(stopped.unwrap_err(), STOPPED);
+                assert!(seen.get() >= boundary);
+            }
+            let retry = boolean(stock, other, Bool::Difference, &go).unwrap();
+            assert_exact_parity(&control, &retry);
+            assert_eq!(retry, control);
+            assert_eq!(original, sk::encode_native_body(stock.body()).unwrap());
+        }
+
+        let mut recovered = one.clone();
+        recovered.recovered_boolean_preview = true;
+        let plain = boolean(&recovered, &distant, Bool::Difference, &go).unwrap();
+        assert!(!Arc::ptr_eq(plain.preview(), recovered.preview()));
+        let joined = boolean(&one, &overlap, Bool::Union, &go).unwrap();
+        let overlap_region = boolean(&one, &overlap, Bool::Intersection, &go).unwrap();
+        assert!(!Arc::ptr_eq(joined.preview(), one.preview()));
+        assert!(!Arc::ptr_eq(overlap_region.preview(), one.preview()));
     }
 }

@@ -2303,3 +2303,56 @@ mod trim_by_curve_input_tests {
         assert_eq!(for_input(K::ExactTrimByCurve, 5), Some(InputAccess::List));
     }
 }
+
+#[cfg(test)]
+mod exact_difference_preview_tests {
+    use super::*;
+
+    #[test]
+    fn exact_difference_node_keeps_solver_body_and_uses_plain_preview_only_when_unchanged() {
+        let go = &|| false;
+        let stock = Arc::new(kb::box_solid(12., 10., 8., go).unwrap());
+        let original_native = solidcraft_kernel::encode_native_body(stock.body()).unwrap();
+        let source = Value::Brep(Arc::clone(&stock));
+        let tool = kb::box_solid(4., 6., 4., go).unwrap();
+        for (translation, volume, preview_unchanged) in
+            [([501., 1., 2.], 960., true), ([5., 1., 2.], 888., false)]
+        {
+            let placed = Arc::new(kb::translate(&tool, translation, go).unwrap());
+            let operand = Value::Brep(Arc::clone(&placed));
+            let out = run(K::ExactDifference, &[&source, &operand], go).unwrap();
+            let [Value::Brep(cut)] = out.as_slice() else {
+                panic!("exact difference must publish a single native B-rep");
+            };
+            assert!(cut.native_is_closed() && cut.mesh_is_watertight());
+            assert!((cut.volume().unwrap() - volume).abs() < 1e-6);
+            assert_eq!(
+                Arc::ptr_eq(cut.preview(), stock.preview()),
+                preview_unchanged
+            );
+            assert!(
+                !Arc::ptr_eq(cut, &stock),
+                "solver result retains independent ancestry"
+            );
+            let history = cut.body().history().expect("real operation history");
+            assert_eq!(history.operands, 2);
+            history
+                .check(cut.body(), &[stock.body(), placed.body()])
+                .unwrap();
+            assert_eq!(
+                run(K::ExactDifference, &[&source, &operand], &|| true).unwrap_err(),
+                kb::STOPPED
+            );
+            let again = run(K::ExactDifference, &[&source, &operand], go).unwrap();
+            let [Value::Brep(again)] = again.as_slice() else {
+                panic!("one complete result after a cancelled node");
+            };
+            assert_eq!(cut, again);
+            assert_eq!(cut.body().history(), again.body().history());
+            assert_eq!(
+                original_native,
+                solidcraft_kernel::encode_native_body(stock.body()).unwrap()
+            );
+        }
+    }
+}
