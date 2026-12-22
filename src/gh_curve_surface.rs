@@ -961,6 +961,162 @@ fn curve_plane_sample_path(c: &Curve, stop: &dyn Fn() -> bool) -> R<Vec<P>> {
     check_path(path)
 }
 
+/// Open-curve `CurveSplitByPlane`: keep every distinct sample through cutting,
+/// then apply the all-or-nothing fragment resolution and completeness checks.
+fn split_open_plane(
+    a: &[&Value],
+    c: &Curve,
+    axis: usize,
+    position: f64,
+    stop: &dyn Fn() -> bool,
+) -> R<Vec<Value>> {
+    let path = curve_plane_sample_path(c, stop)?;
+    let original_value =
+        || -> R<Vec<Value>> { Ok(a.first().map(|v| (*v).clone()).into_iter().collect()) };
+
+    // Open curves classify an isolated on-plane vertex once and isolate every
+    // coincident interval, including a start/end boundary overlap.
+    // Boundary-overlap symmetry is a NODES decision, not a RhinoCommon claim.
+    // Strict crossings keep the plane coordinate exact. Sampling uses
+    // curve_plane_sample_path, so distinct adjacent samples within 1e-9 are
+    // not merged.
+    fn open_split_hits(path: &[P], axis: usize, position: f64) -> Vec<(P, usize)> {
+        let mut hits = Vec::new();
+        let mut k = 0usize;
+        while k < path.len() {
+            if path[k][axis] != position {
+                if let Some(&next) = path.get(k + 1) {
+                    let (fa, fb) = (path[k][axis] - position, next[axis] - position);
+                    if (fa < 0. && fb > 0.) || (fa > 0. && fb < 0.) {
+                        hits.push((curve_plane_crossing_point(path[k], next, axis, position), k));
+                    }
+                }
+                k += 1;
+                continue;
+            }
+
+            let start = k;
+            let mut end = k;
+            while end + 1 < path.len() && path[end + 1][axis] == position {
+                end += 1;
+            }
+            if start > 0 && end + 1 < path.len() {
+                hits.push((path[start], start - 1));
+                if end > start {
+                    hits.push((path[end], end - 1));
+                }
+            } else if start == 0 && end + 1 < path.len() && end > start {
+                hits.push((path[end], end - 1));
+            } else if start > 0 && end + 1 == path.len() && end > start {
+                hits.push((path[start], start - 1));
+            }
+            k = end + 1;
+        }
+        hits
+    }
+
+    // Empty event lists cover no-hit, endpoint-only contacts and fully
+    // coplanar open paths: those return the original exact Value.
+    let hits = open_split_hits(&path, axis, position);
+    if hits.is_empty() {
+        return original_value();
+    }
+    let mut pieces: Vec<Vec<P>> = Vec::new();
+    let mut current = vec![path[0]];
+    let mut next_hit = 0usize;
+    for k in 0..path.len() - 1 {
+        if let Some((p, seg)) = hits.get(next_hit)
+            && *seg == k
+        {
+            current.push(*p);
+            pieces.push(std::mem::replace(&mut current, vec![*p]));
+            next_hit += 1;
+        }
+        current.push(path[k + 1]);
+    }
+    pieces.push(current);
+
+    let mut usable: Vec<Vec<P>> = Vec::new();
+    let mut discarded = false;
+    for piece in pieces {
+        if piece.len() >= 2 && piece.windows(2).any(|w| dist(w[0], w[1]) > 1e-9) {
+            usable.push(piece);
+        } else {
+            discarded = true;
+        }
+    }
+
+    // An open split is all-or-nothing: a discarded fragment would shorten an
+    // end, bridge over a subthreshold spike, or disconnect the pieces. Return
+    // the original exact Value instead of a partial reconstruction. This is a
+    // NODES resolution policy, not a RhinoCommon claim.
+    if discarded || usable.len() < 2 {
+        return original_value();
+    }
+
+    // Usable open pieces keep distinct vertices that merely lie close to a cut
+    // point. Remove only exact adjacent repeats, then share the same
+    // validation and degree-1 build as poly_value.
+    let mut out = Vec::new();
+    for mut piece in usable {
+        piece.dedup();
+        out.push(poly_value_deduped(piece, false)?);
+    }
+
+    // Completeness: no fragment may be missing, consecutive pieces must share
+    // the exact cut point, and every interior boundary must sit exactly on the
+    // plane.
+    let mut complete = out.len() >= 2;
+    if complete {
+        let first = match out.first() {
+            Some(Value::Curve(curve)) => curve.points.first(),
+            _ => None,
+        };
+        let last = match out.last() {
+            Some(Value::Curve(curve)) => curve.points.last(),
+            _ => None,
+        };
+        complete &= first == path.first();
+        complete &= last == path.last();
+    }
+    if complete {
+        for pair in out.windows(2) {
+            let end = match &pair[0] {
+                Value::Curve(curve) => curve.points.last(),
+                _ => None,
+            };
+            let start = match &pair[1] {
+                Value::Curve(curve) => curve.points.first(),
+                _ => None,
+            };
+            if end.is_none() || start.is_none() || end != start {
+                complete = false;
+                break;
+            }
+        }
+    }
+    if complete {
+        for (i, value) in out.iter().enumerate() {
+            let Value::Curve(curve) = value else {
+                complete = false;
+                break;
+            };
+            if i > 0 && curve.points.first().is_none_or(|p| p[axis] != position) {
+                complete = false;
+                break;
+            }
+            if i + 1 < out.len() && curve.points.last().is_none_or(|p| p[axis] != position) {
+                complete = false;
+                break;
+            }
+        }
+    }
+    if !complete {
+        return original_value();
+    }
+    Ok(out)
+}
+
 fn cumulative(path: &[P]) -> Vec<f64> {
     let mut out = Vec::with_capacity(path.len());
     let mut total = 0.;
@@ -1015,6 +1171,12 @@ fn sample_even(path: &[P], count: usize) -> Vec<P> {
 /// A new polyline curve value with exact degree-1 geometry.
 fn poly_value(mut points: Vec<P>, closed: bool) -> R<Value> {
     points.dedup_by(|cur, prev| dist(*cur, *prev) <= 1e-9);
+    poly_value_deduped(points, closed)
+}
+
+/// Validation and degree-1 build shared by tolerance-based and exact-repeat
+/// outputs. The caller has already removed its chosen adjacent duplicates.
+fn poly_value_deduped(mut points: Vec<P>, closed: bool) -> R<Value> {
     if closed
         && points.len() > 1
         && let (Some(&f), Some(&l)) = (points.first(), points.last())
@@ -2386,7 +2548,11 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
         K::CurveContour => {
             let axis = axis_of(a, 1)?;
             let (start, distance) = (num(a, 2)?, num(a, 3)?);
-            let path = dense_path(curve_at(a, 0)?, stop)?;
+            let c = curve_at(a, 0)?;
+            // Use the same exact-repeat, short-edge-preserving path as
+            // Curve–Plane so closed seams and short edges reach the contact
+            // classifier with the closure invariant it expects.
+            let path = curve_plane_sample_path(c, stop)?;
             let lo = path.iter().map(|p| p[axis]).fold(f64::INFINITY, f64::min);
             let hi = path
                 .iter()
@@ -2401,7 +2567,10 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
             let mut k = first;
             while k <= last {
                 cancelled(stop)?;
-                for (p, _) in plane_hits(&path, axis, start + k * distance) {
+                // Classify on-plane vertices once, exactly like Curve–Plane
+                // intersection. A tangent contact below the plane used to emit
+                // the same vertex twice, while a contact above emitted none.
+                for p in plane_contact_points(&path, c.closed, axis, start + k * distance) {
                     out.push(point_value(p)?);
                 }
                 k += 1.;
@@ -2459,6 +2628,15 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
             Ok(out)
         }
         K::CurveSplitByPlane => {
+            // Preserve main's axis -> position -> curve input evaluation order,
+            // so the first invalid input reports the same error as before.
+            // The open branch keeps the exact-sample splitter; the closed path
+            // below keeps its existing bindings and behavior.
+            let (split_axis, split_position, open_curve) =
+                (axis_of(a, 1)?, num(a, 2)?, curve_at(a, 0)?);
+            if !open_curve.closed {
+                return split_open_plane(a, open_curve, split_axis, split_position, stop);
+            }
             let axis = axis_of(a, 1)?;
             let position = num(a, 2)?;
             let c = curve_at(a, 0)?;
@@ -2481,7 +2659,7 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
                 current.push(path[k + 1]);
             }
             pieces.push(current);
-            if c.closed && pieces.len() > 1 {
+            if pieces.len() > 1 {
                 let head = pieces.remove(0);
                 if let Some(last) = pieces.last_mut() {
                     last.extend(head.into_iter().skip(1));

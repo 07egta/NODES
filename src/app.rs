@@ -658,6 +658,7 @@ pub struct NodesApp {
     manual_open: bool,
     /// Advanced: G-code (vase mode) from the その他の書き出し menu.
     gcode: GcodeDialog,
+    printer_link: crate::gcode_ui::PrinterLinkPanel,
     /// The Gコード書き出し node whose file the picker is choosing.
     gcode_node: Option<NodeId>,
     cage_edit: crate::cage_edit::CageEdit,
@@ -899,6 +900,7 @@ impl NodesApp {
             help_open: false,
             manual_open: false,
             gcode: GcodeDialog::default(),
+            printer_link: Default::default(),
             gcode_node: None,
             cage_edit: Default::default(),
             cad_commands: Default::default(),
@@ -1652,21 +1654,7 @@ impl NodesApp {
                             Err(e) => self.notify(e, true),
                         }
                     }
-                    FileTask::LoadPart => {
-                        match cluster::load_part(&path, &mut self.project.graph) {
-                            Ok(def_id) => {
-                                let at = self.canvas.center_for_add(&self.project);
-                                match cluster::instantiate(&mut self.project.graph, def_id, at) {
-                                    Ok(id) => {
-                                        self.canvas.select_only(id);
-                                        self.notify("部品を読み込みました", false);
-                                    }
-                                    Err(e) => self.notify(e, true),
-                                }
-                            }
-                            Err(e) => self.notify(e, true),
-                        }
-                    }
+                    FileTask::LoadPart => self.load_part_from(&path),
                     FileTask::ImportMesh | FileTask::ImportStep | FileTask::Import3dmBrep => {
                         let Some(target) = self.import_target.take() else {
                             self.notify("再指定するノードが見つかりません。", true);
@@ -2077,23 +2065,56 @@ impl NodesApp {
             Err(e) => self.notify(e, true),
         }
     }
+    fn load_part_from(&mut self, path: &Path) {
+        let at = self.canvas.center_for_add(&self.project);
+        let result = persistence::commit_candidate(
+            &mut self.project,
+            "部品を読み込めません",
+            "読み込む部品を小さくするか、大きな値を削除してから再試行してください。",
+            |candidate| {
+                let def_id = cluster::load_part(path, &mut candidate.graph)?;
+                cluster::instantiate(&mut candidate.graph, def_id, at)
+            },
+        );
+        match result {
+            Ok(id) => {
+                self.canvas.select_only(id);
+                self.notify("部品を読み込みました", false);
+            }
+            Err(e) => self.notify(e, true),
+        }
+    }
+    fn add_part_instance(&mut self, def_id: u64, looped: bool) {
+        let at = self.canvas.center_for_add(&self.project);
+        let (action, advice) = if looped {
+            (
+                "部品を反復追加できません",
+                "追加する部品を減らすか、大きな値を削除してから再試行してください。",
+            )
+        } else {
+            (
+                "部品を追加できません",
+                "追加する部品を減らすか、大きな値を削除してから再試行してください。",
+            )
+        };
+        let result =
+            persistence::commit_candidate(&mut self.project, action, advice, |candidate| {
+                if looped {
+                    cluster::instantiate_loop(&mut candidate.graph, def_id, at)
+                } else {
+                    cluster::instantiate(&mut candidate.graph, def_id, at)
+                }
+            });
+        match result {
+            Ok(id) => self.canvas.select_only(id),
+            Err(e) => self.notify(e, true),
+        }
+    }
     fn part_action(&mut self, action: crate::script_ui::PartAction) {
         use crate::script_ui::PartAction;
         match action {
-            PartAction::Add(def_id) => {
-                let at = self.canvas.center_for_add(&self.project);
-                match cluster::instantiate(&mut self.project.graph, def_id, at) {
-                    Ok(id) => self.canvas.select_only(id),
-                    Err(e) => self.notify(e, true),
-                }
-            }
-            PartAction::AddLoop(def_id) => {
-                let at = self.canvas.center_for_add(&self.project);
-                match cluster::instantiate_loop(&mut self.project.graph, def_id, at) {
-                    Ok(id) => self.canvas.select_only(id),
-                    Err(e) => self.notify(e, true),
-                }
-            }
+            PartAction::Add(def_id) => self.add_part_instance(def_id, false),
+            PartAction::AddLoop(def_id) => self.add_part_instance(def_id, true),
             PartAction::Export(def_id) => {
                 let name = self
                     .project
@@ -2352,7 +2373,35 @@ impl NodesApp {
                 return;
             }
         }
-        self.project.graph = candidate;
+        // GUI Bake is a discrete commit, so pay the whole-project checks here
+        // rather than on every edit frame. Clone only the document metadata;
+        // the candidate graph is moved in, not cloned again.
+        let candidate_project = Project {
+            schema_version: self.project.schema_version,
+            name: self.project.name.clone(),
+            graph: candidate,
+            pan: self.project.pan,
+            zoom: self.project.zoom,
+            controls: self.project.controls.clone(),
+            cad_scene: self.project.cad_scene.clone(),
+        };
+        if let Err(error) = candidate_project.validate() {
+            self.notify(
+                format!("固定できません。固定後の作品を検証できませんでした: {error}"),
+                true,
+            );
+            return;
+        }
+        if let Err(error) = persistence::check_encoded_size(&candidate_project) {
+            self.notify(
+                format!(
+                    "固定できません。固定後の作品ファイルが上限（8 MB）を超えるためです。固定するノードを減らすか、大きな値を削除してから再試行してください（{error}）"
+                ),
+                true,
+            );
+            return;
+        }
+        self.project.graph = candidate_project.graph;
         self.notify(
             "値として固定しました。上流との接続を切り離しました（Ctrl+Z で戻せます）",
             false,
@@ -2416,7 +2465,12 @@ impl NodesApp {
     fn make_group(&mut self) {
         let ids: Vec<_> = self.canvas.selected.iter().copied().collect();
         let name = format!("グループ {}", self.project.graph.groups.len() + 1);
-        match annotations::add_group(&mut self.project.graph, &ids, &name) {
+        match persistence::commit_candidate(
+            &mut self.project,
+            "グループを作成できません",
+            "グループにするノードを減らすか、大きな値を削除してから再試行してください。",
+            |candidate| annotations::add_group(&mut candidate.graph, &ids, &name),
+        ) {
             Ok(_) => self.notify(
                 "グループを作りました。見出しを右クリックで名前・色を変更できます",
                 false,
@@ -4579,14 +4633,61 @@ impl NodesApp {
             crate::script_ui::expression_editor(ui, &mut self.project.graph, id, self.revision);
         }
         if nodes::optimization_nodes::default_expression(node.kind).is_some() {
-            ui.label(theme::small(
-                "最適化: x は探索変数。反復: x は前回の値、y は反復番号。",
-            ));
+            let editor_node = self
+                .project
+                .graph
+                .node(id)
+                .cloned()
+                .unwrap_or_else(|| node.clone());
+            // A wired method must keep selecting the multiline editor while the
+            // script itself is being edited; only a document replacement makes
+            // the previous evaluation unsafe to consult.
+            let evaluation = if self.replaced_document_this_frame {
+                None
+            } else {
+                self.evaluation.as_ref()
+            };
+            let multiline = node.kind == NodeKind::OptEvolution
+                && nodes::optimization_nodes::evolution_editor_method(&editor_node, evaluation)
+                    == 2.;
+            if multiline {
+                ui.label(theme::small(
+                    "NSGA-II: 目的式を1行に1つ、1〜8行で入力します。空行は無視され、パレート前線を枝ごとに返します。",
+                ));
+            } else if node.kind == NodeKind::OptEvolution {
+                ui.label(theme::small(
+                    "最適化: x は探索変数。method が 2 のときは複数目的を改行で入力します。",
+                ));
+            } else {
+                ui.label(theme::small(
+                    "最適化: x は探索変数。反復: x は前回の値、y は反復番号。",
+                ));
+            }
             if let Some(n) = self.project.graph.node_mut(id) {
-                ui.add(
-                    egui::TextEdit::singleline(&mut n.script).char_limit(nodes::expr::MAX_EXPR_LEN),
-                );
-                if let Err(err) = nodes::expr::parse(&n.script) {
+                // Keep one stable id so switching single-line/multiline keeps
+                // the keyboard focus and text-edit state on the same node.
+                let editor_id = ui.make_persistent_id(("optimization_script", id));
+                if multiline {
+                    ui.add(
+                        egui::TextEdit::multiline(&mut n.script)
+                            .id(editor_id)
+                            .desired_width(f32::INFINITY)
+                            .desired_rows(3)
+                            .char_limit(nodes::expr::MAX_EXPR_LEN),
+                    );
+                } else {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut n.script)
+                            .id(editor_id)
+                            .char_limit(nodes::expr::MAX_EXPR_LEN),
+                    );
+                }
+                let validation = if multiline {
+                    nodes::optimization_nodes::validate_evolution_objectives(&n.script).err()
+                } else {
+                    nodes::expr::parse(&n.script).err()
+                };
+                if let Some(err) = validation {
                     ui.label(theme::small(err));
                 }
             }
@@ -4662,7 +4763,9 @@ impl NodesApp {
         }
         if node.kind == NodeKind::GcodeWrite {
             let job = self.gcode_node_job(id).ok();
-            if crate::gcode_ui::write_panel(ui, job.as_deref()) {
+            let file_name = format!("{}.gcode", safe_name(&self.project.name));
+            if crate::gcode_ui::write_panel(ui, job.as_deref(), &mut self.printer_link, &file_name)
+            {
                 self.gcode_node = Some(id);
                 self.file_picker = Some(FilePicker::new(
                     FileTask::ExportGcode,
@@ -6356,10 +6459,16 @@ impl NodesApp {
                 recovery_path().ok_or_else(|| "自動保存先が見つかりません。".to_string())?;
             self.recovery_slot = Some(persistence::RecoverySlot::new(&legacy_path)?);
         }
+        // The shutdown checkpoint needs the same recovery guarantee as the
+        // periodic autosave: never fail forever because the latest snapshot
+        // became unreadable or read-only. Rotation keeps that old snapshot.
+        // There is no notification target during shutdown, so the rotation
+        // flag from the checksum-aware save is intentionally discarded.
         self.recovery_slot
-            .as_ref()
+            .as_mut()
             .ok_or_else(|| "自動保存先が見つかりません。".to_string())?
-            .save(&self.project)
+            .save_rotating(&self.project)?;
+        Ok(())
     }
 
     fn save_recovery(&mut self) {
@@ -6451,6 +6560,12 @@ mod unexpected_exit_checkpoint_tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(std::env::temp_dir().join(format!(
             "nodes-unexpected-exit-{}-{nonce}",
             std::process::id()
@@ -6504,6 +6619,64 @@ mod unexpected_exit_checkpoint_tests {
         app.allow_close = true;
         eframe::App::on_exit(&mut app, None);
         assert_eq!(persistence::load(&recovery_file).unwrap(), latest);
+    }
+
+    #[test]
+    fn unexpected_exit_rotates_when_latest_recovery_is_unreadable() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = Scratch(std::env::temp_dir().join(format!(
+            "nodes-unexpected-exit-corrupt-{}-{nonce}",
+            std::process::id()
+        )));
+        std::fs::create_dir(&root.0).unwrap();
+        let original_path = root.0.join("original.morph");
+        let original = Project::new("Original", Graph::default());
+        persistence::save(&original_path, &original).unwrap();
+        let original_bytes = std::fs::read(&original_path).unwrap();
+        let legacy_path = root.0.join("recovery.morph");
+        let slot = persistence::RecoverySlot::new(&legacy_path).unwrap();
+        slot.save(&original).unwrap();
+        let broken = slot.path().to_path_buf();
+        std::fs::write(&broken, b"{broken").unwrap();
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx);
+        let mut app = NodesApp::new(
+            &cc,
+            Some(original_path.clone()),
+            Some(root.0.join("unused.png")),
+        );
+        app.recovery_slot = Some(slot);
+        app.screenshot = None;
+        app.project.graph.add(NodeKind::Add, [90., 120.]).unwrap();
+        app.dirty = true;
+        let latest = app.project.clone();
+
+        eframe::App::on_exit(&mut app, None);
+
+        let rotated = app
+            .recovery_slot
+            .as_ref()
+            .expect("the shutdown checkpoint keeps a recovery slot")
+            .path()
+            .to_path_buf();
+        assert_ne!(rotated, broken);
+        assert_eq!(std::fs::read(&broken).unwrap(), b"{broken");
+        assert!(rotated.with_extension("morph.checksum").is_file());
+        assert_eq!(persistence::load_recovery(&rotated).unwrap(), latest);
+        assert_eq!(std::fs::read(&original_path).unwrap(), original_bytes);
+        let candidates = persistence::list_recovery_paths(&legacy_path).unwrap();
+        assert!(candidates.contains(&broken));
+        assert!(candidates.contains(&rotated));
     }
 }
 
@@ -6805,39 +6978,66 @@ impl eframe::App for NodesApp {
                 self.open_dialog(ctx);
             }
         }
-        // Handle geometry drops on the visible document before a project
-        // replacement can change it. The OS order of a mixed drop should not
-        // decide which project receives the geometry or discard the new node.
-        let mut project_drops = Vec::new();
-        for dropped in ctx.input(|i| i.raw.dropped_files.clone()) {
-            if let Some(path) = dropped.path {
-                if let Some(kind) = FileTask::dropped_import_kind(&path) {
-                    if self.cluster_editor.is_open() {
-                        self.notify(
-                            "部品の中ではファイルをドロップできません。ホームに戻ってください。",
-                            true,
-                        );
-                        continue;
+        // A recovery or departure modal owns this frame. Dismissing the
+        // recovery prompt clears `self.recovery`; restoring it also installs
+        // the recovered document. A departure modal can likewise complete in
+        // this frame. A drop delivered in the same frame must not import into,
+        // or open behind, the document being dismissed or restored, and must
+        // not replace a confirmation or Save As action that is still pending.
+        // Use the frame-start departure state plus the live state for a modal
+        // opened earlier in this frame, not the post-dialog state.
+        let departure_blocked = departure_modal_at_start || self.departure_modal_active();
+        // Priority is modal > native close > OS drops. Even a clean close has
+        // no drop target: do not import geometry or open a project behind it.
+        let close_requested = ctx.input(|input| input.viewport().close_requested());
+        if !showing_recovery && !departure_blocked && !close_requested {
+            // Handle geometry drops on the visible document before a project
+            // replacement can change it. The OS order of a mixed drop should
+            // not decide which project receives the geometry or discard the
+            // new node.
+            let mut project_drops = Vec::new();
+            for dropped in ctx.input(|i| i.raw.dropped_files.clone()) {
+                if let Some(path) = dropped.path {
+                    if let Some(kind) = FileTask::dropped_import_kind(&path) {
+                        if self.cluster_editor.is_open() {
+                            self.notify(
+                                "部品の中ではファイルをドロップできません。ホームに戻ってください。",
+                                true,
+                            );
+                            continue;
+                        }
+                        if self.workspace_mode.is_cad() {
+                            self.notify(
+                                "形状の読み込みは現在、混合モードで行ってください。",
+                                false,
+                            );
+                            continue;
+                        }
+                        // The drop itself carries no position; the last pointer position is used.
+                        let at = ctx
+                            .input(|i| i.pointer.latest_pos())
+                            .and_then(|p| self.canvas.world_at(&self.project, p));
+                        self.set_import_file(&path, kind, None, at);
+                    } else {
+                        project_drops.push(path);
                     }
-                    if self.workspace_mode.is_cad() {
-                        self.notify("形状の読み込みは現在、混合モードで行ってください。", false);
-                        continue;
-                    }
-                    // The drop itself carries no position; the last pointer position is used.
-                    let at = ctx
-                        .input(|i| i.pointer.latest_pos())
-                        .and_then(|p| self.canvas.world_at(&self.project, p));
-                    self.set_import_file(&path, kind, None, at);
-                } else {
-                    project_drops.push(path);
                 }
             }
-        }
-        for path in project_drops {
-            if self.confirm_action.is_some() {
-                break;
+            for path in project_drops {
+                if self.confirm_action.is_some() {
+                    break;
+                }
+                self.request(PendingAction::Open(path), ctx);
             }
-            self.request(PendingAction::Open(path), ctx);
+        } else if ctx.input(|i| i.raw.dropped_files.iter().any(|d| d.path.is_some())) {
+            self.notify(
+                if showing_recovery || departure_blocked {
+                    "確認画面を閉じてから、もう一度ファイルをドロップしてください。"
+                } else {
+                    "アプリを閉じようとしているため、ファイルをドロップできませんでした。"
+                },
+                false,
+            );
         }
         self.file_dialog(ctx);
         self.cad_commands.poll(ctx);
@@ -7451,6 +7651,12 @@ mod import_path_ui_tests {
                 .duration_since(std::time::UNIX_EPOCH)
                 .expect("clock")
                 .as_nanos();
+            // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let nonce = format!(
+                "{nonce}-{}",
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            );
             let path = std::env::temp_dir().join(format!(
                 "nodes-import-path-{name}-{}-{nonce}",
                 std::process::id()
@@ -7913,6 +8119,12 @@ mod export_3dm_ui_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(std::env::temp_dir().join(format!(
             "nodes-export-notice-{}-{nonce}",
             std::process::id()
@@ -8052,6 +8264,12 @@ mod export_3dm_project_drop_tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let stamp = format!(
+            "{stamp}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(
             std::env::temp_dir().join(format!("nodes-3dm-drop-{}-{stamp}", std::process::id())),
         );
@@ -8123,6 +8341,12 @@ mod export_3dm_project_drop_tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let stamp = format!(
+            "{stamp}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(
             std::env::temp_dir().join(format!("nodes-3dm-edit-{}-{stamp}", std::process::id())),
         );
@@ -8193,6 +8417,12 @@ mod import_relink_target_tests {
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos();
+            // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let stamp = format!(
+                "{stamp}-{}",
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            );
             let name = format!("nodes-relink-{}-{stamp}", std::process::id());
             let path = std::env::temp_dir().join(name);
             std::fs::create_dir_all(&path).unwrap();
@@ -8595,6 +8825,12 @@ mod save_shortcut_ui_tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(
             std::env::temp_dir().join(format!("nodes-undo-save-{}-{nonce}", std::process::id())),
         );
@@ -8727,6 +8963,12 @@ mod save_shortcut_ui_tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let stamp = format!(
+            "{stamp}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let scratch = Scratch(
             std::env::temp_dir().join(format!("nodes-mixed-drop-{}-{stamp}", std::process::id())),
         );
@@ -8811,6 +9053,12 @@ mod save_shortcut_ui_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(
             std::env::temp_dir().join(format!("nodes-pending-save-{}-{nonce}", std::process::id())),
         );
@@ -8875,6 +9123,12 @@ mod save_shortcut_ui_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(
             std::env::temp_dir().join(format!("nodes-recovery-ui-{}-{nonce}", std::process::id())),
         );
@@ -8925,6 +9179,12 @@ mod save_shortcut_ui_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(std::env::temp_dir().join(format!(
             "nodes-save-shortcut-{}-{nonce}",
             std::process::id()
@@ -9005,6 +9265,12 @@ mod save_shortcut_ui_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(std::env::temp_dir().join(format!(
             "nodes-gcode-draft-save-{}-{nonce}",
             std::process::id()
@@ -9193,6 +9459,12 @@ mod save_shortcut_ui_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = (0..64)
             .find_map(|attempt| {
                 let path = std::env::temp_dir().join(format!(
@@ -9311,6 +9583,12 @@ mod save_shortcut_ui_tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(std::env::temp_dir().join(format!(
             "nodes-shortcut-text-{}-{nonce}",
             std::process::id()
@@ -9406,6 +9684,12 @@ mod startup_recovery_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(
             std::env::temp_dir().join(format!("nodes-{label}-{}-{nonce}", std::process::id())),
         );
@@ -9479,6 +9763,12 @@ mod project_name_limit_ui_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(
             std::env::temp_dir().join(format!("nodes-project-name-{}-{nonce}", std::process::id())),
         );
@@ -10298,6 +10588,12 @@ mod inspector_name_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let dir = std::env::temp_dir().join(format!(
             "nodes-inspector-name-{}-{nonce}",
             std::process::id(),
@@ -11922,6 +12218,304 @@ mod recovery_prompt_tests {
         assert_eq!(selected, None);
         assert!(!skip);
     }
+
+    struct RecoveryScratch(PathBuf);
+
+    impl RecoveryScratch {
+        fn new(label: &str) -> Self {
+            let nonce = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let path =
+                std::env::temp_dir().join(format!("nodes-{label}-{}-{nonce}", std::process::id()));
+            std::fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+
+        fn path(&self, name: &str) -> PathBuf {
+            self.0.join(name)
+        }
+    }
+
+    impl Drop for RecoveryScratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    struct RecoveryDropSetup {
+        ctx: egui::Context,
+        app: NodesApp,
+        current: PathBuf,
+        dropped: PathBuf,
+        snapshot: Project,
+        current_bytes: Vec<u8>,
+        dropped_bytes: Vec<u8>,
+    }
+
+    fn recovery_drop_setup(label: &str) -> (RecoveryScratch, RecoveryDropSetup) {
+        let scratch = RecoveryScratch::new(label);
+        let current = scratch.path("current.morph");
+        let dropped = scratch.path("dropped.morph");
+        persistence::save(&current, &Project::new("Current", Graph::default())).unwrap();
+        persistence::save(&dropped, &Project::new("Dropped", Graph::default())).unwrap();
+        let current_bytes = std::fs::read(&current).unwrap();
+        let dropped_bytes = std::fs::read(&dropped).unwrap();
+
+        let legacy = scratch.path("recovery.morph");
+        let slot = persistence::RecoverySlot::new(&legacy).unwrap();
+        let snapshot = Project::new("Snapshot", Graph::default());
+        slot.save(&snapshot).unwrap();
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let app = NodesApp::new_with_recovery_path(&cc, Some(current.clone()), None, Some(legacy));
+        assert_eq!(app.project.name, "Current");
+        assert_eq!(app.recovery.len(), 1);
+        (
+            scratch,
+            RecoveryDropSetup {
+                ctx,
+                app,
+                current,
+                dropped,
+                snapshot,
+                current_bytes,
+                dropped_bytes,
+            },
+        )
+    }
+
+    fn run_app_frame(
+        ctx: &egui::Context,
+        app: &mut NodesApp,
+        frame: &mut eframe::Frame,
+        events: Vec<Event>,
+        dropped: Vec<PathBuf>,
+    ) -> FullOutput {
+        ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1800., 900.))),
+                events,
+                dropped_files: dropped
+                    .into_iter()
+                    .map(|path| egui::DroppedFile {
+                        path: Some(path),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+            |ctx| eframe::App::update(app, ctx, frame),
+        )
+    }
+
+    fn text_center(output: &FullOutput, label: &str) -> Pos2 {
+        fn find(shape: &Shape, clip: Rect, label: &str) -> Option<Pos2> {
+            match shape {
+                Shape::Text(text) if text.galley.text() == label => {
+                    let p = text.visual_bounding_rect().center();
+                    clip.contains(p).then_some(p)
+                }
+                Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, clip, label)),
+                _ => None,
+            }
+        }
+        output
+            .shapes
+            .iter()
+            .find_map(|shape| find(&shape.shape, shape.clip_rect, label))
+            .unwrap_or_else(|| panic!("missing recovery prompt text: {label}"))
+    }
+
+    #[test]
+    fn active_recovery_prompt_gates_os_dropped_project() {
+        let (_scratch, mut setup) = recovery_drop_setup("nodes-recovery-drop-gate");
+        let mut frame = eframe::Frame::_new_kittest();
+        run_app_frame(&setup.ctx, &mut setup.app, &mut frame, vec![], vec![]);
+        let dropped = setup.dropped.clone();
+        run_app_frame(
+            &setup.ctx,
+            &mut setup.app,
+            &mut frame,
+            vec![],
+            vec![dropped],
+        );
+
+        assert_eq!(setup.app.recovery.len(), 1, "the prompt must stay open");
+        assert_eq!(setup.app.project.name, "Current");
+        assert_eq!(setup.app.file_path.as_ref(), Some(&setup.current));
+        assert!(setup.app.confirm_action.is_none());
+        assert!(
+            setup.app.toast.active().is_some_and(|toast| toast.message
+                == "確認画面を閉じてから、もう一度ファイルをドロップしてください。"
+                && !toast.error),
+            "a gated drop must tell the user to drop the file again"
+        );
+        assert_eq!(std::fs::read(&setup.current).unwrap(), setup.current_bytes);
+        assert_eq!(std::fs::read(&setup.dropped).unwrap(), setup.dropped_bytes);
+    }
+
+    #[test]
+    fn same_frame_recovery_skip_does_not_open_dropped_project() {
+        let (_scratch, mut setup) = recovery_drop_setup("nodes-recovery-drop-skip");
+        let mut frame = eframe::Frame::_new_kittest();
+        run_app_frame(&setup.ctx, &mut setup.app, &mut frame, vec![], vec![]);
+        let output = run_app_frame(&setup.ctx, &mut setup.app, &mut frame, vec![], vec![]);
+        let skip = text_center(&output, SKIP);
+        run_app_frame(
+            &setup.ctx,
+            &mut setup.app,
+            &mut frame,
+            vec![Event::PointerMoved(skip)],
+            vec![],
+        );
+        run_app_frame(
+            &setup.ctx,
+            &mut setup.app,
+            &mut frame,
+            vec![mouse(skip, true)],
+            vec![],
+        );
+        let dropped = setup.dropped.clone();
+        run_app_frame(
+            &setup.ctx,
+            &mut setup.app,
+            &mut frame,
+            vec![mouse(skip, false)],
+            vec![dropped],
+        );
+
+        assert!(
+            setup.app.recovery.is_empty(),
+            "skip must dismiss the prompt"
+        );
+        assert_eq!(setup.app.project.name, "Current");
+        assert_eq!(setup.app.file_path.as_ref(), Some(&setup.current));
+        assert!(setup.app.confirm_action.is_none());
+        assert!(
+            setup.app.toast.active().is_some_and(|toast| toast.message
+                == "確認画面を閉じてから、もう一度ファイルをドロップしてください。"
+                && !toast.error),
+            "a same-frame gated drop must tell the user to drop the file again"
+        );
+        assert_eq!(std::fs::read(&setup.dropped).unwrap(), setup.dropped_bytes);
+    }
+
+    #[test]
+    fn same_frame_recovery_restore_does_not_open_dropped_project() {
+        let (_scratch, mut setup) = recovery_drop_setup("nodes-recovery-drop-restore");
+        let mut frame = eframe::Frame::_new_kittest();
+        run_app_frame(&setup.ctx, &mut setup.app, &mut frame, vec![], vec![]);
+        let output = run_app_frame(&setup.ctx, &mut setup.app, &mut frame, vec![], vec![]);
+        let open = text_center(&output, OPEN);
+        run_app_frame(
+            &setup.ctx,
+            &mut setup.app,
+            &mut frame,
+            vec![Event::PointerMoved(open)],
+            vec![],
+        );
+        run_app_frame(
+            &setup.ctx,
+            &mut setup.app,
+            &mut frame,
+            vec![mouse(open, true)],
+            vec![],
+        );
+        let dropped = setup.dropped.clone();
+        run_app_frame(
+            &setup.ctx,
+            &mut setup.app,
+            &mut frame,
+            vec![mouse(open, false)],
+            vec![dropped],
+        );
+
+        assert!(
+            setup.app.recovery.is_empty(),
+            "restore must dismiss the prompt"
+        );
+        assert_eq!(setup.app.project, setup.snapshot);
+        assert!(setup.app.dirty && setup.app.recovered_copy);
+        assert!(setup.app.file_path.is_none());
+        assert!(
+            setup.app.confirm_action.is_none(),
+            "the same-frame drop must not queue a project open"
+        );
+        assert_eq!(std::fs::read(&setup.dropped).unwrap(), setup.dropped_bytes);
+    }
+
+    #[test]
+    fn corrupt_latest_keeps_previous_selectable_and_preserves_files() {
+        let scratch = RecoveryScratch::new("nodes-recovery-previous");
+        let opened = scratch.path("opened.morph");
+        persistence::save(&opened, &Project::new("Opened", Graph::default())).unwrap();
+        let opened_bytes = std::fs::read(&opened).unwrap();
+
+        let legacy = scratch.path("recovery.morph");
+        let slot = persistence::RecoverySlot::new(&legacy).unwrap();
+        let older = Project::new("Older", Graph::default());
+        let newer = Project::new("Newer", Graph::default());
+        slot.save(&older).unwrap();
+        slot.save(&newer).unwrap();
+        let latest = slot.path().to_path_buf();
+        let previous = latest.with_file_name("previous.morph");
+        let latest_checksum = latest.with_extension("morph.checksum");
+        let previous_checksum = previous.with_extension("morph.checksum");
+
+        // Corrupt only the latest payload; its checksum sidecar and the
+        // previous generation stay intact.
+        std::fs::write(&latest, b"{broken").unwrap();
+        let latest_bytes = std::fs::read(&latest).unwrap();
+        let previous_bytes = std::fs::read(&previous).unwrap();
+        let latest_checksum_bytes = std::fs::read(&latest_checksum).unwrap();
+        let previous_checksum_bytes = std::fs::read(&previous_checksum).unwrap();
+
+        let candidates = persistence::list_recovery_paths(&legacy).unwrap();
+        assert_eq!(candidates.len(), 2);
+        assert!(candidates.contains(&latest));
+        assert!(candidates.contains(&previous));
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app =
+            NodesApp::new_with_recovery_path(&cc, Some(opened.clone()), None, Some(legacy));
+        assert_eq!(app.recovery.len(), 2);
+        assert!(app.recovery.contains(&latest));
+        assert!(app.recovery.contains(&previous));
+
+        let error = app.restore_recovery(&latest, &ctx).unwrap_err();
+        assert!(error.contains("チェックサム"), "{error}");
+        assert_eq!(app.project.name, "Opened");
+        assert_eq!(app.file_path.as_ref(), Some(&opened));
+        assert_eq!(
+            app.recovery.len(),
+            2,
+            "a failed selection must keep both candidates"
+        );
+
+        app.restore_recovery(&previous, &ctx).unwrap();
+        assert_eq!(app.project, older);
+        assert!(app.dirty && app.recovered_copy);
+        assert!(app.file_path.is_none());
+        assert!(app.recovery.is_empty());
+
+        assert_eq!(std::fs::read(&opened).unwrap(), opened_bytes);
+        assert_eq!(std::fs::read(&latest).unwrap(), latest_bytes);
+        assert_eq!(std::fs::read(&previous).unwrap(), previous_bytes);
+        assert_eq!(
+            std::fs::read(&latest_checksum).unwrap(),
+            latest_checksum_bytes
+        );
+        assert_eq!(
+            std::fs::read(&previous_checksum).unwrap(),
+            previous_checksum_bytes
+        );
+        assert!(!app.save_to(opened));
+        assert!(!app.save_to(previous));
+    }
 }
 
 #[cfg(test)]
@@ -12029,3 +12623,374 @@ mod undo_operation_boundary_tests;
 #[cfg(test)]
 #[path = "wire_palette_ui_tests.rs"]
 mod wire_palette_ui_tests;
+
+#[cfg(test)]
+mod bake_size_preflight_tests {
+    use super::*;
+    use nodes::model::{Curve, Value};
+
+    fn baked_curve() -> (Tree, usize) {
+        let points = (0..32_000).map(|index| [index as f64, 0.0, 0.0]).collect();
+        let tree = Tree::single(Value::Curve(std::sync::Arc::new(Curve {
+            points,
+            ..Default::default()
+        })));
+        let mut probe = Graph::default();
+        let id = probe.add(NodeKind::Number, [0., 0.]).unwrap();
+        probe.bake_node(id, &tree).unwrap();
+        let baked = probe.node(id).unwrap().baked.as_ref().unwrap();
+        let bytes = serde_json::to_string(&*baked.data).unwrap().len();
+        assert!(bytes < nodes::baked::MAX_BAKED_BYTES);
+        (tree, bytes)
+    }
+
+    /// A valid document just below the file limit: the same realistic
+    /// script-heavy shape used by the persistence size fixture.
+    fn near_limit_project(baked_bytes: usize) -> (Project, NodeId) {
+        let mut payload = "// linked worksheet revision\n".repeat(265);
+        payload.push('1');
+        let mut project = Project::new("near limit", Graph::default());
+        let selected = project.graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        for _ in 0..900 {
+            let id = project.graph.add(NodeKind::Script, [0., 0.]).unwrap();
+            project.graph.node_mut(id).unwrap().script = payload.clone();
+        }
+        loop {
+            let bytes = serde_json::to_vec_pretty(&project).unwrap().len() + 1;
+            if bytes >= persistence::MAX_PROJECT_BYTES {
+                panic!("fixture crossed the project limit before bake");
+            }
+            if bytes.saturating_add(baked_bytes) > persistence::MAX_PROJECT_BYTES {
+                break;
+            }
+            for _ in 0..20 {
+                let id = project.graph.add(NodeKind::Script, [0., 0.]).unwrap();
+                project.graph.node_mut(id).unwrap().script = payload.clone();
+            }
+        }
+        project.validate().unwrap();
+        (project, selected)
+    }
+
+    #[test]
+    fn gui_bake_rejects_oversized_candidate_and_still_bakes_when_it_fits() {
+        let (tree, baked_bytes) = baked_curve();
+        let (project, selected) = near_limit_project(baked_bytes);
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx);
+        let mut app = NodesApp::new(
+            &cc,
+            None,
+            Some(std::env::temp_dir().join("nodes-bake-size-preflight.png")),
+        );
+        app.project = project;
+        app.edits = EditTracker::new(&app.project);
+        app.canvas.select_only(selected);
+        app.evaluation = Some(Evaluation {
+            outputs: [(selected, Ok(tree.clone()))].into(),
+            ..Default::default()
+        });
+        app.result_revision = app.revision;
+        app.pending_compute = false;
+        app.worker_failed = false;
+        app.in_flight = None;
+        app.dirty = true;
+        app.history = History::default();
+        app.history.checkpoint(&app.project);
+        app.toast = Default::default();
+        assert!(!app.stale());
+        assert!(persistence::check_encoded_size(&app.project).is_ok());
+
+        // The fixture is only useful if the baked candidate validates and the
+        // rejection comes from the file-size cap, not from graph validation.
+        let mut candidate_project = app.project.clone();
+        candidate_project.graph.bake_node(selected, &tree).unwrap();
+        assert!(candidate_project.validate().is_ok());
+        assert!(persistence::check_encoded_size(&candidate_project).is_err());
+
+        let before = app.project.clone();
+        let before_selection = app.canvas.selected.clone();
+        let before_dirty = app.dirty;
+        let before_undo = app.history.can_undo();
+        let before_redo = app.history.can_redo();
+
+        app.bake_selected(false);
+
+        assert_eq!(app.project, before);
+        assert_eq!(app.canvas.selected, before_selection);
+        assert_eq!(app.dirty, before_dirty);
+        assert_eq!(app.history.can_undo(), before_undo);
+        assert_eq!(app.history.can_redo(), before_redo);
+        assert!(app.project.graph.node(selected).unwrap().baked.is_none());
+        let (message, is_error) = app
+            .toast
+            .active()
+            .map(|toast| (&toast.message, &toast.error))
+            .expect("bake rejection notification");
+        assert!(*is_error, "bake rejection reported as success: {message}");
+        assert!(message.contains("固定できません"), "{message}");
+        assert!(message.contains("8 MB"), "{message}");
+        assert!(
+            message.contains("固定するノードを減らすか、大きな値を削除してから再試行してください"),
+            "{message}"
+        );
+
+        // The same document bakes normally once the padding is removed.
+        app.project.graph.nodes.retain(|node| node.id == selected);
+        app.project.graph.groups.clear();
+        app.project.graph.clusters.clear();
+        app.project.graph.notes.clear();
+        app.project.graph.next_id = selected + 1;
+        app.project.validate().unwrap();
+        app.edits = EditTracker::new(&app.project);
+        app.canvas.select_only(selected);
+        app.evaluation = Some(Evaluation {
+            outputs: [(selected, Ok(tree))].into(),
+            ..Default::default()
+        });
+        app.result_revision = app.revision;
+        app.pending_compute = false;
+        app.in_flight = None;
+        app.toast = Default::default();
+
+        app.bake_selected(false);
+
+        assert!(app.project.graph.node(selected).unwrap().baked.is_some());
+        let (message, is_error) = app
+            .toast
+            .active()
+            .map(|toast| (&toast.message, &toast.error))
+            .expect("bake success notification");
+        assert!(!*is_error, "successful bake reported as error: {message}");
+        assert!(message.contains("固定しました"), "{message}");
+    }
+}
+
+#[cfg(test)]
+mod make_size_preflight_tests {
+    use super::*;
+
+    fn app_with(project: Project) -> NodesApp {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx);
+        let mut app = NodesApp::new(
+            &cc,
+            None,
+            Some(std::env::temp_dir().join("nodes-make-size-preflight.png")),
+        );
+        app.project = project;
+        app.edits = EditTracker::new(&app.project);
+        app.toast = Default::default();
+        app
+    }
+
+    fn part_project() -> (Project, u64, NodeId) {
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let add = graph.add(NodeKind::Add, [200., 0.]).unwrap();
+        graph.connect(source, add, "a").unwrap();
+        let instance = cluster::group_nodes(&mut graph, &[add], "部品A").unwrap();
+        let def_id = graph.node(instance).unwrap().cluster.unwrap();
+        (Project::new("part size", graph), def_id, instance)
+    }
+
+    fn pad_near_limit(project: &mut Project, reserve: usize) {
+        let max_script = nodes::script::MAX_SCRIPT_BYTES;
+        let target = persistence::MAX_PROJECT_BYTES.saturating_sub(reserve);
+        let encoded = |project: &Project| serde_json::to_vec_pretty(project).unwrap().len() + 1;
+        let before = encoded(project);
+        assert!(before < target);
+        let count = (target - before).div_ceil(max_script - 1);
+        let mut padding = Vec::with_capacity(count);
+        for _ in 0..count {
+            let id = project.graph.add(NodeKind::Script, [0., -100.]).unwrap();
+            project.graph.node_mut(id).unwrap().script = "x".into();
+            padding.push(id);
+        }
+        let mut needed = target.saturating_sub(encoded(project));
+        for id in padding {
+            if needed == 0 {
+                break;
+            }
+            let take = needed.min(max_script - 1);
+            project.graph.node_mut(id).unwrap().script = "x".repeat(take + 1);
+            needed -= take;
+        }
+        assert_eq!(needed, 0);
+        assert_eq!(encoded(project), target);
+        project.validate().unwrap();
+    }
+
+    fn active_toast(app: &NodesApp) -> (&str, bool) {
+        app.toast
+            .active()
+            .map(|toast| (toast.message.as_str(), toast.error))
+            .expect("notification")
+    }
+
+    #[test]
+    fn group_creation_near_limit_is_rejected_without_mutation_and_normal_add_notifies() {
+        let (mut project, _, instance) = part_project();
+        pad_near_limit(&mut project, 8);
+        assert!(persistence::check_encoded_size(&project).is_ok());
+        let mut app = app_with(project);
+        app.canvas.select_only(instance);
+        let before = app.project.clone();
+        let selected_before = app.canvas.selected.clone();
+
+        app.make_group();
+
+        assert_eq!(app.project, before);
+        assert_eq!(app.canvas.selected, selected_before);
+        let (message, is_error) = active_toast(&app);
+        assert!(is_error, "group rejection reported as success: {message}");
+        assert!(message.contains("グループを作成できません"), "{message}");
+        assert!(message.contains("8 MB"), "{message}");
+        assert!(
+            message.contains(
+                "グループにするノードを減らすか、大きな値を削除してから再試行してください"
+            ),
+            "{message}"
+        );
+
+        let (project, _, instance) = part_project();
+        let mut app = app_with(project);
+        app.canvas.select_only(instance);
+        app.make_group();
+
+        assert_eq!(app.project.graph.groups.len(), 1);
+        assert_eq!(app.project.graph.groups[0].nodes, [instance]);
+        app.project.validate().unwrap();
+        assert!(persistence::check_encoded_size(&app.project).is_ok());
+        let (message, is_error) = active_toast(&app);
+        assert!(
+            !is_error,
+            "successful group add reported as error: {message}"
+        );
+        assert!(message.contains("グループを作りました"), "{message}");
+    }
+
+    #[test]
+    fn part_add_and_loop_near_limit_are_rejected_without_mutation_and_normal_add_selects() {
+        let (mut project, def_id, instance) = part_project();
+        pad_near_limit(&mut project, 8);
+        let mut app = app_with(project);
+        app.canvas.select_only(instance);
+        let before = app.project.clone();
+        let selected_before = app.canvas.selected.clone();
+
+        app.add_part_instance(def_id, false);
+        assert_eq!(app.project, before);
+        assert_eq!(app.canvas.selected, selected_before);
+        let (message, is_error) = active_toast(&app);
+        assert!(
+            is_error,
+            "part add rejection reported as success: {message}"
+        );
+        assert!(message.contains("部品を追加できません"), "{message}");
+        assert!(message.contains("8 MB"), "{message}");
+        assert!(
+            message.contains("追加する部品を減らすか、大きな値を削除してから再試行してください"),
+            "{message}"
+        );
+
+        // An active error toast is kept, so clear it to read the next one.
+        app.toast = Default::default();
+        app.add_part_instance(def_id, true);
+        assert_eq!(app.project, before);
+        assert_eq!(app.canvas.selected, selected_before);
+        let (message, is_error) = active_toast(&app);
+        assert!(
+            is_error,
+            "part loop rejection reported as success: {message}"
+        );
+        assert!(message.contains("部品を反復追加できません"), "{message}");
+        assert!(message.contains("8 MB"), "{message}");
+        assert!(
+            message.contains("追加する部品を減らすか、大きな値を削除してから再試行してください"),
+            "{message}"
+        );
+
+        let (project, def_id, _) = part_project();
+        let mut app = app_with(project);
+        app.add_part_instance(def_id, false);
+        assert_eq!(app.project.graph.nodes.len(), 3);
+        assert_eq!(app.canvas.selected.len(), 1);
+        let added = *app.canvas.selected.iter().next().unwrap();
+        assert_eq!(
+            app.project.graph.node(added).unwrap().kind,
+            NodeKind::Cluster
+        );
+        app.project.validate().unwrap();
+        assert!(persistence::check_encoded_size(&app.project).is_ok());
+
+        app.add_part_instance(def_id, true);
+        assert_eq!(app.project.graph.nodes.len(), 4);
+        assert_eq!(app.canvas.selected.len(), 1);
+        let looped = *app.canvas.selected.iter().next().unwrap();
+        assert_eq!(
+            app.project.graph.node(looped).unwrap().kind,
+            NodeKind::ClusterLoop
+        );
+        app.project.validate().unwrap();
+        assert!(persistence::check_encoded_size(&app.project).is_ok());
+    }
+
+    #[test]
+    fn load_part_near_limit_is_rejected_without_partial_import_and_normal_load_notifies() {
+        let (project, def_id, _) = part_project();
+        let text = cluster::export_part(&project.graph, def_id).unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "nodes-part-size-preflight-{}.morphpart",
+            std::process::id()
+        ));
+        std::fs::write(&path, text).unwrap();
+
+        let (mut near_limit, _, selected) = part_project();
+        pad_near_limit(&mut near_limit, 8);
+        let mut app = app_with(near_limit);
+        app.canvas.select_only(selected);
+        let before = app.project.clone();
+        let selected_before = app.canvas.selected.clone();
+
+        app.load_part_from(&path);
+
+        assert_eq!(app.project, before);
+        assert_eq!(app.project.graph.clusters.len(), 1);
+        assert_eq!(app.canvas.selected, selected_before);
+        let (message, is_error) = active_toast(&app);
+        assert!(
+            is_error,
+            "part load rejection reported as success: {message}"
+        );
+        assert!(message.contains("部品を読み込めません"), "{message}");
+        assert!(message.contains("8 MB"), "{message}");
+        assert!(
+            message
+                .contains("読み込む部品を小さくするか、大きな値を削除してから再試行してください"),
+            "{message}"
+        );
+
+        let (project, _, _) = part_project();
+        let mut app = app_with(project);
+        app.load_part_from(&path);
+
+        assert_eq!(app.project.graph.clusters.len(), 2);
+        assert_eq!(app.project.graph.nodes.len(), 3);
+        assert_eq!(app.canvas.selected.len(), 1);
+        let loaded = *app.canvas.selected.iter().next().unwrap();
+        assert_eq!(
+            app.project.graph.node(loaded).unwrap().kind,
+            NodeKind::Cluster
+        );
+        app.project.validate().unwrap();
+        assert!(persistence::check_encoded_size(&app.project).is_ok());
+        let (message, is_error) = active_toast(&app);
+        assert!(
+            !is_error,
+            "successful part load reported as error: {message}"
+        );
+        assert!(message.contains("部品を読み込みました"), "{message}");
+        let _ = std::fs::remove_file(path);
+    }
+}

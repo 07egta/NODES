@@ -191,6 +191,8 @@ fn native_division_budget_invalid_inputs_and_cancellation() {
         }
         assert!(curve_nodes::run_item(k, &[&c, &Value::Number(2.)], &|| true).is_err());
     }
+    // Curve Divide count is an integer setting. It must not truncate 2.5 to 2.
+    assert!(curve_nodes::run_item(K::CurveDivide, &[&c, &Value::Number(2.5)], &|| false).is_err());
     assert_eq!(marks(K::CurveDivide, &c, 512.).len(), 513);
     assert_eq!(marks(K::CurveDivideLength, &c, 1.).len(), 513);
     assert!(curve_nodes::run_item(K::CurveDivide, &[&c, &Value::Number(513.)], &|| false).is_err());
@@ -232,6 +234,7 @@ mod huge_divide_count_budget {
             .insert("count".into(), 1e30);
         let result = Evaluator::default().evaluate(&graph, &|| false);
         let error = result.outputs[&divide].as_ref().unwrap_err();
-        assert!(error.contains("生成前に停止"), "{error}");
+        // The input range (1..=512) rejects it first; the saturating budget is the backstop.
+        assert!(error.contains("1 〜 512"), "{error}");
     }
 }

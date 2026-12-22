@@ -267,13 +267,36 @@ impl<W: Write> Write for ProjectWriter<W> {
 
 /// Check the existing pretty-printed project size without allocating a copy.
 /// The caller has already validated the candidate document.
-pub(crate) fn check_encoded_size(project: &Project) -> Result<(), String> {
+pub fn check_encoded_size(project: &Project) -> Result<(), String> {
     let mut writer = ProjectWriter {
         inner: std::io::sink(),
         remaining: MAX_PROJECT_BYTES,
     };
     serde_json::to_writer_pretty(&mut writer, project).map_err(|e| e.to_string())?;
     writer.write_all(b"\n").map_err(|e| e.to_string())
+}
+
+/// Apply one confirmed GUI edit to a candidate copy of the whole document.
+/// The edit and its checks never touch `project`; only a candidate that passes
+/// document validation and the manual-save size check replaces it.
+pub fn commit_candidate<T>(
+    project: &mut Project,
+    action: &str,
+    oversize_advice: &str,
+    edit: impl FnOnce(&mut Project) -> Result<T, String>,
+) -> Result<T, String> {
+    let mut candidate = project.clone();
+    let result = edit(&mut candidate)?;
+    candidate
+        .validate()
+        .map_err(|error| format!("{action}。変更後の作品を検証できませんでした: {error}"))?;
+    check_encoded_size(&candidate).map_err(|error| {
+        format!(
+            "{action}。変更後の作品ファイルが上限（8 MB）を超えるためです。{oversize_advice}（{error}）"
+        )
+    })?;
+    *project = candidate;
+    Ok(result)
 }
 
 /// Encode the same bounded ordinary v1 bytes as manual save, for a caller
@@ -1744,6 +1767,12 @@ mod manual_save_interruption_regression {
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
                 .as_nanos();
+            // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let nonce = format!(
+                "{nonce}-{}",
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            );
             let path = std::env::temp_dir().join(format!(
                 "nodes-manual-save-{}-{sequence}-{nonce}",
                 std::process::id()

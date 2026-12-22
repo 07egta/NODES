@@ -1111,6 +1111,31 @@ pub static PRINTERS: &[PrinterSpec] = &[
         notes_ja: "Klipper。チャンバー独立加熱で65度（公式記載）。ノズルは0.4mm標準、0.2/0.6/0.8mmオプション。自動水平出しはAutomatic Levelingと記載（方式の詳細は未確認）。公式で生産終了、後継はMax4と記載。",
         sources: &["https://us.qidi3d.com/products/qidi-x-max-3"],
     },
+    // Hand-checked against the manufacturer page and a spec-table article (2026-12).
+    PrinterSpec {
+        id: "bambu_h2s",
+        brand: "Bambu Lab",
+        name_ja: "Bambu Lab H2S",
+        name_en: "Bambu Lab H2S",
+        firmware: Firmware::Bambu,
+        bed_mm: [340.0, 320.0, 340.0],
+        origin: Origin::Corner,
+        nozzle_mm_default: 0.4,
+        nozzle_c_max: 350.0,
+        bed_c_max: 120.0,
+        max_speed_mm_s: 1000.0,
+        max_accel: 20000.0,
+        has_auto_leveling: false,
+        leveling_cmd: None,
+        purge: None,
+        heated_chamber: true,
+        clay: false,
+        notes_ja: "公式ページ: 340×320×340 mm、ノズル 350℃、チャンバー加熱 最大65℃、ツールヘッド 1000 mm/s、20000 mm/s²。ベッド最大120℃は記事の仕様表による（公式ページには記載なし）。レベリング方式とノズル径の選択肢は未確認。Bambu の生 G-code は動作未確認のため、公式の .gcode.3mf を使ってください。",
+        sources: &[
+            "https://bambulab.com/en-gb/h2s",
+            "https://3dprintingindustry.com/news/bambu-lab-launches-the-new-h2s-technical-specifications-and-pricing-243603/",
+        ],
+    },
 ];
 
 /// Entry by table index (the number stored in older graphs).
