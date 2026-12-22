@@ -66,7 +66,7 @@ impl FileTask {
     }
 
     /// Tasks that pick an existing file (the others name a file to write).
-    fn picks_existing(self) -> bool {
+    pub(crate) fn picks_existing(self) -> bool {
         matches!(
             self,
             Self::Open
