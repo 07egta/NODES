@@ -343,6 +343,11 @@ impl FilePicker {
                     if self.task.is_geometry_export() {
                         ui.add(egui::Label::new(path.display().to_string()).truncate())
                             .on_hover_text(path.to_string_lossy());
+                    } else if self.task == FileTask::SavePart
+                        && let Some(parent) = path.parent()
+                    {
+                        ui.add(egui::Label::new(format!("保存先フォルダー: {}", parent.display())).wrap())
+                            .on_hover_text(path.to_string_lossy());
                     }
                     ui.label("このファイルの内容を置き換えますか？");
                     ui.add_space(12.0);
@@ -2204,6 +2209,68 @@ mod directory_listing_tests {
             frame(&mut picker, vec![], false);
             assert_eq!(ctx.memory(|memory| memory.focused()), Some(launcher));
         }
+    }
+
+    #[test]
+    fn part_overwrite_shows_the_selected_folder_without_hover_at_narrow_width() {
+        let root = temp_directory("part-overwrite-folder");
+        let left = root.0.join("左のフォルダー");
+        let right = root.0.join("右のフォルダー");
+        fs::create_dir(&left).unwrap();
+        fs::create_dir(&right).unwrap();
+        let name = "同じ部品.morphpart";
+        fs::write(left.join(name), b"left fixture").unwrap();
+        fs::write(right.join(name), b"right fixture").unwrap();
+        let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480., 640.));
+        for (folder, other) in [(&left, &right), (&right, &left)] {
+            let ctx = egui::Context::default();
+            ctx.style_mut(|s| s.animation_time = 0.0);
+            let mut picker = FilePicker::new(FileTask::SavePart, folder.clone(), name.into());
+            picker.shortcuts.clear();
+            let mut frame = |events| {
+                let mut event = None;
+                let paint = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(viewport),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| event = picker.show(ctx),
+                );
+                (paint, event)
+            };
+            assert!(frame(vec![]).1.is_none());
+            let enter = || picker_key_event(egui::Key::Enter, egui::Modifiers::NONE);
+            assert!(frame(vec![enter()]).1.is_none());
+            let mut release = enter();
+            if let egui::Event::Key { pressed, .. } = &mut release {
+                *pressed = false;
+            }
+            let (_, evt) = frame(vec![release.clone()]);
+            assert!(evt.is_none());
+            let (shown, _) = frame(vec![]);
+            let visible = |label: &str| {
+                shown.shapes.iter().any(|s| {
+                    find_refresh_qa_label(&s.shape, label)
+                        .is_some_and(|point| viewport.intersect(s.clip_rect).contains(point))
+                })
+            };
+            assert!(
+                visible(name),
+                "must be in the confirmation, not the picker list"
+            );
+            assert!(
+                visible(&format!("保存先フォルダー: {}", folder.display())),
+                "Part overwrite did not paint the selected folder without hover"
+            );
+            assert!(!visible(&format!("保存先フォルダー: {}", other.display())));
+            // A fresh Enter after opening is Back, not approval.
+            assert!(frame(vec![enter()]).1.is_none());
+            assert!(frame(vec![release]).1.is_none());
+            assert!(picker.overwrite.is_none());
+        }
+        assert_eq!(fs::read(left.join(name)).unwrap(), b"left fixture");
+        assert_eq!(fs::read(right.join(name)).unwrap(), b"right fixture");
     }
 
     #[test]
