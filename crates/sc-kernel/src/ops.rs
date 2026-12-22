@@ -1236,62 +1236,210 @@ pub(crate) fn check_certified_box_presence(a: &Body, b: &Body, op: BoolOp, prese
 }
 
 /// Whether `a` and `b` enclose the same solid: the very same body, or two bodies whose
-/// boundaries lie on each other (a part symmetric about a plane and its mirror image, one part
-/// placed twice). The numerical intersection of surfaces that lie on one another can run for
-/// minutes without looking at a cancel request (a torus joined with its own mirror image), and
-/// the sampled shortcut ([`trivial`]) that answers such pairs gives up on meshes as fine as a
-/// torus needs, so they are answered here first.
+/// boundaries are the same surface (a part symmetric about a plane and its mirror image, one
+/// part placed twice). The numerical intersection of surfaces that lie on one another can run
+/// for minutes without looking at a cancel request (a torus joined with its own mirror image):
+/// where the boundaries coincide, [`trivial`]'s crossing test (`ma.crosses(mb, tol)`) reports a
+/// contradiction it cannot resolve, so the pair would take that intersection. They are answered
+/// here first.
 ///
-/// Closed bodies with the same boundary are the same solid. The boundaries are compared on
-/// meshes refined to within a tolerance of their faces, whose corners lie on the faces: every
-/// corner of each mesh must lie within twice that tolerance of the other mesh, and every face
-/// must have triangles. `meshes` are the bodies meshed at `tol`, the step the boolean checks its
-/// results on: they turn away bodies that only look alike (two equal boxes side by side), and
-/// a second pass on meshes four times finer then holds the boundaries to half of `tol`. Their
-/// volumes must agree to 0.1% first, well inside the slack a boolean's result is held to.
-fn coincident_operands(a: &Body, b: &Body, meshes: (&solidcraft_geom::Mesh, &solidcraft_geom::Mesh), tol: f64) -> bool {
+/// Closed bodies with the same boundary are the same solid. The boundaries are compared
+/// strictly: the same number of shells and of faces, every shell closed, and a bijection of the
+/// faces (per shell) matching analytic surfaces - a plane's offset, a cylinder's axis and
+/// radius, a cone's apex and half-angle, a sphere's centre and radius, a torus's ring - and
+/// meshed areas to a relative 1e-9. Every vertex of each mesh must then lie within twice the
+/// tolerance of the other's boundary, checked again on a mesh four times finer. The volumes must
+/// agree to 1e-6 relative: equal volume alone never makes two bodies one, but bodies enclosing
+/// the same solid must have it. A pair that only nearly coincides (an inner face within the fine
+/// reach of an outer one) fails the surface comparison and takes the ordinary boolean path.
+fn coincident_operands(a: &Body, b: &Body, meshes: (&solidcraft_geom::Mesh, &solidcraft_geom::Mesh), tol: f64) -> Result<bool> {
     if a.same_shape(b) {
-        return true;
+        return Ok(true);
     }
-    if a.is_mesh() || b.is_mesh() || !(tol > 0.0) || crate::watch::is_cancelled() {
-        return false;
+    if a.is_mesh() || b.is_mesh() || !(tol > 0.0) {
+        return Ok(false);
+    }
+    if crate::watch::is_cancelled() {
+        return Err(crate::watch::cancelled_error("boolean"));
     }
     let (va, vb) = (meshes.0.measure().volume, meshes.1.measure().volume);
-    if !(va.is_finite() && vb.is_finite() && va > 0.0 && vb > 0.0) || (va - vb).abs() > 1e-3 * va.max(vb) {
+    if !(va.is_finite() && vb.is_finite() && va > 0.0 && vb > 0.0) || (va - vb).abs() > 1e-6 * va.max(vb) {
+        return Ok(false);
+    }
+    let agreement = guard("coincident operands", || {
+        if !strict_boundary_identity(a, b, meshes.0, meshes.1)? {
+            return Ok(false);
+        }
+        Ok(boundaries_lie_on(meshes.0, meshes.1, boundary_reach(a, b, tol))? && boundaries_lie_on(meshes.1, meshes.0, boundary_reach(a, b, tol))?)
+    })?;
+    if !agreement {
+        return Ok(false);
+    }
+    // Only now, the boundaries shown to be the same, is the fine mesh worth its cost: it counts
+    // as one attempt under [`with_attempt_budget`].
+    if !take_attempt() {
+        return Ok(false);
+    }
+    let fine = tol / 4.0;
+    let (Ok(ma), Ok(mb)) = (a.tessellate_with(fine, true), b.tessellate_with(fine, true)) else {
+        return Ok(false);
+    };
+    guard("coincident operands", || {
+        if !strict_boundary_identity(a, b, &ma, &mb)? {
+            return Ok(false);
+        }
+        Ok(boundaries_lie_on(&ma, &mb, boundary_reach(a, b, fine))? && boundaries_lie_on(&mb, &ma, boundary_reach(a, b, fine))?)
+    })
+}
+
+/// How far a boundary vertex of one body may be from the other's boundary: twice the meshing
+/// tolerance, plus enough for floating point at the bodies' size.
+fn boundary_reach(a: &Body, b: &Body, tol: f64) -> f64 {
+    2.0 * tol + a.size().max(b.size()) * 1e-9
+}
+
+/// A face reduced to what makes two boundaries the same: the analytic surface it lies on and the
+/// area its mesh covers.
+#[derive(Clone, Copy)]
+struct FaceSig {
+    surface: crate::surface_kind::FaceSurface,
+    area: f64,
+}
+
+/// Each face's [`FaceSig`], in the solid's face order; `None` when a face is not one of the
+/// analytic kinds, has no mesh triangles or has no area.
+fn face_signatures(body: &Body, mesh: &solidcraft_geom::Mesh) -> Option<Vec<FaceSig>> {
+    let mut areas = vec![0.0f64; body.face_count()];
+    for (t, &f) in mesh.triangles.iter().zip(&mesh.tri_face) {
+        let Some([p, q, r]) = mesh.tri(t) else { continue };
+        let area = (q - p).cross(r - p).len() * 0.5;
+        if let Some(slot) = areas.get_mut(f as usize) {
+            *slot += area;
+        }
+    }
+    let size = body.size();
+    body.solid
+        .face_iter()
+        .enumerate()
+        .map(|(i, face)| {
+            let surface = crate::surface_kind::surface_of(face, size)?;
+            let area = *areas.get(i)?;
+            (area.is_finite() && area > 0.0).then_some(FaceSig { surface, area })
+        })
+        .collect()
+}
+
+/// The faces of each shell, as indices in the solid's face order.
+fn shell_face_indices(body: &Body) -> Vec<Vec<usize>> {
+    let index_of = record::face_index(&body.solid);
+    body.solid.boundaries().iter().map(|shell| shell.face_iter().filter_map(|f| index_of.get(&f.id()).copied()).collect()).collect()
+}
+
+/// Whether two analytic surfaces are the same point set (a normal or axis may point the other
+/// way; a cylinder's origin may sit anywhere on its axis).
+fn same_surface(a: &crate::surface_kind::FaceSurface, b: &crate::surface_kind::FaceSurface, size: f64) -> bool {
+    use crate::surface_kind::FaceSurface as S;
+    let tol = (size * 1e-7).max(1e-9);
+    let along = |x: solidcraft_geom::UnitVec3, y: solidcraft_geom::UnitVec3| x.vec().dot(y.vec()).abs() > 1.0 - 1e-6;
+    match (a, b) {
+        (S::Plane { normal: na, point: pa }, S::Plane { normal: nb, point: pb }) => along(*na, *nb) && (*pa - *pb).dot((*na).vec()).abs() <= tol,
+        (S::Cylinder { origin: oa, axis: aa, radius: ra }, S::Cylinder { origin: ob, axis: ab, radius: rb }) => {
+            if !along(*aa, *ab) || (*ra - *rb).abs() > tol {
+                return false;
+            }
+            let w = *ob - *oa;
+            (w - (*aa).vec() * w.dot((*aa).vec())).len() <= tol
+        }
+        (S::Cone { apex: va, axis: aa, half_angle: ha }, S::Cone { apex: vb, axis: ab, half_angle: hb }) => {
+            along(*aa, *ab) && (*va - *vb).len() <= tol && (*ha - *hb).abs() <= 1e-6
+        }
+        (S::Sphere { center: ca, radius: ra }, S::Sphere { center: cb, radius: rb }) => (*ca - *cb).len() <= tol && (*ra - *rb).abs() <= tol,
+        (S::Torus { center: ca, axis: aa, major: ma, minor: ra }, S::Torus { center: cb, axis: ab, major: mb, minor: rb }) => {
+            (*ca - *cb).len() <= tol && along(*aa, *ab) && (*ma - *mb).abs() <= tol && (*ra - *rb).abs() <= tol
+        }
+        _ => false,
+    }
+}
+
+/// Areas equal to a tight relative tolerance; the small absolute term only keeps a zero-area
+/// face from comparing `0/0` (a strict boundary has none).
+fn same_area(a: f64, b: f64, size: f64) -> bool {
+    (a - b).abs() <= 1e-9 * a.abs().max(b.abs()) + 1e-12 * size * size
+}
+
+/// A bijection of two face sets by surface and area.
+fn same_faces(a: &[FaceSig], b: &[FaceSig], size: f64) -> bool {
+    if a.len() != b.len() {
         return false;
     }
-    guard("coincident operands", || {
-        let closed = |body: &Body| body.solid.boundaries().iter().all(|s| s.shell_condition() == truck_topology::shell::ShellCondition::Closed);
-        if !closed(a) || !closed(b) {
-            return Ok(false);
+    let mut used = vec![false; b.len()];
+    for fa in a {
+        let Some(k) =
+            b.iter().enumerate().position(|(k, fb)| !used[k] && same_surface(&fa.surface, &fb.surface, size) && same_area(fa.area, fb.area, size))
+        else {
+            return false;
+        };
+        used[k] = true;
+    }
+    true
+}
+
+/// Whether `a` and `b` have the same shells and faces, matched by analytic surface and meshed
+/// area, over the meshes given.
+fn strict_boundary_identity(a: &Body, b: &Body, ma: &solidcraft_geom::Mesh, mb: &solidcraft_geom::Mesh) -> Result<bool> {
+    if a.shell_count() != b.shell_count() || a.face_count() != b.face_count() || a.face_count() == 0 {
+        return Ok(false);
+    }
+    let closed = |body: &Body| body.solid.boundaries().iter().all(|s| s.shell_condition() == truck_topology::shell::ShellCondition::Closed);
+    if !closed(a) || !closed(b) {
+        return Ok(false);
+    }
+    let (Some(sa), Some(sb)) = (face_signatures(a, ma), face_signatures(b, mb)) else {
+        return Ok(false);
+    };
+    let size = a.size().max(b.size());
+    let (shells_a, shells_b) = (shell_face_indices(a), shell_face_indices(b));
+    let mut used = vec![false; shells_b.len()];
+    for faces_a in &shells_a {
+        if crate::watch::is_cancelled() {
+            return Err(crate::watch::cancelled_error("coincident operands"));
         }
-        let covers = |body: &Body, mesh: &solidcraft_geom::Mesh| {
-            let mut meshed = vec![false; body.face_count()];
-            for &f in &mesh.tri_face {
-                if let Some(m) = meshed.get_mut(f as usize) {
-                    *m = true;
-                }
+        let mut matched = false;
+        for (k, faces_b) in shells_b.iter().enumerate() {
+            if used[k] || faces_b.len() != faces_a.len() {
+                continue;
             }
-            meshed.iter().all(|&m| m)
-        };
-        let lies_on = |from: &solidcraft_geom::Mesh, on: &solidcraft_geom::Mesh, reach: f64| {
-            let tree = solidcraft_geom::compare::TriangleTree::new(on);
-            !from.positions.is_empty() && from.positions.iter().all(|&p| tree.nearest(p).is_some_and(|(d, _)| d <= reach))
-        };
-        let agree = |ma: &solidcraft_geom::Mesh, mb: &solidcraft_geom::Mesh, tol: f64| {
-            let reach = 2.0 * tol + a.size().max(b.size()) * 1e-9;
-            covers(a, ma) && covers(b, mb) && lies_on(ma, mb, reach) && lies_on(mb, ma, reach) && !crate::watch::is_cancelled()
-        };
-        if !agree(meshes.0, meshes.1, tol) {
+            let Some(sig_a) = faces_a.iter().map(|&i| sa.get(i).copied()).collect::<Option<Vec<_>>>() else { continue };
+            let Some(sig_b) = faces_b.iter().map(|&i| sb.get(i).copied()).collect::<Option<Vec<_>>>() else { continue };
+            if same_faces(&sig_a, &sig_b, size) {
+                used[k] = true;
+                matched = true;
+                break;
+            }
+        }
+        if !matched {
             return Ok(false);
         }
-        let fine = tol / 4.0;
-        Ok(match (a.tessellate_with(fine, true), b.tessellate_with(fine, true)) {
-            (Ok(ma), Ok(mb)) => agree(&ma, &mb, fine),
-            _ => false,
-        })
-    })
-    .unwrap_or(false)
+    }
+    Ok(true)
+}
+
+/// Whether every vertex of `from` lies within `reach` of `on`, giving up with a cancellation
+/// error (not a `false`) once the work is cancelled.
+fn boundaries_lie_on(from: &solidcraft_geom::Mesh, on: &solidcraft_geom::Mesh, reach: f64) -> Result<bool> {
+    if from.positions.is_empty() {
+        return Ok(false);
+    }
+    let tree = solidcraft_geom::compare::TriangleTree::new(on);
+    for (i, &p) in from.positions.iter().enumerate() {
+        if i % 64 == 0 && crate::watch::is_cancelled() {
+            return Err(crate::watch::cancelled_error("coincident operands"));
+        }
+        if tree.nearest(p).is_none_or(|(d, _)| d > reach) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn built_boxes_clearly_apart(a: &Body, b: &Body) -> bool {
@@ -1405,7 +1553,7 @@ where
     };
     // The same solid twice: a join or an overlap is the solid itself, a cut leaves nothing.
     if let (Some(ma), Some(mb)) = &meshes
-        && coincident_operands(a, b, (ma, mb), tol_m)
+        && coincident_operands(a, b, (ma, mb), tol_m)?
     {
         return Ok(if op == BoolOp::Cut { None } else { Some(recorded::operand(a, 0, &counts)) });
     }
