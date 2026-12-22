@@ -60,6 +60,84 @@ fn seam_only_sphere_imports_as_a_whole_ball() {
 }
 
 #[test]
+fn offset_support_seam_sphere_keeps_closed_ball_through_disk_round_trip() {
+    let radius = 2.0;
+    let center = Vec3::new(30.0, -12.0, 7.0);
+    let axis = Vec3::new(0.0, 0.6, 0.8);
+    let original = format!("#5=SPHERICAL_SURFACE('',#4,{radius:.16});");
+    let make = |angle| seam_sphere_step(center, radius, axis, Vec3::X, 0.7, false, angle);
+    let ordinary = make(std::f64::consts::PI);
+    let offset = |text: &str, base: f64, distance: f64| {
+        assert_eq!(text.matches(&original).count(), 1);
+        text.replacen(&original, &format!("#105=SPHERICAL_SURFACE('',#4,{base:.16});\n#5=OFFSET_SURFACE('',#105,{distance:.16},.F.);"), 1)
+    };
+    let assert_ball = |text: &str, label: &str| {
+        let imp = step_import(text).unwrap_or_else(|error| panic!("{label}: {error:?}"));
+        assert_eq!(imp.bodies.len(), 1, "{label}: {:?}", imp.warnings);
+        assert!(imp.warnings.is_empty(), "{label}: {:?}", imp.warnings);
+        assert!(imp.bodies[0].closed, "{label}: offset face did not close a ball");
+        if matches!(label, "positive_offset" | "negative_offset") {
+            assert_eq!(imp.bodies[0].file_faces, 1);
+            assert_eq!(imp.bodies[0].face_origin.len(), 6, "{label}: exact spherical patches were not created");
+        }
+        let body = imp.bodies.into_iter().next().unwrap().body;
+        let mesh = body.display_mesh(0.002).unwrap();
+        assert!(!mesh.triangles.is_empty(), "{label}: the analytic solid must display");
+        let m = measure(&body).unwrap();
+        assert!(rel(m.volume, 32.0 * std::f64::consts::PI / 3.0) < 1e-3, "{label}: {:?}", m.volume);
+        assert!(rel(m.area, 16.0 * std::f64::consts::PI) < 1e-3, "{label}: {:?}", m.area);
+        assert!(m.centroid.dist(center) < 1e-3, "{label}: {:?}", m.centroid);
+        assert!(m.volume > 0.0, "{label}: non-positive measured volume");
+        body
+    };
+    struct Scratch(std::path::PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let temp = Scratch(std::env::temp_dir().join(format!("nodes-step-offset-ball-{}-{stamp}", std::process::id())));
+    std::fs::create_dir(&temp.0).unwrap();
+    for (label, text) in
+        [("ordinary", ordinary.clone()), ("positive_offset", offset(&ordinary, 1.5, 0.5)), ("negative_offset", offset(&ordinary, 2.5, -0.5))]
+    {
+        let body = assert_ball(&text, label);
+        let data = step_export(&[&body], label).unwrap();
+        let file = temp.0.join(format!("{label}.step"));
+        std::fs::write(&file, data).unwrap();
+        let written = std::fs::read_to_string(file).unwrap();
+        assert_ball(&written, &format!("reopened {label}"));
+    }
+    let bad = [
+        offset(&ordinary, 1.5, 0.4),  // Declared support cannot contain the seam.
+        offset(&make(2.5), 1.5, 0.5), // End vertices are not antipodal.
+        offset(&ordinary, 1.5, -1.5).replace(
+            "#5=OFFSET_SURFACE('',#105,-1.5000000000000000,.F.);",
+            "#106=OFFSET_SURFACE('',#105,-1.5,.F.);\n#5=OFFSET_SURFACE('',#106,2.,.F.);",
+        ), // A later offset cannot rescue an intermediate support of radius zero.
+    ];
+    assert!(bad[2].contains("#106=OFFSET_SURFACE"));
+    for (i, text) in bad.into_iter().enumerate() {
+        if let Ok(import) = step_import(&text) {
+            // The generic importer can retain an invisible face in a shell
+            // with a topologically paired seam. A closed flag alone is not
+            // proof that canonical analytic geometry was synthesized.
+            for imported in import.bodies {
+                assert_ne!(imported.face_origin.len(), 6, "bad seam case {i} generated spherical patches");
+                assert!(
+                    !imported.closed
+                        || !import.warnings.is_empty()
+                        || imported.body.display_mesh(0.002).is_err()
+                        || imported.body.display_mesh(0.002).is_ok_and(|m| m.triangles.is_empty()),
+                    "bad seam case {i} silently produced displayable closed geometry"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn tilted_seam_only_sphere_imports_as_a_whole_ball() {
     let axis = Vec3::new(0.0, std::f64::consts::FRAC_1_SQRT_2, std::f64::consts::FRAC_1_SQRT_2);
     let text = seam_sphere_step(Vec3::new(30.0, -12.0, 7.0), 1.9845, axis, Vec3::X, 0.7, false, std::f64::consts::PI);

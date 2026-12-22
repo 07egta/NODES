@@ -14,6 +14,7 @@ const DIRECTORY_SCAN_LIMIT: usize = 10_000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileTask {
     Open,
+    EditTaggedPorts,
     Save,
     SaveCopy,
     ManualBackup,
@@ -70,6 +71,7 @@ impl FileTask {
         matches!(
             self,
             Self::Open
+                | Self::EditTaggedPorts
                 | Self::LoadPart
                 | Self::ImportMesh
                 | Self::ImportStep
@@ -80,6 +82,7 @@ impl FileTask {
     pub(crate) fn title(self) -> &'static str {
         match self {
             Self::Open => "作品を開く",
+            Self::EditTaggedPorts => "複数出力の試験形式を別ウィンドウで開く（コピーのみ）",
             Self::Save => "名前を付けて保存（保存先を切り替える）",
             Self::SaveCopy => "作品コピーを保存（編集中の作品はそのまま）",
             Self::ManualBackup => "作品のバックアップを作成",
@@ -103,7 +106,11 @@ impl FileTask {
 
     fn extension(self) -> &'static str {
         match self {
-            Self::Open | Self::Save | Self::SaveCopy | Self::ManualBackup => "morph",
+            Self::Open
+            | Self::EditTaggedPorts
+            | Self::Save
+            | Self::SaveCopy
+            | Self::ManualBackup => "morph",
             Self::ExportStl | Self::ImportMesh => "stl",
             Self::ExportObj => "obj",
             Self::ExportPly => "ply",
@@ -136,7 +143,11 @@ impl FileTask {
     /// Extension text for the footer line.
     fn filter_hint(self) -> &'static str {
         match self {
-            Self::Open | Self::Save | Self::SaveCopy | Self::ManualBackup => ".morph",
+            Self::Open
+            | Self::EditTaggedPorts
+            | Self::Save
+            | Self::SaveCopy
+            | Self::ManualBackup => ".morph",
             Self::ExportStl => ".stl",
             Self::ExportObj => ".obj",
             Self::ExportPly => ".ply",
@@ -155,6 +166,7 @@ impl FileTask {
     fn action_label(self) -> &'static str {
         match self {
             Self::Open => "開く",
+            Self::EditTaggedPorts => "複数出力エディターで開く",
             Self::Save => "保存",
             Self::SaveCopy => "コピーを保存",
             Self::ManualBackup => "バックアップを作成",
@@ -220,6 +232,7 @@ struct Entry {
 
 pub struct FilePicker {
     pub task: FileTask,
+    recovered_name_only: bool,
     directory: PathBuf,
     location: String,
     filename: String,
@@ -248,6 +261,7 @@ impl FilePicker {
         };
         let mut picker = Self {
             task,
+            recovered_name_only: false,
             location: directory.to_string_lossy().into_owned(),
             directory,
             filename,
@@ -266,6 +280,12 @@ impl FilePicker {
         };
         picker.refresh();
         picker
+    }
+
+    /// A recovered copy must retain the source and choose an unused name.
+    pub(crate) fn with_recovered_name_only(mut self, required: bool) -> Self {
+        self.recovered_name_only = required && self.task == FileTask::Save;
+        self
     }
 
     pub fn show(&mut self, ctx: &egui::Context) -> Option<PickerEvent> {
@@ -795,15 +815,19 @@ impl FilePicker {
                 Some("保存先のフォルダーが見つかりません。場所を選び直してください。".into());
             return None;
         }
-        // Never enter overwrite confirmation for a backup, even for a
-        // dangling symlink. Publication independently checks for races.
-        if self.task == FileTask::ManualBackup {
+        // Backups and recovered copies never overwrite, including dangling
+        // symlinks. The persistence layer independently checks publication races.
+        if self.task == FileTask::ManualBackup || self.recovered_name_only {
             return match fs::symlink_metadata(&path) {
                 Ok(_) => {
-                    self.error = Some(
+                    self.error = Some(if self.recovered_name_only {
+                        self.focus_filename = true;
+                        "復旧した作品を保存するには、使われていない新しい名前を指定してください。"
+                            .into()
+                    } else {
                         "同じ名前が使われています。バックアップには新しい名前を指定してください。"
-                            .into(),
-                    );
+                            .into()
+                    });
                     None
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -871,13 +895,21 @@ fn validate_export_filename(path: &Path) -> Result<(), String> {
     {
         return Err(invalid());
     }
+    if windows_reserved_component(&name) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+/// Lexical DOS alias check; it never opens or stats the component.
+pub(crate) fn windows_reserved_component(name: &str) -> bool {
     let stem = name
         .split('.')
         .next()
         .unwrap_or("")
         .trim_end_matches(' ')
         .to_ascii_uppercase();
-    if matches!(
+    matches!(
         stem.as_str(),
         "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
     ) || stem
@@ -889,10 +921,6 @@ fn validate_export_filename(path: &Path) -> Result<(), String> {
                 "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
             )
         })
-    {
-        return Err(invalid());
-    }
-    Ok(())
 }
 
 fn export_access_error(path: &Path, error: &std::io::Error) -> String {
@@ -974,18 +1002,7 @@ fn windows_path_error(path: &Path) -> Option<&'static str> {
         };
         // Inspect only; do not round-trip the actual PathBuf through a string.
         let name = name.to_string_lossy();
-        let stem = name.split('.').next().unwrap_or("").trim_end_matches(' ');
-        let upper = stem.to_ascii_uppercase();
-        let numbered = upper
-            .strip_prefix("COM")
-            .or_else(|| upper.strip_prefix("LPT"));
-        if matches!(
-            upper.as_str(),
-            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-        ) || matches!(
-            numbered,
-            Some("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
-        ) {
+        if windows_reserved_component(&name) {
             return Some("Windows で予約された名前は指定できません。");
         }
         // Avoid Win32 aliases caused by trimming a trailing space or dot.

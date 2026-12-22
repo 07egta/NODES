@@ -333,6 +333,43 @@ mod data_dam_worker_tests {
     }
 }
 
+fn tagged_port_editor_command(
+    executable: &std::path::Path,
+    source: &std::path::Path,
+) -> std::process::Command {
+    let mut command = std::process::Command::new(executable);
+    command.arg("--edit-ports").arg(source);
+    command
+}
+
+type PortEditorChildExit = std::sync::mpsc::Receiver<std::io::Result<std::process::ExitStatus>>;
+
+fn watch_tagged_port_editor(
+    mut child: std::process::Child,
+    ctx: egui::Context,
+) -> PortEditorChildExit {
+    let (done, receive) = std::sync::mpsc::sync_channel(1);
+    // Reap off the UI thread. A terminal notification never waits on the UI.
+    std::thread::spawn(move || {
+        let result = child.wait();
+        if done.try_send(result).is_ok() {
+            ctx.request_repaint();
+        }
+    });
+    receive
+}
+
+fn launch_tagged_port_editor(
+    source: &std::path::Path,
+    ctx: egui::Context,
+) -> Result<PortEditorChildExit, String> {
+    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+    let child = tagged_port_editor_command(&executable, source)
+        .spawn()
+        .map_err(|error| error.to_string())?;
+    Ok(watch_tagged_port_editor(child, ctx))
+}
+
 #[derive(Clone)]
 enum PendingAction {
     New,
@@ -672,6 +709,7 @@ pub struct NodesApp {
     partial_3dm_notice_open: bool,
     stl_export: StlExportUi,
     toast: toast::ToastQueue,
+    port_editor_children: Vec<PortEditorChildExit>,
     confirm_action: Option<PendingAction>,
     allow_close: bool,
     preview_mode: u8,
@@ -877,6 +915,7 @@ impl NodesApp {
             external_open_failure,
             project_open_failure: None,
             file_picker: None,
+            port_editor_children: Vec::new(),
             after_save: None,
             dirty: false,
             status_edges,
@@ -1278,11 +1317,14 @@ impl NodesApp {
         if save_as || self.file_path.is_none() {
             self.refresh_dirty();
             let suffix = if self.recovered_copy { "-復元" } else { "" };
-            self.file_picker = Some(FilePicker::new(
-                FileTask::Save,
-                self.start_directory(),
-                format!("{}{suffix}.morph", safe_name(&self.project.name)),
-            ));
+            self.file_picker = Some(
+                FilePicker::new(
+                    FileTask::Save,
+                    self.start_directory(),
+                    format!("{}{suffix}.morph", safe_name(&self.project.name)),
+                )
+                .with_recovered_name_only(self.recovered_copy),
+            );
             return false;
         }
         let Some(path) = self.file_path.clone() else {
@@ -1595,6 +1637,16 @@ impl NodesApp {
             String::new(),
         ));
     }
+    fn open_tagged_port_editor_dialog(&mut self) {
+        if self.departure_modal_active() {
+            return;
+        }
+        self.file_picker = Some(FilePicker::new(
+            FileTask::EditTaggedPorts,
+            self.start_directory(),
+            String::new(),
+        ));
+    }
     fn start_directory(&self) -> PathBuf {
         self.file_path
             .as_ref()
@@ -1614,7 +1666,44 @@ impl NodesApp {
             })
             .unwrap_or_else(|| PathBuf::from("."))
     }
+    fn finish_tagged_port_editor_children(&mut self) {
+        use std::sync::mpsc::TryRecvError;
+        let mut failures = Vec::new();
+        self.port_editor_children
+            .retain(|child| match child.try_recv() {
+                Err(TryRecvError::Empty) => true,
+                Err(TryRecvError::Disconnected) => false,
+                Ok(Ok(status)) if status.success() => false,
+                Ok(Ok(status)) => {
+                    failures.push(match status.code() {
+                        Some(code) => format!(
+                            "複数出力エディターがエラーで終了しました（終了コード {code}）。"
+                        ),
+                        None => "複数出力エディターが中断されました。".into(),
+                    });
+                    false
+                }
+                Ok(Err(_)) => {
+                    failures.push("複数出力エディターの終了を確認できませんでした。".into());
+                    false
+                }
+            });
+        for message in failures {
+            self.notify(message, true);
+        }
+    }
+
     fn file_dialog(&mut self, ctx: &egui::Context) {
+        self.file_dialog_with_port_editor(ctx, |source| {
+            launch_tagged_port_editor(source, ctx.clone())
+        });
+    }
+
+    fn file_dialog_with_port_editor(
+        &mut self,
+        ctx: &egui::Context,
+        launch: impl FnOnce(&std::path::Path) -> Result<PortEditorChildExit, String>,
+    ) {
         // An unaccepted backup belongs to the document for which it was opened.
         if self
             .file_picker
@@ -1635,7 +1724,8 @@ impl NodesApp {
         if let Some((task, event)) = response {
             self.file_picker = None;
             match event {
-                PickerEvent::Cancelled if task == FileTask::SaveCopy => {}
+                PickerEvent::Cancelled
+                    if matches!(task, FileTask::SaveCopy | FileTask::EditTaggedPorts) => {}
                 PickerEvent::Cancelled if task == FileTask::ManualBackup => {}
                 PickerEvent::Cancelled => {
                     self.after_save = None;
@@ -1645,6 +1735,13 @@ impl NodesApp {
                 }
                 PickerEvent::Chosen(path) => match task {
                     FileTask::Open => self.request(PendingAction::Open(path), ctx),
+                    FileTask::EditTaggedPorts => match launch(&path) {
+                        Ok(child) => self.port_editor_children.push(child),
+                        Err(error) => self.notify(
+                            format!("複数出力エディターを開けませんでした: {error}"),
+                            true,
+                        ),
+                    },
                     FileTask::SaveCopy => {
                         self.apply_departing_gcode_drafts(ctx);
                         self.save_copy_to(path);
@@ -2952,6 +3049,14 @@ impl NodesApp {
                             }
                             if ui.button("バックアップを作成").clicked() {
                                 self.open_manual_backup_dialog();
+                                ui.close();
+                            }
+                            if ui
+                                .button("複数出力の配線を編集…")
+                                .on_hover_text("試験形式専用。別ウィンドウで開き、元の作品は上書きしません。")
+                                .clicked()
+                            {
+                                self.open_tagged_port_editor_dialog();
                                 ui.close();
                             }
                             if ui.button("作品プロパティ…").clicked() {
@@ -6552,6 +6657,7 @@ impl eframe::App for NodesApp {
         let _ui_sample = crate::ui_profile::begin(ctx);
         self.compute_tick(ctx);
         self.finish_pending_3dm_export();
+        self.finish_tagged_port_editor_children();
         self.cage_edit
             .begin_viewport_frame(ctx.input(|i| i.pointer.primary_down()));
         self.suppress_history = false;
@@ -7902,11 +8008,29 @@ fn same_project_path(a: &Path, b: &Path) -> bool {
 }
 
 fn safe_name(name: &str) -> String {
-    let result: String = name
+    // Preserve room in one portable UTF-8 file component for the generated
+    // date/time, extension and split index. User-entered names are unchanged.
+    const MAX_STEM_BYTES: usize = 215;
+    let mut result: String = name
         .chars()
         .filter(|c| !"/\\:*?\"<>|".contains(*c) && !c.is_control())
         .take(70)
         .collect();
+    fn truncate_component(result: &mut String, budget: usize) {
+        if result.len() <= budget {
+            return;
+        }
+        let mut end = budget;
+        while !result.is_char_boundary(end) {
+            end -= 1;
+        }
+        result.truncate(end);
+    }
+    truncate_component(&mut result, MAX_STEM_BYTES);
+    if crate::file_picker::windows_reserved_component(&result) {
+        truncate_component(&mut result, MAX_STEM_BYTES - 1);
+        result.insert(0, '_');
+    }
     if result.trim().is_empty() {
         "NODES".into()
     } else {
@@ -7922,6 +8046,104 @@ mod export_3dm_ui_tests {
         assert_eq!(export_3dm_file_name("作品"), "作品.3dm");
         assert!(export_3dm_file_name("a/b:c").ends_with(".3dm"));
         assert_eq!(export_3dm_file_name(""), "NODES.3dm");
+    }
+
+    #[test]
+    fn generated_reserved_titles_suggest_ordinary_export_files() {
+        use crate::file_picker::export_destination_exists;
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let tick = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = Scratch(
+            std::env::temp_dir().join(format!("nodes-reserved-name-{}-{tick}", std::process::id())),
+        );
+        std::fs::create_dir(&dir.0).unwrap();
+        for (name, expected) in [
+            ("NUL", "_NUL.3dm"),
+            ("cOm¹.作品", "_cOm¹.作品.3dm"),
+            ("con .メモ", "_con .メモ.3dm"),
+            ("LPT9", "_LPT9.3dm"),
+            ("COM10", "COM10.3dm"),
+            ("LPT0", "LPT0.3dm"),
+            ("ＣＯＮ", "ＣＯＮ.3dm"),
+            ("作品", "作品.3dm"),
+        ] {
+            let filename = export_3dm_file_name(name);
+            assert_eq!(
+                filename, expected,
+                "generated reserved title must suggest an ordinary file"
+            );
+            let target = dir.0.join(filename);
+            assert!(!export_destination_exists(&target).unwrap());
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&target)
+                .unwrap();
+            assert!(export_destination_exists(&target).unwrap());
+        }
+        // A literal name supplied by the user is not silently rewritten or probed as a device.
+        assert!(export_destination_exists(&dir.0.join("NUL.3dm")).is_err());
+        assert!(export_destination_exists(&dir.0.join("cOm¹.作品.3dm")).is_err());
+        assert_eq!(format!("{}.morph", safe_name("NUL")), "_NUL.morph");
+        let long = format!("NUL.{}", "𠮷".repeat(65));
+        let stem = safe_name(&long);
+        assert!(stem.starts_with("_NUL.") && stem.len() <= 215);
+        assert!(export_destination_exists(&dir.0.join(format!("{stem}.3dm"))).is_ok());
+    }
+
+    #[test]
+    fn generated_filename_remains_portable_for_supplementary_japanese() {
+        use nodes::stl_export::{OutputFormat, default_file_name, numbered_path};
+        let title = "𠮷".repeat(70);
+        let three_dm = export_3dm_file_name(&title);
+        assert!(
+            three_dm.len() <= 255,
+            "generated 3DM filename exceeds a portable component"
+        );
+        assert!(three_dm.ends_with(".3dm"));
+        assert!(three_dm.trim_end_matches(".3dm").chars().all(|c| c == '𠮷'));
+        assert_eq!(
+            export_3dm_file_name(&"桜".repeat(70)),
+            format!("{}.3dm", "桜".repeat(70))
+        );
+        let export = default_file_name(
+            &safe_name(&title),
+            OutputFormat::StlBinary,
+            std::time::UNIX_EPOCH,
+        );
+        let written = numbered_path(Path::new(&export), usize::MAX, 2);
+        let leaf = written.file_name().unwrap().to_str().unwrap();
+        assert!(leaf.len() <= 255 && leaf.ends_with(".stl"));
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let tick = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = Scratch(
+            std::env::temp_dir().join(format!("nodes-export-leaf-{}-{tick}", std::process::id())),
+        );
+        std::fs::create_dir(&dir.0).unwrap();
+        for name in [three_dm.as_str(), leaf] {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(dir.0.join(name))
+                .unwrap();
+        }
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 2);
     }
 
     #[test]
@@ -8982,6 +9204,148 @@ mod save_shortcut_ui_tests {
         assert_eq!(std::fs::read(&original).unwrap(), original_bytes);
         assert_eq!(std::fs::read(&snapshot).unwrap(), snapshot_bytes);
         assert_eq!(std::fs::read(&broken).unwrap(), b"{broken");
+    }
+
+    #[test]
+    fn recovered_departure_picker_keeps_open_for_a_new_name_without_offering_overwrite() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let tick = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = Scratch(std::env::temp_dir().join(format!(
+            "nodes-recovered-picker-{}-{tick}",
+            std::process::id()
+        )));
+        std::fs::create_dir(&root.0).unwrap();
+        let original = root.0.join("現在の作品.morph");
+        let recovery = root.0.join("recovery.morph");
+        let fresh = root.0.join("復元した別名.morph");
+        let before = Project::new("現在の作品", Graph::default());
+        let after = Project::new("復旧した作品", Graph::default());
+        persistence::save(&original, &before).unwrap();
+        persistence::save(&recovery, &after).unwrap();
+        let original_bytes = std::fs::read(&original).unwrap();
+        let recovery_bytes = std::fs::read(&recovery).unwrap();
+        let ctx = egui::Context::default();
+        ctx.style_mut(|style| style.animation_time = 0.);
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, Some(original.clone()), Some(root.0.join("unused.png")));
+        app.restore_recovery(&recovery, &ctx).unwrap();
+        app.request(PendingAction::Exit, &ctx);
+        assert!(matches!(app.confirm_action, Some(PendingAction::Exit)));
+        let run = |app: &mut NodesApp, events| {
+            ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(980., 780.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    app.file_dialog(ctx);
+                    app.confirm_dialog(ctx);
+                },
+            )
+        };
+        fn visible(frame: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
+            fn find(shape: &egui::Shape, clip: egui::Rect, label: &str) -> Option<egui::Pos2> {
+                match shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => {
+                        let pos = text.visual_bounding_rect().center();
+                        clip.contains(pos).then_some(pos)
+                    }
+                    egui::Shape::Vec(shapes) => {
+                        shapes.iter().find_map(|shape| find(shape, clip, label))
+                    }
+                    _ => None,
+                }
+            }
+            frame
+                .shapes
+                .iter()
+                .find_map(|shape| find(&shape.shape, shape.clip_rect, label))
+        }
+        let click = |app: &mut NodesApp, label| {
+            let _ = run(app, vec![]);
+            let frame = run(app, vec![]);
+            let pos = visible(&frame, label).unwrap_or_else(|| panic!("missing button {label}"));
+            let _ = run(app, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                let _ = run(
+                    app,
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            }
+        };
+        let paste_name = |app: &mut NodesApp, path: &Path| {
+            let _ = run(app, vec![]);
+            let modifiers = egui::Modifiers {
+                ctrl: true,
+                command: true,
+                ..Default::default()
+            };
+            let key = |pressed| egui::Event::Key {
+                key: egui::Key::A,
+                physical_key: Some(egui::Key::A),
+                pressed,
+                repeat: false,
+                modifiers,
+            };
+            let _ = run(
+                app,
+                vec![
+                    key(true),
+                    egui::Event::Paste(path.to_string_lossy().into_owned()),
+                    key(false),
+                ],
+            );
+        };
+        click(&mut app, "保存して進む");
+        assert!(app.file_picker.is_some());
+        assert!(matches!(app.after_save, Some(PendingAction::Exit)));
+        paste_name(&mut app, &original);
+        click(&mut app, "保存");
+        let rejected = run(&mut app, vec![]);
+        assert!(
+            visible(&rejected, "上書きする").is_none(),
+            "recovered picker offered an overwrite the writer can never accept"
+        );
+        assert!(
+            visible(
+                &rejected,
+                "エラー: 復旧した作品を保存するには、使われていない新しい名前を指定してください。"
+            )
+            .is_some()
+        );
+        assert!(app.file_picker.is_some());
+        assert!(matches!(app.after_save, Some(PendingAction::Exit)));
+        assert!(app.confirm_action.is_none() && !app.allow_close && app.dirty);
+        assert_eq!(app.project, after);
+        assert_eq!(std::fs::read(&original).unwrap(), original_bytes);
+        assert_eq!(std::fs::read(&recovery).unwrap(), recovery_bytes);
+
+        paste_name(&mut app, &fresh);
+        click(&mut app, "保存");
+        assert!(app.file_picker.is_none() && app.after_save.is_none());
+        assert!(app.allow_close && !app.dirty);
+        assert_eq!(app.file_path.as_ref(), Some(&fresh));
+        assert_eq!(persistence::load(&fresh).unwrap(), after);
+        assert_eq!(std::fs::read(&original).unwrap(), original_bytes);
+        assert_eq!(std::fs::read(&recovery).unwrap(), recovery_bytes);
     }
 
     #[test]
@@ -12142,3 +12506,238 @@ mod undo_operation_boundary_tests;
 #[cfg(test)]
 #[path = "wire_palette_ui_tests.rs"]
 mod wire_palette_ui_tests;
+
+#[cfg(test)]
+mod tagged_port_file_menu_tests {
+    use super::*;
+    use nodes::multi_port::{PortProject, PortRef, X_PORT, session::PortSession};
+    use std::ffi::OsStr;
+
+    #[cfg(unix)]
+    #[test]
+    fn parent_observes_a_real_child_error_without_blocking_or_repeating_it() {
+        use std::io::Write as _;
+        use std::process::{Command, Stdio};
+
+        for (script, expected) in [
+            (
+                "IFS= read -r line || exit 9; exit 7",
+                Some("複数出力エディターがエラーで終了しました（終了コード 7）。"),
+            ),
+            ("IFS= read -r line || exit 9; exit 0", None),
+        ] {
+            let ctx = egui::Context::default();
+            let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+            let mut app = NodesApp::new(&cc, None, Some(PathBuf::from("unused-child-status.png")));
+            app.toast = Default::default();
+            let before = app.project.clone();
+            let mut child = Command::new("/bin/sh")
+                .args(["-c", script])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let mut stdin = child.stdin.take().unwrap();
+            let receiver = watch_tagged_port_editor(child, ctx.clone());
+            app.port_editor_children.push(receiver);
+            for _ in 0..3 {
+                let _ = ctx.run(egui::RawInput::default(), |_| {
+                    app.finish_tagged_port_editor_children()
+                });
+                assert_eq!(
+                    app.port_editor_children.len(),
+                    1,
+                    "gated child is still running"
+                );
+                assert!(app.toast.is_empty(), "no notice before an actual exit");
+            }
+            stdin.write_all(b"continue\n").unwrap();
+            drop(stdin);
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !app.port_editor_children.is_empty() && Instant::now() < deadline {
+                let _ = ctx.run(egui::RawInput::default(), |_| {
+                    app.finish_tagged_port_editor_children()
+                });
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(app.port_editor_children.is_empty(), "reaper never retired");
+            match expected {
+                Some(expected) => {
+                    let toast = app.toast.active().expect("visible child error notice");
+                    assert!(toast.error);
+                    assert_eq!(toast.message, expected);
+                }
+                None => assert!(app.toast.is_empty(), "ordinary exit must stay silent"),
+            }
+            app.toast = Default::default();
+            let _ = ctx.run(egui::RawInput::default(), |_| {
+                app.finish_tagged_port_editor_children()
+            });
+            assert!(app.toast.is_empty(), "one child exit must not report again");
+            assert_eq!(app.project, before);
+        }
+    }
+
+    #[test]
+    fn copy_only_ports_menu_keeps_both_projects_untouched() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = Scratch(
+            std::env::temp_dir().join(format!("nodes-port-menu-{}-{unique}", std::process::id())),
+        );
+        std::fs::create_dir(&dir.0).unwrap();
+        let original = dir.0.join("通常 作品.morph");
+        let source = dir.0.join("複数出力 01.morph");
+        persistence::save(&original, &Project::new("通常の作品", Graph::default())).unwrap();
+        let mut graph = Graph::default();
+        let point = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let add = graph.add(NodeKind::Add, [0.; 2]).unwrap();
+        let mut ports = PortProject::from_legacy(Project::new("試験形式", graph)).unwrap();
+        ports
+            .connect(
+                PortRef {
+                    node: point,
+                    port: X_PORT,
+                },
+                add,
+                "a",
+            )
+            .unwrap();
+        let source_bytes = ports.encode().unwrap();
+        std::fs::write(&source, &source_bytes).unwrap();
+        let original_bytes = std::fs::read(&original).unwrap();
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, Some(original.clone()), Some(dir.0.join("unused.png")));
+        app.project.name = "通常の作品・未保存編集".into();
+        app.dirty = true;
+        let before = app.project.clone();
+        let revision = app.revision;
+        let generation = app.document_generation;
+        let launches = std::cell::RefCell::new(Vec::new());
+        let fake_exe = dir.0.join("NODES test.exe");
+        let run = |app: &mut NodesApp, events| {
+            ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1400., 820.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    app.topbar(ctx);
+                    app.file_dialog_with_port_editor(ctx, |path| {
+                        let command = tagged_port_editor_command(&fake_exe, path);
+                        assert_eq!(command.get_program(), fake_exe.as_os_str());
+                        assert_eq!(
+                            command.get_args().collect::<Vec<_>>(),
+                            [OsStr::new("--edit-ports"), path.as_os_str()]
+                        );
+                        launches.borrow_mut().push(path.to_owned());
+                        PortSession::load_tagged(path).map(|_| std::sync::mpsc::sync_channel(1).1)
+                    });
+                },
+            )
+        };
+        fn text_center(shape: &egui::Shape, expected: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == expected => {
+                    Some(shape.visual_bounding_rect().center())
+                }
+                egui::Shape::Vec(children) => {
+                    children.iter().find_map(|s| text_center(s, expected))
+                }
+                _ => None,
+            }
+        }
+        let click = |app: &mut NodesApp, label: &str| {
+            let pos = (0..3)
+                .find_map(|_| {
+                    run(app, vec![]).shapes.iter().find_map(|item| {
+                        text_center(&item.shape, label).filter(|p| item.clip_rect.contains(*p))
+                    })
+                })
+                .unwrap_or_else(|| panic!("visible label: {label}"));
+            let _ = run(app, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                let _ = run(
+                    app,
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            }
+        };
+        let open_menu = |app: &mut NodesApp| {
+            click(app, "ファイル");
+            click(app, "複数出力の配線を編集…");
+            assert_eq!(
+                app.file_picker.as_ref().map(|p| p.task),
+                Some(FileTask::EditTaggedPorts)
+            );
+        };
+        open_menu(&mut app);
+        click(&mut app, "    複数出力 01.morph");
+        assert!(run(&mut app, vec![]).shapes.iter().any(|item| {
+            text_center(&item.shape, "選択中: 複数出力 01.morph")
+                .is_some_and(|p| item.clip_rect.contains(p))
+        }));
+        click(&mut app, "複数出力エディターで開く");
+        assert_eq!(launches.borrow().as_slice(), std::slice::from_ref(&source));
+        assert!(app.file_picker.is_none());
+
+        open_menu(&mut app);
+        click(&mut app, "    通常 作品.morph");
+        assert!(run(&mut app, vec![]).shapes.iter().any(|item| {
+            text_center(&item.shape, "選択中: 通常 作品.morph")
+                .is_some_and(|p| item.clip_rect.contains(p))
+        }));
+        click(&mut app, "複数出力エディターで開く");
+        assert_eq!(*launches.borrow(), [source.clone(), original.clone()]);
+        assert!(PortSession::load_tagged(&original).is_err());
+
+        open_menu(&mut app);
+        for pressed in [true, false] {
+            let _ = run(
+                &mut app,
+                vec![egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: Some(egui::Key::Escape),
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+        assert_eq!(
+            launches.borrow().len(),
+            2,
+            "Cancel must not start an editor"
+        );
+        assert!(app.file_picker.is_none());
+        assert!(app.confirm_action.is_none() && app.after_save.is_none());
+        assert!(app.dirty);
+        assert_eq!(app.project, before);
+        assert_eq!(app.revision, revision);
+        assert_eq!(app.document_generation, generation);
+        assert_eq!(app.file_path.as_deref(), Some(original.as_path()));
+        assert_eq!(std::fs::read(&original).unwrap(), original_bytes);
+        assert_eq!(std::fs::read(&source).unwrap(), source_bytes);
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 2);
+    }
+}
