@@ -751,12 +751,23 @@ mod tests {
 
     #[test]
     fn degenerate_segment_threshold_matches_positional_epsilon() {
+        // Both coordinates must be strictly below the positional epsilon: the predicate is an AND,
+        // so a segment that is short in x but not in y (or exactly at the epsilon in either axis)
+        // is still a real segment.
         assert!(has_degenerate_segment(
             &[[0., 0., 0.], [POS_EQUAL_EPS * 0.5, 0., 0.]],
             false
         ));
         assert!(has_degenerate_segment(
+            &[[0., 0., 0.], [0., POS_EQUAL_EPS * 0.5, 0.]],
+            false
+        ));
+        assert!(!has_degenerate_segment(
             &[[0., 0., 0.], [POS_EQUAL_EPS, POS_EQUAL_EPS * 0.5, 0.]],
+            false
+        ));
+        assert!(!has_degenerate_segment(
+            &[[0., 0., 0.], [POS_EQUAL_EPS * 0.5, POS_EQUAL_EPS, 0.]],
             false
         ));
         assert!(!has_degenerate_segment(
