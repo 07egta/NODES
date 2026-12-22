@@ -514,7 +514,7 @@ fn recognize_circular_arc(curve: &CurveGeometry) -> Option<CircularArc> {
     let radial = |t| -> Option<Point3> { unit(sub(curve.point(t).ok()?, center)).ok() };
     let start_direction = radial(0.)?;
     let mut previous = start_direction;
-    let mut sweep = 0.;
+    let mut sweep: f64 = 0.;
     let breaks = curve.breaks();
     for pair in breaks.windows(2) {
         for t in [pair[0] + (pair[1] - pair[0]) * 0.5, pair[1]] {
