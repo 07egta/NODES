@@ -884,11 +884,15 @@ fn oversized_dialog_yields_to_an_earlier_confirmation() {
     assert!(f.app.oversized_pending.is_some());
 
     // An unsaved-changes confirmation owns the frame; the oversized dialog waits.
+    // Each newly shown egui area needs a sizing frame before it paints.
     f.app.confirm_action = Some(PendingAction::Exit);
+    f.run(vec![], false);
     let painted = f.run(vec![], false);
+    assert!(find_text(&painted, "作品に未保存の変更があります").is_some());
     assert!(find_text(&painted, "上限を超えた未適用の下書きがあります").is_none());
 
     f.app.confirm_action = None;
+    f.run(vec![], false);
     let painted = f.run(vec![], false);
     assert!(find_text(&painted, "上限を超えた未適用の下書きがあります").is_some());
 }
