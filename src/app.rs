@@ -1653,6 +1653,7 @@ impl NodesApp {
                         }
                     }
                     FileTask::LoadPart => {
+                        let old_definition_count = self.project.graph.clusters.len();
                         match cluster::load_part(&path, &mut self.project.graph) {
                             Ok(def_id) => {
                                 let at = self.canvas.center_for_add(&self.project);
@@ -1661,7 +1662,13 @@ impl NodesApp {
                                         self.canvas.select_only(id);
                                         self.notify("部品を読み込みました", false);
                                     }
-                                    Err(e) => self.notify(e, true),
+                                    Err(e) => {
+                                        // Loading only appends definitions, and node insertion
+                                        // fails before changing the graph. Roll back the import
+                                        // when its instance cannot be placed.
+                                        self.project.graph.clusters.truncate(old_definition_count);
+                                        self.notify(e, true);
+                                    }
                                 }
                             }
                             Err(e) => self.notify(e, true),
@@ -12133,3 +12140,6 @@ mod undo_operation_boundary_tests;
 #[cfg(test)]
 #[path = "wire_palette_ui_tests.rs"]
 mod wire_palette_ui_tests;
+
+#[cfg(test)]
+mod atomic_part_import_tests;
