@@ -209,6 +209,7 @@ impl egui::Plugin for ReturnFocus {
 pub enum PickerEvent {
     Cancelled,
     Chosen(PathBuf),
+    ConfirmedSaveCopy { path: PathBuf, revision: Vec<u8> },
 }
 
 struct Entry {
@@ -232,6 +233,7 @@ pub struct FilePicker {
     error: Option<String>,
     truncated: bool,
     overwrite: Option<PathBuf>,
+    copy_overwrite_revision: Option<Vec<u8>>,
     focus_filename: bool,
     focus_overwrite_back: bool,
     capture_return_focus: bool,
@@ -258,6 +260,7 @@ impl FilePicker {
             error: None,
             truncated: false,
             overwrite: None,
+            copy_overwrite_revision: None,
             focus_filename: true,
             focus_overwrite_back: false,
             capture_return_focus: true,
@@ -353,6 +356,7 @@ impl FilePicker {
                         }
                         if back.clicked() {
                             self.overwrite = None;
+                            self.copy_overwrite_revision = None;
                             self.focus_filename = true;
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -667,6 +671,7 @@ impl FilePicker {
                 self.selected_file = None;
                 self.error = None;
                 self.overwrite = None;
+                self.copy_overwrite_revision = None;
                 if self.task.picks_existing() {
                     self.filename.clear();
                 }
@@ -815,6 +820,22 @@ impl FilePicker {
                 }
             };
         }
+        if self.task == FileTask::SaveCopy {
+            return match copy_destination_revision(&path) {
+                Ok(Some(bytes)) => {
+                    self.overwrite = Some(path);
+                    self.copy_overwrite_revision = Some(bytes);
+                    self.focus_overwrite_back = true;
+                    self.error = None;
+                    None
+                }
+                Ok(None) => Some(PickerEvent::Chosen(path)),
+                Err(error) => {
+                    self.error = Some(error);
+                    None
+                }
+            };
+        }
         match path.try_exists() {
             Ok(true) if !path.is_file() => {
                 self.error = Some(
@@ -839,6 +860,19 @@ impl FilePicker {
 
     fn confirm_overwrite(&mut self) -> Option<PickerEvent> {
         let path = self.overwrite.take()?;
+        if self.task == FileTask::SaveCopy {
+            let revision = self.copy_overwrite_revision.take();
+            if let Some(revision) = revision
+                && matches!(copy_destination_revision(&path), Ok(Some(now)) if now == revision)
+            {
+                return Some(PickerEvent::ConfirmedSaveCopy { path, revision });
+            }
+            self.error = Some(
+                "確認後にコピー先が変わりました。保存先を確認し、もう一度操作してください。".into(),
+            );
+            self.focus_filename = true;
+            return None;
+        }
         if self.task.is_geometry_export()
             && let Err(error) = export_destination_exists(&path)
         {
@@ -906,6 +940,17 @@ fn export_access_error(path: &Path, error: &std::io::Error) -> String {
             "書き出し先を確認できませんでした: {}: {error}",
             path.display()
         )
+    }
+}
+
+fn copy_destination_revision(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() && !meta.permissions().readonly() => {
+            nodes::persistence::load_with_bytes(path).map(|(_, bytes)| Some(bytes))
+        }
+        Ok(_) => Err("コピー先が通常の書き込み可能な作品ファイルではありません。".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("コピー先を確認できませんでした: {error}")),
     }
 }
 
@@ -1311,18 +1356,56 @@ mod directory_listing_tests {
         }
     }
 
+    #[test]
+    fn save_copy_overwrite_confirmation_is_bound_to_the_exact_destination_bytes() {
+        let folder = temp_directory("stale-save-copy");
+        let path = folder.0.join("作品の控え.morph");
+        let project = |name| nodes::persistence::Project::new(name, nodes::model::Graph::default());
+        nodes::persistence::save(&path, &project("Revision A")).unwrap();
+        let original = fs::read(&path).unwrap();
+        let mut picker = FilePicker::new(
+            FileTask::SaveCopy,
+            folder.0.clone(),
+            "作品の控え.morph".into(),
+        );
+        assert!(picker.choose().is_none());
+        assert_eq!(picker.overwrite.as_deref(), Some(path.as_path()));
+        nodes::persistence::save(&path, &project("Revision B")).unwrap();
+        let replacement = fs::read(&path).unwrap();
+        assert_eq!(original.len(), replacement.len());
+        assert_ne!(original, replacement);
+        assert!(
+            picker.confirm_overwrite().is_none(),
+            "approval cannot apply to a different revision"
+        );
+        assert!(
+            picker
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("コピー先が変わりました")
+        );
+        assert_eq!(fs::read(&path).unwrap(), replacement);
+        assert!(picker.choose().is_none());
+        assert!(matches!(picker.confirm_overwrite(),
+           Some(PickerEvent::ConfirmedSaveCopy {path: p, revision}) if p == path && revision == replacement));
+        assert_eq!(fs::read(&path).unwrap(), replacement);
+    }
+
     #[cfg(windows)]
     #[test]
     fn project_save_copy_uses_the_existing_overwrite_confirmation() {
         let directory = temp_directory("project-copy");
         let existing = directory.0.join("copy.morph");
-        fs::write(&existing, b"previous").unwrap();
+        let project = nodes::persistence::Project::new("previous", nodes::model::Graph::default());
+        nodes::persistence::save(&existing, &project).unwrap();
+        let existing_bytes = fs::read(&existing).unwrap();
 
         for task in [FileTask::Save, FileTask::SaveCopy] {
             let mut picker = FilePicker::new(task, directory.0.clone(), "copy".into());
             assert!(picker.choose().is_none());
             assert_eq!(picker.overwrite.as_deref(), Some(existing.as_path()));
-            assert_eq!(fs::read(&existing).unwrap(), b"previous");
+            assert_eq!(fs::read(&existing).unwrap(), existing_bytes);
 
             let mut picker = FilePicker::new(task, directory.0.clone(), "new-copy".into());
             assert!(matches!(picker.choose(), Some(PickerEvent::Chosen(path))
