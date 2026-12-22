@@ -209,6 +209,14 @@ fn blocked_enter(events: &[egui::Event]) -> bool {
     })
 }
 
+// The command body can be shorter than its buttons. Reveal only a newly
+// focused control so a user can still scroll away from it afterwards.
+fn reveal_focused_body_control(ui: &egui::Ui, response: &egui::Response) {
+    if response.gained_focus() && !ui.clip_rect().contains_rect(response.rect) {
+        response.scroll_to_me(None);
+    }
+}
+
 fn eligible_shape_arg(
     runner: &CommandRunner,
     selected: Option<NodeId>,
@@ -504,8 +512,7 @@ impl CommandUi {
                 } if *modifiers == egui::Modifiers::NONE)
             })
         });
-        let modal = egui::Modal::new(egui::Id::new("direct_cad_command")).show(ctx, |ui| {
-            ui.set_width(420.);
+        let show_body = |ui: &mut egui::Ui| {
             ui.heading("直接モデリング");
             let mut action = Action::None;
             if let Some(kind) = self.runner.kind() {
@@ -557,10 +564,18 @@ impl CommandUi {
                                 .desired_width(280.)
                                 .char_limit(256),
                         );
+                        #[cfg(test)]
+                        ui.data_mut(|data| {
+                            data.insert_temp(
+                                egui::Id::new("test_direct_cad_numeric_editor"),
+                                response.id,
+                            );
+                        });
                         if self.focus_entry {
                             response.request_focus();
                             self.focus_entry = false;
                         }
+                        reveal_focused_body_control(ui, &response);
                         // The text widget handles Enter; ignore an IME event in the
                         // same frame so a composition commit isn't a command submit.
                         if composing && response.lost_focus() {
@@ -587,12 +602,19 @@ impl CommandUi {
                     let size = egui::vec2(ui.available_width().max(100.), 210.);
                     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
                     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-                        let _ = self.viewport.show_shared(ui, items);
+                        let _ = self.viewport.show_shared_owning_wheel(ui, items);
                     });
-                    if ui
-                        .add_enabled(self.preview_presented, egui::Button::new("確定 (Enter)"))
-                        .clicked()
-                    {
+                    let confirm =
+                        ui.add_enabled(self.preview_presented, egui::Button::new("確定 (Enter)"));
+                    #[cfg(test)]
+                    ui.data_mut(|data| {
+                        data.insert_temp(
+                            egui::Id::new("test_direct_cad_confirm_button"),
+                            confirm.id,
+                        );
+                    });
+                    reveal_focused_body_control(ui, &confirm);
+                    if confirm.clicked() {
                         action = Action::Confirm;
                     }
                 } else if self.runner.pending() {
@@ -609,13 +631,16 @@ impl CommandUi {
                         ui.label("前の計算の終了を待っています。");
                     }
                 }
-                if ui
-                    .add_enabled(
-                        !self.runner.args().is_empty(),
-                        egui::Button::new("一つ戻る"),
-                    )
-                    .clicked()
-                {
+                let back = ui.add_enabled(
+                    !self.runner.args().is_empty(),
+                    egui::Button::new("一つ戻る"),
+                );
+                #[cfg(test)]
+                ui.data_mut(|data| {
+                    data.insert_temp(egui::Id::new("test_direct_cad_back_button"), back.id);
+                });
+                reveal_focused_body_control(ui, &back);
+                if back.clicked() {
                     action = Action::Back;
                 }
             } else {
@@ -695,8 +720,46 @@ impl CommandUi {
                 ui.label(message);
             }
             self.show_history(ui);
+            action
+        };
+        let modal = egui::Modal::new(egui::Id::new("direct_cad_command")).show(ctx, |ui| {
+            ui.set_width(420.);
+            let spacing = ui.spacing();
+            let button_height = spacing.interact_size.y.max(
+                ui.text_style_height(&egui::TextStyle::Button) + 2. * spacing.button_padding.y,
+            );
+            let margins = egui::Frame::popup(ui.style()).total_margin();
+            // Reserve the frame, separator, and last button. The command
+            // body can scroll on short screens; Cancel remains in view and
+            // keeps its place after the body's keyboard-focusable controls.
+            let chrome =
+                margins.top + margins.bottom + button_height + 3. * spacing.item_spacing.y + 6.;
+            let body_height = (ctx.content_rect().height() - chrome).max(1.);
+            let command_body = egui::ScrollArea::vertical()
+                .id_salt("direct_cad_command_body")
+                .max_height(body_height)
+                .min_scrolled_height(0.)
+                .auto_shrink([false, true])
+                .scroll_source(egui::scroll_area::ScrollSource {
+                    drag: false,
+                    ..Default::default()
+                })
+                .show(ui, show_body);
+            #[cfg(test)]
+            ui.data_mut(|data| {
+                data.insert_temp(
+                    egui::Id::new("test_direct_cad_body_scroll_y"),
+                    command_body.state.offset.y,
+                );
+            });
+            let mut action = command_body.inner;
             ui.separator();
-            if ui.button("終了 / 取消 (Esc)").clicked() {
+            let cancel = ui.button("終了 / 取消 (Esc)");
+            #[cfg(test)]
+            ui.data_mut(|data| {
+                data.insert_temp(egui::Id::new("test_direct_cad_cancel_button"), cancel.id);
+            });
+            if cancel.clicked() {
                 action = Action::Cancel;
             }
             action
@@ -1125,6 +1188,564 @@ mod tests {
         assert!(modal.preview.is_none());
         assert!(modal.runner.preview().is_none());
         assert_eq!(graph, before);
+    }
+
+    #[test]
+    fn short_direct_cad_preview_keeps_pointer_cancel_available() {
+        fn text_position(
+            output: &egui::FullOutput,
+            screen: egui::Rect,
+            label: &str,
+        ) -> Option<egui::Pos2> {
+            fn find(shape: &egui::Shape, clip: egui::Rect, label: &str) -> Option<egui::Pos2> {
+                match shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => {
+                        let bounds = text.visual_bounding_rect();
+                        clip.contains_rect(bounds).then_some(bounds.center())
+                    }
+                    egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| find(s, clip, label)),
+                    _ => None,
+                }
+            }
+            output
+                .shapes
+                .iter()
+                .find_map(|s| find(&s.shape, s.clip_rect.intersect(screen), label))
+        }
+
+        let ctx = egui::Context::default();
+        let mut graph = Graph::default();
+        let unchanged = graph.clone();
+        let mut modal = CommandUi::default();
+        modal.open();
+        modal
+            .runner
+            .start(CommandKind::Line, &graph, 1, [0.; 2])
+            .unwrap();
+        modal.runner.submit(Arg::Point([0.; 3])).unwrap();
+        modal.runner.submit(Arg::Point([20., 0., 0.])).unwrap();
+        let preview = modal.runner.request_preview(&graph, 1, None).unwrap();
+        assert!(modal.runner.accept_preview(preview.run(&|| false).unwrap()));
+        let tree = modal.runner.preview().expect("genuine CAD line preview");
+        modal.preview = Some(Arc::new(vec![PreviewItem {
+            node_id: 0,
+            tree: tree.clone(),
+            selected: true,
+        }]));
+        let mut draw = |screen, events| {
+            ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    assert!(
+                        modal
+                            .show(ctx, &mut graph, 1, None, None, [0., 0.])
+                            .is_none(),
+                        "a layout or Cancel event must never commit the preview"
+                    );
+                },
+            )
+        };
+        let rect = |height| egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640., height));
+        let tall = rect(730.);
+        let short = rect(260.);
+        let cancel = "終了 / 取消 (Esc)";
+        draw(tall, vec![]);
+        let tall_frame = draw(tall, vec![]);
+        assert!(text_position(&tall_frame, tall, cancel).is_some());
+        assert!(text_position(&tall_frame, tall, "確定 (Enter)").is_some());
+
+        draw(short, vec![]);
+        let short_frame = draw(short, vec![]);
+        let Some(position) = text_position(&short_frame, short, cancel) else {
+            assert!(modal.is_open() && modal.preview_presented && modal.runner.preview().is_some());
+            assert_eq!(graph, unchanged);
+            panic!("short CAD preview clipped the actual pointer Cancel control");
+        };
+        draw(short, vec![egui::Event::PointerMoved(position)]);
+        for pressed in [true, false] {
+            draw(
+                short,
+                vec![egui::Event::PointerButton {
+                    pos: position,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+        assert!(!modal.is_open(), "visible Cancel must accept a real click");
+        assert!(modal.runner.preview().is_none());
+        assert!(modal.runner.history().is_empty());
+        assert_eq!(graph, unchanged);
+    }
+
+    #[test]
+    fn short_direct_cad_preview_wheel_does_not_scroll_the_command_body() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640., 260.));
+        let mut graph = Graph::default();
+        let unchanged = graph.clone();
+        let mut modal = CommandUi::default();
+        modal.open();
+        modal
+            .runner
+            .start(CommandKind::Line, &graph, 1, [0.; 2])
+            .unwrap();
+        modal.runner.submit(Arg::Point([0.; 3])).unwrap();
+        modal.runner.submit(Arg::Point([20., 0., 0.])).unwrap();
+        let preview = modal.runner.request_preview(&graph, 1, None).unwrap();
+        assert!(modal.runner.accept_preview(preview.run(&|| false).unwrap()));
+        modal.preview = Some(Arc::new(vec![PreviewItem {
+            node_id: 0,
+            tree: modal.runner.preview().unwrap().clone(),
+            selected: true,
+        }]));
+
+        let draw = |modal: &mut CommandUi, graph: &mut Graph, events| {
+            ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    assert!(modal.show(ctx, graph, 1, None, None, [0., 0.]).is_none());
+                },
+            )
+        };
+        let body_y = || {
+            ctx.data(|data| data.get_temp::<f32>(egui::Id::new("test_direct_cad_body_scroll_y")))
+                .expect("actual command body measured")
+        };
+        let camera_points = |modal: &CommandUi| {
+            let rect = modal
+                .viewport
+                .test_viewport_rect()
+                .expect("viewport rectangle");
+            [
+                modal.viewport.test_project([0., 0., 0.]).unwrap() - rect.min,
+                modal.viewport.test_project([20., 0., 0.]).unwrap() - rect.min,
+            ]
+        };
+        let wheel = || egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0., -96.),
+            modifiers: egui::Modifiers::NONE,
+        };
+
+        draw(&mut modal, &mut graph, vec![]);
+        draw(&mut modal, &mut graph, vec![]);
+        let preview = modal.viewport.test_viewport_rect().unwrap();
+        assert!(preview.height() > 180.);
+        let over_preview = egui::pos2(preview.center().x, preview.top() + 22.);
+        assert!(screen.shrink(24.).contains(over_preview));
+        draw(
+            &mut modal,
+            &mut graph,
+            vec![egui::Event::PointerMoved(over_preview)],
+        );
+        assert_eq!(body_y(), 0.0, "start at top of the real scroll body");
+        let before_camera = camera_points(&modal);
+        draw(&mut modal, &mut graph, vec![wheel()]);
+        let after_preview_body_y = body_y();
+        let after_camera = camera_points(&modal);
+        assert!(
+            before_camera
+                .iter()
+                .zip(after_camera)
+                .any(|(a, b)| (*a - b).length() > 0.1),
+            "the actual preview must consume the wheel as camera movement"
+        );
+        assert!(modal.is_open() && modal.runner.preview().is_some());
+        assert_eq!(graph, unchanged);
+        if after_preview_body_y > 0.5 {
+            panic!("one preview wheel event moved both CAD camera and command body");
+        }
+        assert_eq!(after_preview_body_y, 0.0);
+
+        // The preview occupies a lower portion of this tall body; a wheel over
+        // its visible heading above the preview can still scroll the outer UI.
+        let over_heading = egui::pos2(preview.center().x, preview.top() - 24.);
+        assert!(screen.contains(over_heading) && !preview.contains(over_heading));
+        let before_heading_camera = camera_points(&modal);
+        draw(
+            &mut modal,
+            &mut graph,
+            vec![egui::Event::PointerMoved(over_heading), wheel()],
+        );
+        assert!(
+            body_y() > 0.5,
+            "wheel outside the preview must still scroll the genuinely overflowing body"
+        );
+        assert_eq!(before_heading_camera, camera_points(&modal));
+        assert_eq!(graph, unchanged);
+    }
+
+    #[test]
+    fn short_direct_cad_focused_cancel_owns_enter_over_the_preview() {
+        fn shape_text(shape: &egui::Shape, clip: egui::Rect, text: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(shape) if shape.galley.text() == text => {
+                    let rect = shape.visual_bounding_rect();
+                    clip.contains_rect(rect).then_some(rect.center())
+                }
+                egui::Shape::Vec(shapes) => shapes
+                    .iter()
+                    .find_map(|shape| shape_text(shape, clip, text)),
+                _ => None,
+            }
+        }
+        fn visible(
+            output: &egui::FullOutput,
+            screen: egui::Rect,
+            text: &str,
+        ) -> Option<egui::Pos2> {
+            output
+                .shapes
+                .iter()
+                .find_map(|s| shape_text(&s.shape, s.clip_rect.intersect(screen), text))
+        }
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640., 260.));
+        let mut graph = Graph::default();
+        let unchanged = graph.clone();
+        let mut modal = CommandUi::default();
+        modal.open();
+        modal
+            .runner
+            .start(CommandKind::Line, &graph, 1, [0.; 2])
+            .unwrap();
+        modal.runner.submit(Arg::Point([0.; 3])).unwrap();
+        modal.runner.submit(Arg::Point([20., 0., 0.])).unwrap();
+        let preview = modal.runner.request_preview(&graph, 1, None).unwrap();
+        assert!(modal.runner.accept_preview(preview.run(&|| false).unwrap()));
+        modal.preview = Some(Arc::new(vec![PreviewItem {
+            node_id: 0,
+            tree: modal.runner.preview().unwrap().clone(),
+            selected: true,
+        }]));
+        let mut draw = |events| {
+            ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    assert!(
+                        modal
+                            .show(ctx, &mut graph, 1, None, None, [0., 0.])
+                            .is_none(),
+                        "Enter on actual focused Cancel must not confirm the active preview"
+                    );
+                },
+            )
+        };
+        let key = |key, pressed| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+            repeat: false,
+        };
+        draw(vec![]);
+        let start = draw(vec![]);
+        assert!(
+            visible(&start, screen, "確定 (Enter)").is_none(),
+            "fixture must have a Confirm clipped inside the short preview body"
+        );
+        let cancel = visible(&start, screen, "終了 / 取消 (Esc)")
+            .expect("pinned actual Cancel button must be visible");
+        let cancel_id = ctx
+            .data(|data| data.get_temp::<egui::Id>(egui::Id::new("test_direct_cad_cancel_button")))
+            .expect("exact normal Cancel button ID");
+        let observe = |attempt, pressed, frame: &egui::FullOutput| {
+            let focused = ctx.memory(|memory| memory.focused());
+            let fresh_cancel_id = ctx.data(|data| {
+                data.get_temp::<egui::Id>(egui::Id::new("test_direct_cad_cancel_button"))
+            });
+            let freshly_painted = visible(frame, screen, "終了 / 取消 (Esc)");
+            let actual = fresh_cancel_id.and_then(|id| ctx.read_response(id));
+            let on_exact_cancel = focused.is_some() && focused == fresh_cancel_id;
+            eprintln!(
+                "Tab {attempt} pressed={pressed}: focus={focused:?} initial_cancel={cancel_id:?}                  current_cancel={fresh_cancel_id:?} initial_label={cancel:?}                  current_label={freshly_painted:?} current_rect={:?} current_hit_rect={:?}                  focused_rect={:?}",
+                actual.as_ref().map(|r| r.rect),
+                actual.as_ref().map(|r| r.interact_rect),
+                focused.and_then(|id| ctx.read_response(id)).map(|r| r.rect)
+            );
+            on_exact_cancel
+                && freshly_painted.is_some_and(|center| {
+                    actual.is_some_and(|r| {
+                        r.enabled() && r.sense.senses_click() && r.interact_rect.contains(center)
+                    })
+                })
+        };
+        let mut reached = observe(0, false, &start);
+        for attempt in 1..=16 {
+            if reached {
+                break;
+            }
+            let pressed = draw(vec![key(egui::Key::Tab, true)]);
+            let focused_on_press = observe(attempt, true, &pressed);
+            let released = draw(vec![key(egui::Key::Tab, false)]);
+            reached = observe(attempt, false, &released);
+            if focused_on_press && !reached {
+                eprintln!("Tab {attempt}: visible Cancel took focus then lost it on release");
+            }
+        }
+        assert!(
+            reached,
+            "ordinary Tab must focus the currently painted pinned Cancel"
+        );
+        draw(vec![key(egui::Key::Enter, true)]);
+        assert!(!modal.is_open());
+        assert!(modal.runner.preview().is_none());
+        assert!(modal.runner.history().is_empty());
+        assert_eq!(graph, unchanged);
+    }
+
+    #[test]
+    fn short_direct_cad_tab_reveals_confirm_and_back_before_cancel() {
+        fn shape_text(shape: &egui::Shape, clip: egui::Rect, text: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(shape) if shape.galley.text() == text => {
+                    let rect = shape.visual_bounding_rect();
+                    clip.contains_rect(rect).then_some(rect.center())
+                }
+                egui::Shape::Vec(shapes) => shapes
+                    .iter()
+                    .find_map(|shape| shape_text(shape, clip, text)),
+                _ => None,
+            }
+        }
+        fn visible(
+            output: &egui::FullOutput,
+            screen: egui::Rect,
+            text: &str,
+        ) -> Option<egui::Pos2> {
+            output
+                .shapes
+                .iter()
+                .find_map(|s| shape_text(&s.shape, s.clip_rect.intersect(screen), text))
+        }
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640., 260.));
+        let mut graph = Graph::default();
+        let unchanged = graph.clone();
+        let mut modal = CommandUi::default();
+        modal.open();
+        modal
+            .runner
+            .start(CommandKind::Line, &graph, 1, [0.; 2])
+            .unwrap();
+        modal.runner.submit(Arg::Point([0.; 3])).unwrap();
+        modal.runner.submit(Arg::Point([20., 0., 0.])).unwrap();
+        let preview = modal.runner.request_preview(&graph, 1, None).unwrap();
+        assert!(modal.runner.accept_preview(preview.run(&|| false).unwrap()));
+        modal.preview = Some(Arc::new(vec![PreviewItem {
+            node_id: 0,
+            tree: modal.runner.preview().unwrap().clone(),
+            selected: true,
+        }]));
+        let mut time = 0.0;
+        let mut draw = |events| {
+            time += 1.0 / 60.0;
+            ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(screen),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    assert!(
+                        modal
+                            .show(ctx, &mut graph, 1, None, None, [0., 0.])
+                            .is_none(),
+                        "Enter on actual focused Cancel must not confirm the active preview"
+                    );
+                },
+            )
+        };
+        let key = |key, pressed| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+            repeat: false,
+        };
+        draw(vec![]);
+        let start = draw(vec![]);
+        assert!(
+            visible(&start, screen, "確定 (Enter)").is_none(),
+            "fixture must have a Confirm clipped inside the short preview body"
+        );
+        assert!(
+            visible(&start, screen, "終了 / 取消 (Esc)").is_some(),
+            "pinned actual Cancel button must be visible"
+        );
+        let cancel_id = ctx
+            .data(|data| data.get_temp::<egui::Id>(egui::Id::new("test_direct_cad_cancel_button")))
+            .expect("exact normal Cancel button ID");
+        let lookup_id = |name| {
+            ctx.data(|data| data.get_temp::<egui::Id>(egui::Id::new(name)))
+                .expect("exact rendered command response")
+        };
+        let confirm_id = lookup_id("test_direct_cad_confirm_button");
+        let back_id = lookup_id("test_direct_cad_back_button");
+        let buttons = [(confirm_id, "確定 (Enter)"), (back_id, "一つ戻る")];
+        let focused = || ctx.memory(|memory| memory.focused());
+        let fits = |frame: &egui::FullOutput, id, label| {
+            let Some(center) = visible(frame, screen, label) else {
+                return false;
+            };
+            ctx.read_response(id).is_some_and(|response| {
+                response.enabled()
+                    && response.rect.is_positive()
+                    && response.interact_rect.contains_rect(response.rect)
+                    && response.interact_rect.contains(center)
+            })
+        };
+        let mut seen = [false; 2];
+        let mut reached_cancel = false;
+        for _ in 0..16 {
+            draw(vec![key(egui::Key::Tab, true)]);
+            let mut frame = draw(vec![key(egui::Key::Tab, false)]);
+            if focused() == Some(cancel_id) {
+                reached_cancel = fits(&frame, cancel_id, "終了 / 取消 (Esc)");
+                if reached_cancel {
+                    break;
+                }
+            }
+            if let Some((index, (id, label))) = buttons
+                .iter()
+                .enumerate()
+                .find(|(_, (id, _))| focused() == Some(*id))
+            {
+                for _ in 0..60 {
+                    if fits(&frame, *id, label) {
+                        break;
+                    }
+                    frame = draw(vec![]);
+                }
+                assert_eq!(
+                    focused(),
+                    Some(*id),
+                    "Tab focus was lost while revealing {label}"
+                );
+                assert!(
+                    fits(&frame, *id, label),
+                    "ordinary Tab focused {label} but left it clipped in the CAD command body"
+                );
+                seen[index] = true;
+            }
+        }
+        assert_eq!(
+            seen,
+            [true, true],
+            "both real body actions must remain reachable"
+        );
+        assert!(
+            reached_cancel,
+            "ordinary Tab must reach the real pinned Cancel"
+        );
+        draw(vec![key(egui::Key::Enter, true)]);
+        assert!(!modal.is_open());
+        assert!(modal.runner.preview().is_none());
+        assert!(modal.runner.history().is_empty());
+        assert_eq!(graph, unchanged);
+    }
+
+    #[test]
+    fn advanced_box_numeric_field_remains_visible_when_short_view_takes_focus() {
+        let ctx = egui::Context::default();
+        let tall = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640., 730.));
+        let short = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640., 195.));
+        let mut graph = Graph::default();
+        let unchanged = graph.clone();
+        let mut modal = CommandUi::default();
+        modal.open();
+        modal
+            .runner
+            .start(CommandKind::Box, &graph, 1, [0.; 2])
+            .unwrap();
+        let origin = Arg::Point([0.; 3]);
+        let width = Arg::Length(20.);
+        modal.runner.submit(origin).unwrap();
+        modal.runner.submit(width).unwrap();
+        modal.entry = "30".into();
+        let mut time = 0.0;
+        let draw = |modal: &mut CommandUi,
+                    graph: &mut Graph,
+                    time: &mut f64,
+                    screen: egui::Rect,
+                    events| {
+            *time += 1. / 60.;
+            let _ = ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(screen),
+                    time: Some(*time),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| assert!(modal.show(ctx, graph, 1, None, None, [0., 0.]).is_none()),
+            );
+        };
+        let editor = || {
+            let id = ctx
+                .data(|d| d.get_temp::<egui::Id>(egui::Id::new("test_direct_cad_numeric_editor")))
+                .expect("real direct CAD numeric field ID");
+            let response = ctx.read_response(id).expect("real numeric response");
+            (id, response)
+        };
+        let fully_visible = |response: &egui::Response, viewport: egui::Rect| {
+            response.rect.is_positive()
+                && viewport.contains_rect(response.rect)
+                && response.interact_rect.contains_rect(response.rect)
+        };
+        draw(&mut modal, &mut graph, &mut time, tall, vec![]);
+        draw(&mut modal, &mut graph, &mut time, tall, vec![]);
+        let (before, previous_response) = editor();
+        assert_eq!(ctx.memory(|m| m.focused()), Some(before));
+        assert!(fully_visible(&previous_response, tall));
+        assert_eq!(modal.runner.args(), &[origin, width]);
+        let enter = |pressed| egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: Some(egui::Key::Enter),
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+            repeat: false,
+        };
+        draw(&mut modal, &mut graph, &mut time, tall, vec![enter(true)]);
+        assert_eq!(modal.runner.args(), &[origin, width, Arg::Length(30.)]);
+        assert!(modal.runner.next_step().is_some());
+        assert!(modal.entry.is_empty());
+        draw(&mut modal, &mut graph, &mut time, short, vec![enter(false)]);
+        let mut is_visible = false;
+        for _ in 0..60 {
+            let (id, response) = editor();
+            assert_eq!(ctx.memory(|m| m.focused()), Some(id));
+            if fully_visible(&response, short) {
+                is_visible = true;
+                break;
+            }
+            draw(&mut modal, &mut graph, &mut time, short, vec![]);
+        }
+        assert!(
+            is_visible,
+            "real Box height input took keyboard focus but remained clipped in the short modal"
+        );
+        assert_eq!(modal.runner.args(), &[origin, width, Arg::Length(30.)]);
+        assert_eq!(graph, unchanged);
     }
 
     #[test]
