@@ -294,6 +294,22 @@ fn implicit_formula_editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) {
     ui.data_mut(|d| d.insert_temp(key, (buffer, base)));
 }
 
+const PART_NAME_TOO_LONG: &str = "部品名は512バイト以内です。変更前の名前を保持しました。";
+const PART_NAME_NUL: &str =
+    "部品名に使用できない文字が含まれています。変更前の名前を保持しました。";
+
+fn part_name_error(name: &str) -> Option<&'static str> {
+    if !cluster::valid_def_name(name) {
+        if name.contains('\0') {
+            Some(PART_NAME_NUL)
+        } else {
+            Some(PART_NAME_TOO_LONG)
+        }
+    } else {
+        None
+    }
+}
+
 /// Cluster node details. Returns an action for the app to carry out.
 pub fn cluster_panel(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) -> Option<PartAction> {
     let def_id = graph.node(id)?.cluster?;
@@ -318,12 +334,35 @@ pub fn cluster_panel(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) -> Option
     let def = graph.clusters.iter_mut().find(|d| d.id == def_id)?;
     ui.add_space(6.);
     ui.label(RichText::new("部品（まとめノード）").strong());
+    let field = ui.make_persistent_id(("part_definition_name", id, def_id));
+    let name_error = field.with("invalid");
     ui.horizontal(|ui| {
         ui.label("部品名");
-        ui.text_edit_singleline(&mut def.name);
+        // Separate native preedit state by the inspected Part, not the row
+        // position or its (possibly identical) committed name.
+        let (response, committed) = crate::app::edit_part_name(ui, field, &def.name);
+        if let Some(text) = committed {
+            // Validate before storing so an invalid name never reaches export or
+            // persistence; the committed old name stays visible.
+            if let Some(message) = part_name_error(&text) {
+                ui.data_mut(|data| data.insert_temp(name_error, message.to_owned()));
+            } else {
+                def.name = text;
+                ui.data_mut(|data| data.remove::<String>(name_error));
+            }
+        } else if !response.has_focus() {
+            ui.data_mut(|data| data.remove::<String>(name_error));
+        }
+        #[cfg(test)]
+        ui.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::new("part-name-ime-test-response"),
+                (def_id, response.id, response.interact_rect),
+            );
+        });
     });
-    if def.name.len() > 200 {
-        def.name = def.name.chars().take(60).collect();
+    if let Some(message) = ui.data(|data| data.get_temp::<String>(name_error)) {
+        ui.colored_label(theme::error(), message);
     }
     ui.label(theme::small(format!(
         "内部ノード {} 個 / 公開する入力 {} 個（最大 {}）",
@@ -395,11 +434,518 @@ mod tests {
     use super::*;
     use nodes::model::NodeKind;
 
+    #[test]
+    fn part_name_preedit_is_not_exported_or_inherited_by_same_name_definition() {
+        use egui::{Event, ImeEvent, Key, Modifiers, PointerButton, Shape};
+
+        fn visible_text(frame: &egui::FullOutput, bounds: egui::Rect, needle: &str) -> bool {
+            fn paint(shape: &Shape, clip: egui::Rect, bounds: egui::Rect, needle: &str) -> bool {
+                match shape {
+                    Shape::Text(text) => {
+                        text.galley.text().contains(needle)
+                            && bounds
+                                .intersect(clip)
+                                .intersect(text.visual_bounding_rect())
+                                .is_positive()
+                    }
+                    Shape::Vec(shapes) => shapes.iter().any(|s| paint(s, clip, bounds, needle)),
+                    _ => false,
+                }
+            }
+            frame
+                .shapes
+                .iter()
+                .any(|s| paint(&s.shape, s.clip_rect, bounds, needle))
+        }
+        fn actual_export_name(graph: &Graph, def: u64) -> String {
+            let bytes = cluster::export_part(graph, def).expect("actual .morphpart exporter");
+            let file = cluster::parse_part(bytes.as_bytes()).expect("actual .morphpart reader");
+            assert_eq!(file.root, def);
+            file.clusters
+                .into_iter()
+                .find(|part| part.id == def)
+                .expect("root definition in real export")
+                .name
+        }
+        let name = "部品原稿";
+        let abandoned = "みかくてい";
+        let mut graph = Graph::default();
+        let a_seed = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let a = cluster::group_nodes(&mut graph, &[a_seed], name).unwrap();
+        let b_seed = graph.add(NodeKind::Number, [420., 0.]).unwrap();
+        let b = cluster::group_nodes(&mut graph, &[b_seed], name).unwrap();
+        let a_def = graph.node(a).unwrap().cluster.unwrap();
+        let b_def = graph.node(b).unwrap().cluster.unwrap();
+        assert_ne!(a, b);
+        assert_ne!(a_def, b_def);
+        let before = graph.clone();
+        assert_eq!(actual_export_name(&graph, a_def), name);
+        assert_eq!(actual_export_name(&graph, b_def), name);
+
+        let ctx = egui::Context::default();
+        theme::configure(&ctx, theme::Mode::Melt);
+        let frame = |graph: &mut Graph, active: &mut NodeId, events| {
+            let mut b_button = None;
+            let out = ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800., 450.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.horizontal(|ui| {
+                            if ui.button("A を選択").clicked() {
+                                *active = a;
+                            }
+                            let choose_b = ui.button("B を選択");
+                            b_button = Some((choose_b.rect, choose_b.interact_rect));
+                            if choose_b.clicked() {
+                                *active = b;
+                            }
+                        });
+                        assert!(cluster_panel(ui, graph, *active).is_none());
+                    });
+                },
+            );
+            (out, b_button.expect("test harness Part selector rendered"))
+        };
+        let field = || {
+            ctx.data(|d| {
+                d.get_temp::<(u64, egui::Id, egui::Rect)>(egui::Id::new(
+                    "part-name-ime-test-response",
+                ))
+            })
+            .expect("actual Part name response")
+        };
+        let key = |key, pressed| Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let focus_real_title = |graph: &mut Graph, active: &mut NodeId, def| {
+            let (seen, id, clip) = field();
+            assert_eq!(seen, def);
+            assert!(clip.is_positive());
+            for _ in 0..20 {
+                if ctx.memory(|m| m.has_focus(id)) {
+                    break;
+                }
+                frame(graph, active, vec![key(Key::Tab, true)]);
+                frame(graph, active, vec![key(Key::Tab, false)]);
+            }
+            assert!(
+                ctx.memory(|m| m.has_focus(id)),
+                "unqualified fixture: physical Tab did not focus the real Part name"
+            );
+            frame(graph, active, vec![key(Key::End, true)]);
+            frame(graph, active, vec![key(Key::End, false)]);
+            id
+        };
+
+        let mut active = a;
+        frame(&mut graph, &mut active, vec![]);
+        let (ready, _) = frame(&mut graph, &mut active, vec![]);
+        assert!(visible_text(&ready, egui::Rect::EVERYTHING, "部品名"));
+        let a_id = focus_real_title(&mut graph, &mut active, a_def);
+        let (draft, (b_rect, b_clip)) = frame(
+            &mut graph,
+            &mut active,
+            vec![
+                Event::Ime(ImeEvent::Enabled),
+                Event::Ime(ImeEvent::Preedit(abandoned.into())),
+            ],
+        );
+        let (draft_def, draft_id, draft_clip) = field();
+        assert_eq!((draft_def, draft_id), (a_def, a_id));
+        assert!(ctx.memory(|m| m.has_focus(a_id)));
+        assert!(
+            visible_text(&draft, draft_clip, abandoned),
+            "unqualified fixture: actual Part name field did not paint short Japanese preedit"
+        );
+        let exported = actual_export_name(&graph, a_def);
+        assert_eq!(
+            exported, name,
+            "unconfirmed Japanese preedit reached exported Part definition name"
+        );
+        assert_eq!(graph, before);
+        assert_eq!(actual_export_name(&graph, b_def), name);
+
+        // Physically switch to a distinct definition whose committed name is identical.
+        // No synthetic Disabled/Commit is sent for A.
+        let select_b_at = b_rect.center();
+        assert!(b_clip.contains(select_b_at));
+        frame(
+            &mut graph,
+            &mut active,
+            vec![Event::PointerMoved(select_b_at)],
+        );
+        for pressed in [true, false] {
+            frame(
+                &mut graph,
+                &mut active,
+                vec![Event::PointerButton {
+                    pos: select_b_at,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                }],
+            );
+        }
+        let (switched, _) = frame(&mut graph, &mut active, vec![]);
+        assert_eq!(
+            active, b,
+            "unqualified fixture: actual B selector did not switch"
+        );
+        let (selected_def, _, selected_clip) = field();
+        assert_eq!(selected_def, b_def);
+        assert!(!visible_text(&switched, selected_clip, abandoned));
+        assert_eq!(graph, before);
+        assert_eq!(actual_export_name(&graph, a_def), name);
+
+        let b_id = focus_real_title(&mut graph, &mut active, b_def);
+        let (b_draft, _) = frame(
+            &mut graph,
+            &mut active,
+            vec![
+                Event::Ime(ImeEvent::Enabled),
+                Event::Ime(ImeEvent::Preedit("かくてい".into())),
+            ],
+        );
+        let (new_def, new_id, new_clip) = field();
+        assert_eq!((new_def, new_id), (b_def, b_id));
+        assert!(ctx.memory(|m| m.has_focus(b_id)));
+        assert!(visible_text(&b_draft, new_clip, "かくてい"));
+        assert!(!visible_text(&b_draft, new_clip, abandoned));
+        assert_eq!(actual_export_name(&graph, b_def), name);
+        frame(
+            &mut graph,
+            &mut active,
+            vec![Event::Ime(ImeEvent::Commit("確定".into()))],
+        );
+        frame(
+            &mut graph,
+            &mut active,
+            vec![Event::Ime(ImeEvent::Disabled)],
+        );
+        let mut expected = before;
+        expected
+            .clusters
+            .iter_mut()
+            .find(|p| p.id == b_def)
+            .unwrap()
+            .name = "部品原稿確定".into();
+        assert_eq!(graph, expected);
+        assert_eq!(actual_export_name(&graph, a_def), name);
+        assert_eq!(actual_export_name(&graph, b_def), "部品原稿確定");
+    }
+
+    fn key_event(key: egui::Key, pressed: bool) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn painted_text(frame: &egui::FullOutput, needle: &str) -> bool {
+        fn visit(shape: &egui::Shape, needle: &str) -> bool {
+            match shape {
+                egui::Shape::Text(text) => text.galley.text().contains(needle),
+                egui::Shape::Vec(shapes) => shapes.iter().any(|shape| visit(shape, needle)),
+                _ => false,
+            }
+        }
+        frame.shapes.iter().any(|shape| visit(&shape.shape, needle))
+    }
+
+    fn exported_part_name(graph: &Graph, def: u64) -> String {
+        let bytes = cluster::export_part(graph, def).expect("actual .morphpart exporter");
+        let file = cluster::parse_part(bytes.as_bytes()).expect("actual .morphpart reader");
+        assert_eq!(file.root, def);
+        file.clusters
+            .into_iter()
+            .find(|part| part.id == def)
+            .expect("root definition in real export")
+            .name
+    }
+
+    struct PartNameEditor {
+        ctx: egui::Context,
+        graph: Graph,
+        active: NodeId,
+        def_id: u64,
+    }
+
+    impl PartNameEditor {
+        fn new(name: &str) -> Self {
+            let mut graph = Graph::default();
+            let seed = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+            let active = cluster::group_nodes(&mut graph, &[seed], "部品").unwrap();
+            let def_id = graph.node(active).unwrap().cluster.unwrap();
+            graph
+                .clusters
+                .iter_mut()
+                .find(|def| def.id == def_id)
+                .unwrap()
+                .name = name.to_owned();
+            let ctx = egui::Context::default();
+            theme::configure(&ctx, theme::Mode::Melt);
+            Self {
+                ctx,
+                graph,
+                active,
+                def_id,
+            }
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
+            let Self {
+                ctx, graph, active, ..
+            } = self;
+            ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800., 450.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        assert!(cluster_panel(ui, graph, *active).is_none());
+                    });
+                },
+            )
+        }
+
+        fn response(&self) -> (u64, egui::Id, egui::Rect) {
+            self.ctx
+                .data(|data| {
+                    data.get_temp::<(u64, egui::Id, egui::Rect)>(egui::Id::new(
+                        "part-name-ime-test-response",
+                    ))
+                })
+                .expect("actual Part name response")
+        }
+
+        fn focus(&mut self) -> egui::Id {
+            self.frame(vec![]);
+            self.frame(vec![]);
+            let (seen, id, clip) = self.response();
+            assert_eq!(seen, self.def_id);
+            assert!(clip.is_positive());
+            for _ in 0..20 {
+                if self.ctx.memory(|memory| memory.has_focus(id)) {
+                    self.frame(vec![key_event(egui::Key::End, true)]);
+                    self.frame(vec![key_event(egui::Key::End, false)]);
+                    return id;
+                }
+                self.frame(vec![key_event(egui::Key::Tab, true)]);
+                self.frame(vec![key_event(egui::Key::Tab, false)]);
+            }
+            panic!("physical Tab did not focus the real Part name");
+        }
+
+        fn replace(&mut self, text: &str) -> egui::FullOutput {
+            self.frame(vec![
+                egui::Event::Key {
+                    key: egui::Key::A,
+                    physical_key: Some(egui::Key::A),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::COMMAND,
+                },
+                egui::Event::Paste(text.into()),
+            ])
+        }
+
+        fn name(&self) -> &str {
+            self.graph
+                .clusters
+                .iter()
+                .find(|def| def.id == self.def_id)
+                .expect("Part definition")
+                .name
+                .as_str()
+        }
+
+        fn export_name(&self) -> String {
+            exported_part_name(&self.graph, self.def_id)
+        }
+    }
+
+    #[test]
+    fn existing_long_part_name_is_not_truncated_when_panel_renders() {
+        let name = format!("{}ab", "部".repeat(70)); // 212 bytes, 72 chars.
+        assert!(name.len() > 200);
+        assert!(name.chars().count() > 60);
+        let mut editor = PartNameEditor::new(&name);
+        editor.frame(vec![]);
+        editor.frame(vec![]);
+        assert_eq!(editor.name(), name);
+        assert_eq!(editor.export_name(), name);
+        assert!(editor.graph.validate().is_ok());
+    }
+
+    #[test]
+    fn valid_long_part_names_are_preserved_fully_through_512_byte_boundary() {
+        let old = "元の部品";
+        let mut editor = PartNameEditor::new(old);
+        editor.focus();
+
+        let ascii_201 = "A".repeat(201);
+        editor.replace(&ascii_201);
+        assert_eq!(editor.name(), ascii_201);
+        assert_eq!(editor.export_name(), ascii_201);
+        assert!(editor.graph.validate().is_ok());
+
+        // Multi-byte Japanese name at 201 UTF-8 bytes and >60 characters.
+        let japanese_201 = "部".repeat(67);
+        assert_eq!(japanese_201.len(), 201);
+        assert!(japanese_201.chars().count() > 60);
+        editor.replace(&japanese_201);
+        assert_eq!(editor.name(), japanese_201);
+        assert_eq!(editor.export_name(), japanese_201);
+        assert!(editor.graph.validate().is_ok());
+
+        // Exact 512-byte mixed multi-byte boundary.
+        let boundary = format!("{}ab", "部".repeat(170));
+        assert_eq!(boundary.len(), cluster::MAX_DEF_NAME_BYTES);
+        editor.replace(&boundary);
+        assert_eq!(editor.name(), boundary);
+        assert_eq!(editor.export_name(), boundary);
+        assert!(editor.graph.validate().is_ok());
+    }
+
+    #[test]
+    fn invalid_part_names_keep_the_old_name_and_show_an_error() {
+        let old = "元の部品";
+        let mut editor = PartNameEditor::new(old);
+        editor.focus();
+
+        let japanese_513 = "部".repeat(171);
+        assert_eq!(japanese_513.len(), 513);
+        let out = editor.replace(&japanese_513);
+        assert_eq!(editor.name(), old);
+        assert_eq!(editor.export_name(), old);
+        assert!(editor.graph.validate().is_ok());
+        assert!(painted_text(&out, PART_NAME_TOO_LONG));
+        assert!(painted_text(&editor.frame(vec![]), PART_NAME_TOO_LONG));
+        assert_eq!(editor.name(), old);
+
+        // The sentinel char_limit must preserve a 513-byte ASCII paste for rejection.
+        let ascii_513 = "x".repeat(513);
+        let out = editor.replace(&ascii_513);
+        assert_eq!(editor.name(), old);
+        assert_eq!(editor.export_name(), old);
+        assert!(editor.graph.validate().is_ok());
+        assert!(painted_text(&out, PART_NAME_TOO_LONG));
+
+        let nul_name = "旧\0新";
+        let out = editor.replace(nul_name);
+        assert_eq!(editor.name(), old);
+        assert_eq!(editor.export_name(), old);
+        assert!(editor.graph.validate().is_ok());
+        assert!(painted_text(&out, PART_NAME_NUL));
+        assert!(!painted_text(&out, PART_NAME_TOO_LONG));
+        assert!(painted_text(&editor.frame(vec![]), PART_NAME_NUL));
+
+        editor.replace("確定した部品");
+        assert_eq!(editor.name(), "確定した部品");
+        assert_eq!(editor.export_name(), "確定した部品");
+        let cleanup = editor.frame(vec![]);
+        assert!(!painted_text(&cleanup, PART_NAME_TOO_LONG));
+        assert!(!painted_text(&cleanup, PART_NAME_NUL));
+    }
+
+    #[test]
+    fn part_name_ime_preedit_enter_and_escape_stay_out_of_export() {
+        use egui::{Event, ImeEvent, Key};
+
+        let old = "部品";
+        let mut editor = PartNameEditor::new(old);
+        let field_id = editor.focus();
+        let preedit = "みかくてい";
+        let out = editor.frame(vec![
+            Event::Ime(ImeEvent::Enabled),
+            Event::Ime(ImeEvent::Preedit(preedit.into())),
+        ]);
+        assert!(painted_text(&out, preedit));
+        assert_eq!(editor.name(), old);
+        assert_eq!(editor.export_name(), old);
+
+        // Enter during composition is consumed by the IME guard: preedit is not
+        // committed and focus stays in the Part name field.
+        let out = editor.frame(vec![key_event(Key::Enter, true)]);
+        assert!(editor.ctx.memory(|memory| memory.has_focus(field_id)));
+        assert!(painted_text(&out, preedit));
+        assert_eq!(editor.name(), old);
+        assert_eq!(editor.export_name(), old);
+
+        // The real IME commit (with the confirmation Enter) stores only the
+        // committed text and never the preedit.
+        editor.frame(vec![key_event(Key::Enter, false)]);
+        editor.frame(vec![
+            key_event(Key::Enter, true),
+            Event::Ime(ImeEvent::Commit("確定".into())),
+            Event::Ime(ImeEvent::Disabled),
+        ]);
+        assert!(editor.ctx.memory(|memory| memory.has_focus(field_id)));
+        assert_eq!(editor.name(), "部品確定");
+        assert_eq!(editor.export_name(), "部品確定");
+        let committed = editor.frame(vec![]);
+        assert!(!painted_text(&committed, preedit));
+        assert!(painted_text(&committed, "部品確定"));
+
+        // A second preedit canceled by Escape keeps the committed name and focus.
+        editor.frame(vec![
+            Event::Ime(ImeEvent::Enabled),
+            Event::Ime(ImeEvent::Preedit("とりけし".into())),
+        ]);
+        assert_eq!(editor.name(), "部品確定");
+        assert_eq!(editor.export_name(), "部品確定");
+        editor.frame(vec![
+            key_event(Key::Escape, true),
+            Event::Ime(ImeEvent::Preedit(String::new())),
+            Event::Ime(ImeEvent::Disabled),
+        ]);
+        assert!(editor.ctx.memory(|memory| memory.has_focus(field_id)));
+        assert_eq!(editor.name(), "部品確定");
+        assert_eq!(editor.export_name(), "部品確定");
+        let canceled = editor.frame(vec![]);
+        assert!(!painted_text(&canceled, "とりけし"));
+
+        // Release the cancellation key; an ordinary Escape then leaves the field
+        // without changing the name.
+        editor.frame(vec![key_event(Key::Escape, false)]);
+        editor.frame(vec![key_event(Key::Escape, true)]);
+        assert!(!editor.ctx.memory(|memory| memory.has_focus(field_id)));
+        assert_eq!(editor.name(), "部品確定");
+        assert_eq!(editor.export_name(), "部品確定");
+    }
+
     fn part_library_click(width: f32, name: &str, action_text: &str) {
         let mut graph = Graph::default();
         let source = graph.add(NodeKind::Number, [0., 0.]).unwrap();
         let part = cluster::group_nodes(&mut graph, &[source], name).unwrap();
         let id = graph.node(part).unwrap().cluster.unwrap();
+        graph
+            .clusters
+            .iter_mut()
+            .find(|def| def.id == id)
+            .unwrap()
+            .name = name.to_owned();
         let ctx = egui::Context::default();
         theme::configure(&ctx, theme::Mode::Melt);
         let frame = |events| {
@@ -456,6 +1002,10 @@ mod tests {
         };
         frame(vec![button(true)]);
         let (_, action) = frame(vec![button(false)]);
+        assert_eq!(
+            graph.clusters[0].name, name,
+            "placing or exporting a long Part must not truncate its stored name"
+        );
         match (action_text, action) {
             ("書き出し", Some(PartAction::Export(clicked))) => assert_eq!(clicked, id),
             (_, Some(PartAction::Add(clicked))) if action_text.starts_with("＋ ") => {
@@ -479,7 +1029,10 @@ mod tests {
 
     #[test]
     fn library_truncated_name_still_places_the_right_part() {
-        let long = "形状を繰り返す部品".repeat(5);
+        // 72 characters / 216 UTF-8 bytes: longer than the old 200-byte / 60-char
+        // truncation limit, and preserved in full in the stored definition.
+        let long = "形状を繰り返す部品".repeat(8);
+        assert!(long.len() > 200 && long.chars().count() > 60);
         part_library_click(205., &long, &format!("＋ {long}"));
     }
 
