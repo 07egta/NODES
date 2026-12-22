@@ -9,9 +9,11 @@
 //! then runs out of trials on a point that is long settled, and every intersection curve
 //! evaluated on such a surface fails. These searches take truck's answer where it gives one, so
 //! nothing that worked changes, and otherwise search again from the same start, stopping once
-//! the point is within `TOLERANCE` of its projection - but only where truck's demand there was
-//! within [`ROUNDING_ULPS`] rounding steps of the coordinates, the one case its test cannot
-//! meet. Anywhere else (any part up to tens of metres across) they fail as truck's did.
+//! the point is within the tolerance asked of it of its projection - truck's `TOLERANCE` unless
+//! a caller passes its own, as an intersection curve with the share of it that belongs to its
+//! part's size does - but only where truck's demand there was within [`ROUNDING_ULPS`] rounding
+//! steps of the coordinates, the one case its test cannot meet. Anywhere else (any part up to
+//! tens of metres across) they fail as truck's did.
 use crate::base::*;
 
 /// How many rounding steps of a coordinate truck's demanded distance may come within before
@@ -123,8 +125,18 @@ where
 /// `truck_modeling::Surface`), so that intersection curves on them evaluate at any size.
 pub fn project<S>(surface: &S, point: Point3, hint: Option<(f64, f64)>, trials: usize) -> Option<(f64, f64)>
 where S: ParametricSurface3D + SearchNearestParameter<D2, Point = Point3> {
+    project_within(surface, point, hint, trials, TOLERANCE)
+}
+
+/// SolidCraft: [`project`] settling at `tol` (mm) as the distance from the point to its
+/// projection rather than truck's fixed `TOLERANCE`: the share of it that belongs to a part's
+/// own size (see `decorators::IntersectionCurve::evaluation_tolerance`), so that a curve on a
+/// small part keeps the accuracy relative to its size that truck's fixed millimetre has at the
+/// size the intersection is made for.
+pub fn project_within<S>(surface: &S, point: Point3, hint: Option<(f64, f64)>, trials: usize, tol: f64) -> Option<(f64, f64)>
+where S: ParametricSurface3D + SearchNearestParameter<D2, Point = Point3> {
     if let Some(uv) = surface.search_nearest_parameter(point, hint, trials) {
-        return Some(small_surface_settled(surface, point, uv, trials).unwrap_or(uv));
+        return Some(small_surface_settled(surface, point, uv, trials, tol).unwrap_or(uv));
     }
     // Truck's demand is out of reach only where speed times coordinate passes TOLERANCE over
     // ROUNDING_ULPS rounding steps (4.5e6 mm); the grid search below costs thousands of
@@ -159,9 +171,14 @@ const SMALL_SINGULAR: f64 = 1.0e-6;
 /// min(speed, 1)`) on a determinant below `TOLERANCE` that is still above [`SMALL_SINGULAR`] of
 /// `|uder|² |vder|²` - so only for surfaces whose speeds multiply to less than 1 mm², as truck's
 /// own singular test cannot trigger there otherwise - and taken only where the Newton steps
-/// meet truck's test within `trials`.
-fn small_surface_settled<S>(surface: &S, point: Point3, uv: (f64, f64), trials: usize) -> Option<(f64, f64)>
+/// meet the point's tolerance `tol` within `trials`. That tolerance is truck's `TOLERANCE` on
+/// the shape as it is first made, and the share of it that belongs to the part's size on a
+/// smaller part (see `decorators::IntersectionCurve::evaluation_tolerance`): the same accuracy
+/// relative to the part's size that truck's fixed millimetre has at the size the intersection is
+/// made for.
+fn small_surface_settled<S>(surface: &S, point: Point3, uv: (f64, f64), trials: usize, tol: f64) -> Option<(f64, f64)>
 where S: ParametricSurface3D {
+    let tol2 = tol * tol;
     // truck's gradient and Hessian at (u, v), its convergence test, and whether the Hessian is
     // singular for its size.
     let state = |(u, v): (f64, f64)| {
@@ -173,7 +190,7 @@ where S: ParametricSurface3D {
         let b = surface.vvder(u, v).dot(s - point) + vd.dot(vd);
         let fprime = Matrix2::new(a, c, c, b);
         let dermag2 = f64::min(1.0, ud.magnitude2()).min(vd.magnitude2());
-        let settled = f.magnitude2() < TOLERANCE2 * dermag2;
+        let settled = f.magnitude2() < tol2 * dermag2;
         let singular = fprime.determinant().abs() <= SMALL_SINGULAR * ud.magnitude2() * vd.magnitude2();
         (f, fprime, settled, singular)
     };

@@ -146,8 +146,24 @@ Changes:
   at once and no intersection curve on it evaluated. Only where truck's own convergence test
   was not met and the determinant is still above 1e-6 of `|uder|² |vder|²` (speeds multiplying
   to under 1 mm²), and only an answer that meets truck's test is taken.
-  `crates/sc-kernel/tests/boolean_scale_invariance.rs` holds booleans to the same result from
-  parts 0.04 mm to 4 km across.
+- `decorators/intersection_curve.rs`, `nearest.rs`: the points of an intersection curve are
+  projected onto its two surfaces to within a distance that follows the tolerance the curve was
+  made with - `IntersectionCurve::evaluation_tolerance`, `tolerance() * TOLERANCE / (2e-3 ×
+  100)` mm, held between 1e-9 mm and `TOLERANCE` - instead of truck's fixed `TOLERANCE` (1e-6
+  mm). The kernel keeps a curve's tolerance in proportion to the operands' size (its booleans
+  first try 2e-3 of it, and `ops::WorkingFrame` scales it with the operands and back), so every
+  curve is held to the same 1e-8 of its part's size at any size: 1e-6 mm at 100 mm and above,
+  and 1e-9 mm on a part 0.01 mm across (1e-7 of itself). A cut 0.04 mm across came out off in
+  area by 2.8e-7 of itself for the fixed 1e-6 mm. `double_projection` and `nearest::project`
+  keep their signature and still hold points to `TOLERANCE`; `double_projection_within` and
+  `nearest::project_within` take the distance, and a curve whose meeting cannot settle at its
+  own share (nearly tangent surfaces) keeps truck's `TOLERANCE`. The retries' floors in the
+  kernel's boolean (`ops::least_tolerance`) follow the operands' size too, where they were
+  fixed 1e-6 and 1e-5 mm (a 0.01 mm part was retried no finer than 1e-3 of itself).
+  `crates/sc-kernel/tests/boolean_scale_invariance.rs` holds booleans to the same volume, area,
+  faces, edges and shells from parts 0.01 mm to 4 km across, across the millimetre boundary of
+  the up-scaling, at a thousandfold pair outside the frame, and with a Ø0.1 mm bore in a 20 mm
+  body.
 
 ### NODES kernel evolution Ω01: Monstertruck local support (Apache-2.0)
 
