@@ -171,6 +171,7 @@ mod weave;
 
 pub mod curve_geometry;
 pub mod curve_nodes;
+mod curve_offset2d;
 pub mod curve_sampling_delta;
 pub mod math_nodes;
 mod set_ops;
