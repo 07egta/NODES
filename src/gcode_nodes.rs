@@ -4438,8 +4438,13 @@ mod tests {
             rect_ring(0., 0., 20., 20.),
             rect_ring(5., 5., 15., 15.),
         ]);
+        // The inward shift must stay well inside the sample spacing: a mitred corner
+        // moves by the full shift, so a finer spacing makes it overtake its neighbour,
+        // reverse an edge and reject that contour before the ring relationship is
+        // checked. Here only the relationship (the hole overtaking the outer loop)
+        // may fail, so the spacing is larger than the 3.0 mm shift.
         let base_cfg = ContourConfig {
-            spacing: 1.0,
+            spacing: 5.0,
             inset: true,
             ..first_layer_contour_cfg(FirstLayer::default())
         };
@@ -4458,6 +4463,54 @@ mod tests {
         assert!(notes[0].text.contains("位置関係"), "{}", notes[0].text);
         assert!(notes[0].text.contains("取り消し"), "{}", notes[0].text);
         assert_eq!(paths, baseline);
+    }
+
+    #[test]
+    fn elephant_wider_than_the_sample_spacing_rejects_only_the_inward_shift() {
+        // An inward shift larger than the sample spacing makes each mitred corner
+        // overtake its neighbour and reverse its edge, so that contour is emitted
+        // uncorrected while the outward hole shift still applies.
+        let job = contour_job_with_loops(vec![
+            rect_ring(0., 0., 20., 20.),
+            rect_ring(5., 5., 15., 15.),
+        ]);
+        let w = job.profile.width;
+        let base_cfg = ContourConfig {
+            spacing: 1.0,
+            inset: true,
+            ..first_layer_contour_cfg(FirstLayer::default())
+        };
+        let baseline = contour_paths(&job, base_cfg, &never).unwrap().0;
+        let cfg = ContourConfig {
+            first: FirstLayer {
+                elephant: 3.0,
+                target: 2,
+                ..FirstLayer::default()
+            },
+            ..base_cfg
+        };
+        let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert!(!notes[0].error);
+        assert!(notes[0].text.contains("広がり補正"), "{}", notes[0].text);
+        assert!(notes[0].text.contains("補正せず"), "{}", notes[0].text);
+        // The outer contour keeps the baseline wall position.
+        assert!((wall_bounds(&paths, 0).0 - wall_bounds(&baseline, 0).0).abs() < 1e-9);
+        // The hole, shifted outward by the whole elephant foot, keeps its correction.
+        let hole_wall_top = |paths: &[PathSeg]| {
+            paths
+                .iter()
+                .filter(|p| {
+                    p.layer == 0
+                        && p.kind != PathKind::Infill
+                        && p.pts.iter().all(|q| q[0] < 19.0 && q[1] < 19.0)
+                })
+                .map(|p| p.pts.iter().map(|q| q[1]).fold(f64::MIN, f64::max))
+                .fold(f64::NEG_INFINITY, f64::max)
+        };
+        let expected = 15.0 + 3.0 + 0.5 * w;
+        assert!((hole_wall_top(&paths) - expected).abs() < 1e-6);
+        assert!(hole_wall_top(&baseline) < expected - 1.0);
     }
 
     #[test]
