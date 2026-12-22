@@ -51,24 +51,26 @@ pub(crate) fn selected_properties(
         ),
     ];
     // Include only declared numeric attributes. A value absent from a declared
-    // input uses its declared default; truly absent attributes stay missing.
+    // input uses the same resolved default as evaluation (nested definitions
+    // included); truly absent or required attributes stay missing.
     let mut keys = BTreeSet::new();
     for node in &nodes {
-        for input in node.kind.spec().inputs {
-            if input.default.is_some() {
+        for (index, input) in node.kind.spec().inputs.iter().enumerate() {
+            if nodes::cluster::input_default(graph, node, index, input).is_some() {
                 keys.insert(input.key);
             }
         }
     }
     for key in keys {
         let value = common(&nodes, |node| {
-            let spec = node
+            let (index, spec) = node
                 .kind
                 .spec()
                 .inputs
                 .iter()
-                .find(|input| input.key == key)?;
-            let default = spec.default?;
+                .enumerate()
+                .find(|(_, input)| input.key == key)?;
+            let default = nodes::cluster::input_default(graph, node, index, spec)?;
             let value = node.params.get(key).copied().unwrap_or(default);
             Some(format!("{value}"))
         });
