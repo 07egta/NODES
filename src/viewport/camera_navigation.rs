@@ -142,7 +142,7 @@ impl Viewport {
             ),
         ] {
             if ui
-                .add_enabled(enabled, egui::Button::new(label).small())
+                .add_enabled(enabled, crate::theme::compact(label))
                 .on_hover_text(hint)
                 .clicked()
             {

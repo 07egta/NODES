@@ -76,7 +76,7 @@ pub fn clear_query(query: &mut String, cursor: &mut usize) -> bool {
 pub fn clear_button(ui: &mut egui::Ui, query: &mut String, cursor: &mut usize) -> bool {
     !query.is_empty()
         && ui
-            .button("✕ 消去")
+            .button("× 消去")
             .on_hover_text("検索語を消去 / Clear search")
             .clicked()
         && clear_query(query, cursor)

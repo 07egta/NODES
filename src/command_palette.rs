@@ -663,10 +663,7 @@ impl CommandPalette {
                         .char_limit(120)
                         .desired_width(f32::INFINITY),
                 );
-                if self.focus_requested {
-                    response.request_focus();
-                    self.focus_requested = false;
-                }
+                crate::ui_polish::focus_until_held(&response, &mut self.focus_requested);
                 // Filter after the text edit so the visible rows never describe the
                 // previous query. Do not activate any row on a query-changing frame.
                 let query_changed = response.changed();

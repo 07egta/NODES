@@ -88,9 +88,7 @@ impl NodesApp {
         if self.cad_workspace.show_layers {
             ui.heading("レイヤー");
             // Reuse the existing session layer manager rather than a second system.
-            ui.label(
-                "表示・ロックはセッションレイヤーで管理します。独立シーンは #1062 の統合待ちです。",
-            );
+            ui.label("表示とロックは、この作品を開いている間だけ有効です。");
             if ui.button("レイヤー管理を開く").clicked() {
                 self.layers.open = true;
             }
@@ -167,15 +165,15 @@ impl NodesApp {
                     ui.label(RichText::new("CAD ビュー").strong());
                     ui.selectable_value(&mut self.cad_workspace.quad, false, "単一");
                     ui.selectable_value(&mut self.cad_workspace.quad, true, "4 ビュー");
-                    if ui.small_button("全体").clicked() {
+                    if ui.compact_button("全体").clicked() {
                         self.fit_preview();
                     }
-                    if ui.small_button("透視").clicked() {
+                    if ui.compact_button("透視").clicked() {
                         self.viewport.set_view("iso");
                         self.viewport.orthographic = false;
                     }
                     for (label, view) in AUX_VIEWS {
-                        if ui.small_button(label).clicked() {
+                        if ui.compact_button(label).clicked() {
                             self.viewport.set_view(view);
                             self.viewport.orthographic = true;
                         }
@@ -200,7 +198,7 @@ impl NodesApp {
                     self.cad_dock_toggles(ui);
                     ui.add_enabled(false, egui::Button::new("形状作成・編集"))
                         .on_disabled_hover_text(
-                            "独立シーンと共通CADコマンド (#1062 / #1063) の統合待ち",
+                            "まだ使えません。「コマンド検索」から形状を作れます。",
                         );
                 });
                 let items = self.previews();
@@ -230,7 +228,7 @@ impl NodesApp {
                                     } else {
                                         let (label, view) = AUX_VIEWS[index - 1];
                                         if ui
-                                            .small_button(label)
+                                            .compact_button(label)
                                             .on_hover_text("既定方向に戻す")
                                             .clicked()
                                         {

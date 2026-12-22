@@ -557,10 +557,7 @@ impl CommandUi {
                                 .desired_width(280.)
                                 .char_limit(256),
                         );
-                        if self.focus_entry {
-                            response.request_focus();
-                            self.focus_entry = false;
-                        }
+                        crate::ui_polish::focus_until_held(&response, &mut self.focus_entry);
                         // The text widget handles Enter; ignore an IME event in the
                         // same frame so a composition commit isn't a command submit.
                         if composing && response.lost_focus() {
@@ -626,10 +623,7 @@ impl CommandUi {
                         .desired_width(280.)
                         .char_limit(1024),
                 );
-                if self.focus_entry {
-                    response.request_focus();
-                    self.focus_entry = false;
-                }
+                crate::ui_polish::focus_until_held(&response, &mut self.focus_entry);
                 if composing && response.lost_focus() {
                     self.focus_entry = true;
                 }

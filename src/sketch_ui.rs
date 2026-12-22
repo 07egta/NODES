@@ -2,6 +2,7 @@
 //! The script is the sole persistent owner. A visual operation builds and solves
 //! a candidate script before replacing it; failed candidates never mutate the graph.
 use crate::theme;
+use crate::theme::CompactButton as _;
 use eframe::egui::{self, RichText};
 use nodes::model::{Graph, NodeId};
 use nodes::sketch_nodes::{MAX_SKETCH_TEXT, session::SketchSession};
@@ -620,16 +621,16 @@ fn visual(ui: &mut egui::Ui, state: &mut Editor) {
             .on_hover_text("オフなら位置だけ合わせます。円の半径点・中心長方形の中心・グリッドは位置合わせのみ。");
     });
     ui.horizontal_wrapped(|ui| {
-        if ui.small_button("全体表示").clicked() {
+        if ui.compact_button("全体表示").clicked() {
             state.needs_fit = true;
         }
-        if ui.small_button("＋").clicked() {
+        if ui.compact_button("＋").clicked() {
             state.view.scale = (state.view.scale * 1.4).min(1000.);
         }
-        if ui.small_button("−").clicked() {
+        if ui.compact_button("−").clicked() {
             state.view.scale = (state.view.scale / 1.4).max(0.00001);
         }
-        if ui.small_button("入力取消").clicked() {
+        if ui.compact_button("入力取消").clicked() {
             state.first = None;
             state.message = None;
         }

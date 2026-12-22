@@ -1,6 +1,7 @@
 //! Offline beginner exercise: build, transform, and export a simple shape.
 //! Progress follows the actual connected graph, not counts or parameter hashes.
 
+use crate::theme::CompactButton as _;
 use crate::{theme, ui_polish};
 use eframe::egui::{self, RichText};
 use nodes::engine::Evaluation;
@@ -414,7 +415,7 @@ impl Tutorial {
         let mut action = None;
         let mut close = false;
         egui::Area::new(egui::Id::new("tutorial_card"))
-            .anchor(egui::Align2::LEFT_BOTTOM, [16., -48.])
+            .anchor(egui::Align2::LEFT_BOTTOM, [16., -66.])
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 egui::Frame::new()
@@ -428,7 +429,7 @@ impl Tutorial {
                         );
                         egui::ScrollArea::vertical()
                             .id_salt("tutorial_scroll")
-                            .max_height((ctx.content_rect().height() - 100.0).max(80.0))
+                            .max_height((ctx.content_rect().height() - 118.0).max(80.0))
                             .show(ui, |ui| {
                                 let mut english = self.english;
                                 ui.horizontal_wrapped(|ui| {
@@ -533,7 +534,7 @@ impl Tutorial {
                                 }
                                 if !self.exported {
                                     ui.add_space(8.);
-                                    if ui.small_button(tr("あとで（もう出さない）", "Dismiss first-run guide")).clicked() {
+                                    if ui.compact_button(tr("あとで（もう出さない）", "Dismiss first-run guide")).clicked() {
                                         close = true;
                                     }
                                 }

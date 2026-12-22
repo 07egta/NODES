@@ -1,5 +1,6 @@
 //! Definition-scoped canvas navigation. The live root graph is never replaced
 //! by an inner graph; each accepted edit updates only its owning definition.
+use crate::theme::CompactButton as _;
 use crate::{canvas::GraphCanvas, theme};
 use eframe::egui::{self, RichText};
 use nodes::{
@@ -249,7 +250,7 @@ impl ClusterEditor {
             .show(ctx, |ui| {
                 ui.add_enabled_ui(allowed, |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        if ui.small_button("ホーム").clicked() {
+                        if ui.compact_button("ホーム").clicked() {
                             back = Some(0);
                         }
                         for (index, step) in path.iter().enumerate() {
@@ -269,13 +270,13 @@ impl ClusterEditor {
                         "部品定義を編集中（すべてのインスタンスに反映） · Esc: 一つ上 · Ctrl+S: 保存 · Ctrl+Z/Y: 元に戻す/やり直す",
                     ));
                     ui.horizontal_wrapped(|ui| {
-                        if ui.small_button("全体").clicked() {
+                        if ui.compact_button("全体").clicked() {
                             self.canvas.fit_requested = true;
                         }
                         if self.canvas.selected.len() == 1
                             && let Some(&id) = self.canvas.selected.iter().next()
                             && view.graph.node(id).is_some_and(|n| n.kind == NodeKind::Cluster)
-                            && ui.small_button("部品の中へ").clicked()
+                            && ui.compact_button("部品の中へ").clicked()
                         {
                             enter = Some(id);
                         }
@@ -299,7 +300,7 @@ impl ClusterEditor {
                                 }
                             });
                         });
-                        if self.add_at.is_some() && ui.small_button("追加位置を解除").clicked() {
+                        if self.add_at.is_some() && ui.compact_button("追加位置を解除").clicked() {
                             self.add_at = None;
                         }
                     });

@@ -1,6 +1,7 @@
 //! Read-only, session-local inspection and bounded numeric snapshot recording.
 //! No evaluation, persistence, or geometry ownership is introduced here.
 use super::{IndexedNodes, node_link};
+use crate::theme::CompactButton as _;
 use crate::{data_view, theme};
 use eframe::egui::{self, RichText};
 use nodes::{
@@ -387,7 +388,9 @@ impl GraphDebugger {
                     }
                 )));
             }
-            if ui.small_button("選択ノードの診断 JSON をコピー").clicked()
+            if ui
+                .compact_button("選択ノードの診断 JSON をコピー")
+                .clicked()
                 && let Ok(text) =
                     serde_json::to_string_pretty(&diagnostic_json(node, report, evaluation))
             {
@@ -569,7 +572,7 @@ impl GraphDebugger {
                 self.recorder.last_serial = None;
                 ui.ctx().request_repaint();
             }
-            if ui.small_button("リセット").clicked() {
+            if ui.compact_button("リセット").clicked() {
                 self.recorder.reset();
             }
             ui.label("上限");

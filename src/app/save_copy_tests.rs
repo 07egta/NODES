@@ -239,3 +239,77 @@ fn failures_preserve_editing_state_for_save_as_and_copy() {
     assert!(app.save_copy_to(root.path("clean-copy.morph")));
     assert!(!app.dirty);
 }
+
+#[test]
+fn examples_dialog_lists_every_example_and_escape_closes_only_the_front_dialog() {
+    fn texts(shape: &egui::Shape, clip: egui::Rect, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(t) if clip.contains_rect(t.visual_bounding_rect()) => {
+                out.push(t.galley.text().to_owned());
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| texts(s, clip, out)),
+            _ => {}
+        }
+    }
+    let ctx = egui::Context::default();
+    let frame = |key: Option<egui::Key>, show: &mut dyn FnMut(&egui::Context)| {
+        let events = key
+            .map(|key| egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            })
+            .into_iter()
+            .collect();
+        let input = egui::RawInput {
+            focused: true,
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200., 720.),
+            )),
+            events,
+            ..Default::default()
+        };
+        let output = ctx.run(input, |ctx| show(ctx));
+        let mut seen = Vec::new();
+        for s in &output.shapes {
+            texts(&s.shape, s.clip_rect, &mut seen);
+        }
+        seen
+    };
+    let root = Scratch::new();
+    let mut app = app_for(&egui::Context::default(), &root, None);
+    app.template_open = true;
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        seen = frame(None, &mut |ctx| app.template_dialog(ctx));
+    }
+    // The first card used to fill the whole list and hide every other example.
+    let visible = templates::TEMPLATES
+        .iter()
+        .filter(|t| seen.iter().any(|s| s == t.name))
+        .count();
+    assert!(
+        visible >= 4,
+        "only {visible} examples are visible: {seen:?}"
+    );
+
+    // A dialog opened on top takes the first Escape; the next one reaches the examples.
+    app.shortcuts_open = true;
+    for _ in 0..3 {
+        frame(None, &mut |ctx| {
+            app.template_dialog(ctx);
+            app.shortcuts_dialog(ctx);
+        });
+    }
+    frame(Some(egui::Key::Escape), &mut |ctx| {
+        app.template_dialog(ctx);
+        app.shortcuts_dialog(ctx);
+    });
+    assert!(app.template_open && !app.shortcuts_open);
+    frame(None, &mut |ctx| app.template_dialog(ctx));
+    frame(Some(egui::Key::Escape), &mut |ctx| app.template_dialog(ctx));
+    assert!(!app.template_open);
+}

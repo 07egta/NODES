@@ -9,6 +9,7 @@
 //! The 3D print helpers (build plate, fit check, volume, weight, overhang
 //! colouring) are in `print_info.rs`.
 
+use crate::theme::CompactButton as _;
 use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::collections::hash_map::DefaultHasher;
@@ -373,7 +374,7 @@ impl NamedViews {
                     .hint_text("ビュー名")
                     .desired_width(110.0),
             );
-            if ui.small_button("登録").clicked() {
+            if ui.compact_button("登録").clicked() {
                 self.notice = Some(match self.register(current) {
                     Ok(()) => "ビューを登録しました。",
                     Err(message) => message,
@@ -405,7 +406,7 @@ impl NamedViews {
         let enabled = self.selected_index().is_ok();
         ui.horizontal_wrapped(|ui| {
             if ui
-                .add_enabled(enabled, egui::Button::new("呼び出し").small())
+                .add_enabled(enabled, crate::theme::compact("呼び出し"))
                 .clicked()
             {
                 recall = self.recall();
@@ -416,7 +417,7 @@ impl NamedViews {
                 });
             }
             if ui
-                .add_enabled(enabled, egui::Button::new("更新").small())
+                .add_enabled(enabled, crate::theme::compact("更新"))
                 .on_hover_text("選択ビューを現在のカメラ状態で置き換えます")
                 .clicked()
             {
@@ -426,7 +427,7 @@ impl NamedViews {
                 });
             }
             if ui
-                .add_enabled(enabled, egui::Button::new("名前変更").small())
+                .add_enabled(enabled, crate::theme::compact("名前変更"))
                 .on_hover_text("選択ビューの名前を入力欄の名前に変更します")
                 .clicked()
             {
@@ -436,7 +437,7 @@ impl NamedViews {
                 });
             }
             if ui
-                .add_enabled(enabled, egui::Button::new("削除").small())
+                .add_enabled(enabled, crate::theme::compact("削除"))
                 .clicked()
             {
                 self.notice = Some(match self.delete() {
@@ -2193,12 +2194,12 @@ impl Viewport {
                 ("左", "left"),
                 ("斜め", "iso"),
             ] {
-                if ui.small_button(label).clicked() {
+                if ui.compact_button(label).clicked() {
                     self.set_view(view);
                 }
             }
             if ui
-                .small_button("全体")
+                .compact_button("全体")
                 .on_hover_text("形を画面に収める · F")
                 .clicked()
             {
@@ -2239,7 +2240,7 @@ impl Viewport {
                     .suffix("×"),
             )
             .on_hover_text("ホイールとピンチの倍率（このセッションのみ）");
-            if ui.small_button("1×").clicked() {
+            if ui.compact_button("1×").clicked() {
                 self.zoom_speed = 1.0;
             }
         });
@@ -2359,6 +2360,15 @@ impl Viewport {
                 if !allowed.contains_rect(galley.mesh_bounds.translate(at.to_vec2())) {
                     continue;
                 }
+                // Keep the numbers readable where the model passes behind them.
+                painter.rect_filled(
+                    galley
+                        .rect
+                        .translate(at.to_vec2())
+                        .expand2(Vec2::new(5.0, 1.0)),
+                    3.0,
+                    theme::viewport_label_bg(dark),
+                );
                 painter.galley(at, galley, color);
                 y += 16.0;
                 break;

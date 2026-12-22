@@ -2,6 +2,7 @@
 //!
 //! Rendering does not evaluate nodes or rebuild the dependency graph. Navigation
 //! uses current node IDs and labels; stale snapshots cannot change the selection.
+use crate::theme::CompactButton as _;
 use crate::{data_view, theme, ui_polish};
 use eframe::egui::{self, RichText};
 use nodes::{
@@ -252,7 +253,7 @@ impl DiagnosticsWindow {
                     let (changed, cleared) = ui
                         .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let cleared =
-                                !self.query.is_empty() && ui.small_button("クリア").clicked();
+                                !self.query.is_empty() && ui.compact_button("クリア").clicked();
                             if cleared {
                                 self.query.clear();
                             }
@@ -559,13 +560,13 @@ fn page_controls(
             ui.label(theme::small(format!("該当 {matched} 件 / 全 {total} 件")));
             if matched > MAX_VISIBLE_ROWS {
                 if ui
-                    .add_enabled(*page > 0, egui::Button::new("前の100件").small())
+                    .add_enabled(*page > 0, crate::theme::compact("前の100件"))
                     .clicked()
                 {
                     *page -= 1;
                 }
                 if ui
-                    .add_enabled(range.end < matched, egui::Button::new("次の100件").small())
+                    .add_enabled(range.end < matched, crate::theme::compact("次の100件"))
                     .clicked()
                 {
                     *page += 1;
@@ -898,7 +899,7 @@ fn blocked_failure(
 
 fn inspect_button(ui: &mut egui::Ui, id: NodeId, stale: bool, target: &mut Option<NodeId>) {
     if ui
-        .add_enabled(!stale, egui::Button::new("入力の詳細").small())
+        .add_enabled(!stale, crate::theme::compact("入力の詳細"))
         .clicked()
     {
         *target = Some(id);
@@ -963,7 +964,7 @@ fn show_inspection(
             if node_link(ui, nodes, &NodeRef::from(node), false) {
                 selected = Some(id);
             }
-            if ui.small_button("閉じる").clicked() {
+            if ui.compact_button("閉じる").clicked() {
                 *target = None;
             }
         });
@@ -1211,7 +1212,7 @@ fn node_link_response(
     let short = ui_polish::one_line(name, 32);
     ui.add_enabled(
         !stale && current.is_some(),
-        egui::Button::new(format!("#{:02} {short}  ↗", node.id)).small(),
+        crate::theme::compact(format!("#{:02} {short}  ↗", node.id)),
     )
     .on_hover_text(format!(
         "{name} · {}\nキャンバスで選択して表示",

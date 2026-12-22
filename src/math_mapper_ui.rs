@@ -1,4 +1,5 @@
 //! Interactive numeric graph mapper inspector, sharing the evaluator's curve function.
+use crate::theme::CompactButton as _;
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use nodes::{math_nodes::mapper, model::Node};
 
@@ -129,7 +130,7 @@ pub fn show(ui: &mut egui::Ui, node: &mut Node) {
     if mode == 1 {
         // Apply the reset before painting so the handles, curve and readout all
         // represent the same parameters in the click's release frame.
-        if !connected && ui.small_button("制御点をリセット").clicked() {
+        if !connected && ui.compact_button("制御点をリセット").clicked() {
             for (axis, key, value) in [
                 (0, "x1", 0.25),
                 (1, "y1", 0.1),

@@ -1,5 +1,6 @@
 //! Ordinary display menu for the persistent CAD scene's metadata.
 //! It does not claim to render the independent scene before integration.
+use crate::theme::CompactButton as _;
 use eframe::egui;
 use nodes::cad_scene::{CadLayerStyle, CadLineType, CadScene, ObjectId};
 use nodes::model::DataType;
@@ -322,7 +323,7 @@ fn show_object_list(
                     ui.selectable_value(&mut state.visibility, option, option.label());
                 }
             });
-        if ui.small_button("絞り込み解除").clicked() {
+        if ui.compact_button("絞り込み解除").clicked() {
             state.clear_filters();
         }
     });
@@ -366,7 +367,7 @@ fn show_object_list(
     if let Some(id) = state.selected {
         ui.horizontal(|ui| {
             ui.label(format!("選択中: {}", id.0));
-            if ui.small_button("選択解除").clicked() {
+            if ui.compact_button("選択解除").clicked() {
                 state.selected = None;
             }
         });

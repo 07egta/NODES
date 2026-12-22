@@ -58,7 +58,7 @@ fn show_with_info(ctx: &egui::Context, open: &mut bool, info: &AboutInfo) -> Opt
     let mut action = None;
     let mut close = false;
     let available = ctx.content_rect().size();
-    egui::Window::new("NODES について")
+    let window = egui::Window::new("NODES について")
         .id(egui::Id::new("nodes_about"))
         .open(open)
         .collapsible(false)
@@ -123,6 +123,9 @@ fn show_with_info(ctx: &egui::Context, open: &mut bool, info: &AboutInfo) -> Opt
                     }
                 });
         });
+    if crate::ui_polish::escape_closes(ctx, window.as_ref().map(|w| &w.response)) {
+        *open = false;
+    }
     if close || action.is_some() {
         *open = false;
     }

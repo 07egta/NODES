@@ -1,4 +1,5 @@
 //! Separate experimental viewer; does not enter the normal editor/history/save paths.
+use crate::theme::CompactButton as _;
 use eframe::egui::{self, Color32, RichText};
 use nodes::engine::NodeTiming;
 use nodes::model::{DataType, NodeId, Tree, Value};
@@ -1077,7 +1078,7 @@ impl eframe::App for Inspector {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(RichText::new(&result.headline).strong())
                                         .on_hover_text(result.metadata(row.declared_kind));
-                                    if ui.small_button("詳細").clicked() {
+                                    if ui.compact_button("詳細").clicked() {
                                         detail_requested = Some(row.endpoint);
                                     }
                                 });

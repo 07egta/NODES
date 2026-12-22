@@ -1,6 +1,7 @@
 //! Non-destructive direct manipulation. The draft is transient: only Apply or
 //! an unambiguous primary release yields a graph edit, using existing nodes.
 use super::{Camera, V3};
+use crate::theme::CompactButton as _;
 use eframe::egui::{self, Color32, Pos2, Rect, Response, Stroke, Vec2};
 use nodes::model::{DataType, Graph, NodeId, NodeKind, Tree, Value};
 
@@ -696,10 +697,10 @@ impl Gumball {
                             .speed(if self.mode == Mode::Scale { 0.01 } else { 0.5 }),
                     );
                 }
-                if ui.small_button("適用").clicked() {
+                if ui.compact_button("適用").clicked() {
                     self.apply_draft();
                 }
-                if ui.small_button("取消").clicked() {
+                if ui.compact_button("取消").clicked() {
                     self.cancel();
                     self.error = None;
                 }

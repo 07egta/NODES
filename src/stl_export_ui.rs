@@ -2,6 +2,7 @@
 
 use crate::file_picker::{FileTask, export_destination_exists};
 use crate::theme;
+use crate::theme::CompactButton as _;
 use eframe::egui::{self, Align2, Color32, RichText};
 use nodes::model::{Mesh, NodeId, Tree};
 use nodes::stl_export::{
@@ -615,7 +616,7 @@ impl StlExportUi {
         }
         let mut open = true;
         let mut request: Option<UiRequest> = None;
-        egui::Window::new("メッシュを書き出す")
+        let window = egui::Window::new("メッシュを書き出す")
             .id(egui::Id::new("mesh_export"))
             .open(&mut open)
             .collapsible(false)
@@ -626,6 +627,12 @@ impl StlExportUi {
             .show(ctx, |ui| {
                 request = self.body(ui, sources);
             });
+        if crate::ui_polish::escape_closes(ctx, window.as_ref().map(|w| &w.response)) {
+            // The overwrite question is answered with "back" before the dialog closes.
+            if self.split_overwrite.take().is_none() {
+                open = false;
+            }
+        }
         if !open {
             self.open = false;
             self.split_overwrite = None;
@@ -736,7 +743,7 @@ impl StlExportUi {
             if !self.last_files.is_empty() && ui.button("スライサーで開く").clicked() {
                 action = Some(Action::OpenSlicer);
             }
-            if ui.small_button("スライサー設定…")
+            if ui.compact_button("スライサー設定…")
                 .on_hover_text(self.stored.slicer_exe.as_ref().map_or_else(
                     || "未設定（開くときに自動で探します）".into(),
                     |path| path.display().to_string(),
@@ -821,7 +828,7 @@ impl StlExportUi {
                     .range(1.0e-6..=1.0e6),
             );
             for factor in [0.1, 10.0, 25.4] {
-                if ui.small_button(format!("×{factor}")).clicked() {
+                if ui.compact_button(format!("×{factor}")).clicked() {
                     self.options.scale = (self.options.scale * factor).clamp(1.0e-6, 1.0e6);
                 }
             }

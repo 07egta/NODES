@@ -117,7 +117,7 @@ impl GcodeDialog {
         // Reserve the frame/title, then give overflowing contents a wheel/scrollbar.
         // Setting both bounds lets egui's stored size follow later viewport resizing.
         let body_height = (ctx.content_rect().height() - 48.).max(1.);
-        egui::Window::new("G-code を書き出す（花瓶モード）")
+        let window = egui::Window::new("G-code を書き出す（花瓶モード）")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -340,6 +340,9 @@ impl GcodeDialog {
                     }));
                 });
             });
+        if crate::ui_polish::escape_closes(ctx, window.as_ref().map(|w| &w.response)) {
+            open = false;
+        }
         self.open = open && !save;
         save
     }

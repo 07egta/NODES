@@ -112,7 +112,7 @@ impl Panel {
         ui.label("座標系（mm）・変更は形状に影響しません");
         ui.horizontal_wrapped(|ui| {
             for (name, label) in [("XY", "XY 上面"), ("XZ", "XZ 正面"), ("YZ", "YZ 右面")] {
-                if ui.small_button(label).clicked()
+                if ui.compact_button(label).clicked()
                     && let Some(plane) = WorkPlane::world(name)
                 {
                     self.accept_plane(Ok(plane));
@@ -205,7 +205,7 @@ impl Panel {
                     .char_limit(128)
                     .hint_text("名前"),
             );
-            if ui.small_button("現在の平面を登録").clicked() {
+            if ui.compact_button("現在の平面を登録").clicked() {
                 self.message = match self.planes.save(&self.name) {
                     Ok(()) => {
                         self.selected_name = self.name.trim().to_owned();
@@ -266,7 +266,7 @@ impl Panel {
             {
                 self.reference = point;
             }
-            if ui.small_button("基準解除").clicked() {
+            if ui.compact_button("基準解除").clicked() {
                 self.reference = None;
             }
         });
@@ -282,10 +282,10 @@ impl Panel {
                     }
                 }
                 ui.horizontal_wrapped(|ui| {
-                    if ui.small_button("世界座標をコピー").clicked() {
+                    if ui.compact_button("世界座標をコピー").clicked() {
                         ui.ctx().copy_text(xyz(world));
                     }
-                    if ui.small_button("この座標を基準に").clicked() {
+                    if ui.compact_button("この座標を基準に").clicked() {
                         self.reference = Some(world);
                     }
                 });
