@@ -18,6 +18,9 @@ pub mod ports;
 pub(crate) mod unique_json;
 
 pub const SCHEMA_VERSION: u32 = 1;
+/// The ordinary editor refused a file accepted by the existing V2 port decoder.
+pub const TAGGED_PORT_OPEN_REASON: &str =
+    "この作品は複数出力の試験形式 v2 です。通常のエディタでは開けません。";
 pub const MAX_PROJECT_BYTES: usize = 8 * 1024 * 1024;
 /// Maximum UTF-8 byte length of a project name, as enforced by `validate`.
 pub const MAX_PROJECT_NAME_BYTES: usize = 1024;
@@ -229,6 +232,14 @@ pub fn decode_project(bytes: &[u8]) -> Result<Project, String> {
                 Ok(header) => header,
                 Err(_) => return Err(parse_error(error)),
             };
+            // Only offer the typed editor for files its own decoder accepts.
+            // Use the same bounded bytes; an unknown or invalid v2 file keeps
+            // the generic version error. No fallback can replace this project.
+            if header.schema_version == crate::multi_port::PORT_SCHEMA_VERSION
+                && crate::multi_port::PortProject::decode(bytes).is_ok()
+            {
+                return Err(TAGGED_PORT_OPEN_REASON.into());
+            }
             check_schema_version(header.schema_version)?;
             return Err(parse_error(error));
         }
@@ -237,6 +248,35 @@ pub fn decode_project(bytes: &[u8]) -> Result<Project, String> {
     crate::compatibility::normalize_legacy_inputs(&mut project.graph)?;
     project.validate()?;
     Ok(project)
+}
+
+#[cfg(test)]
+#[test]
+fn typed_open_hint_does_not_classify_unknown_or_damaged_files_as_editable() {
+    for (bytes, generic_prefix) in [
+        (
+            br#"{"schema_version":2,"format":"some-other-v2","project":{},"wires":[]}"#.as_slice(),
+            "この作品は形式 v2 です。",
+        ),
+        (
+            br#"{"schema_version":2,"format":"nodes-port-graph","project":{},"wires":[]}"#
+                .as_slice(),
+            "この作品は形式 v2 です。",
+        ),
+        (
+            br#"{"schema_version":999,"format":"nodes-port-graph","project":{},"wires":[]}"#
+                .as_slice(),
+            "この作品は形式 v999 です。",
+        ),
+        (
+            br#"{"schema_version":2,"format":"nodes-port-graph","project":"#.as_slice(),
+            "作品の内容を読み取れませんでした",
+        ),
+    ] {
+        let error = decode_project(bytes).unwrap_err();
+        assert_ne!(error, TAGGED_PORT_OPEN_REASON);
+        assert!(error.starts_with(generic_prefix), "{error}");
+    }
 }
 
 /// Streaming limit: reject a large project while serializing into its temporary
