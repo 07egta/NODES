@@ -122,6 +122,35 @@ enum Edge {
     Intersection(Box<Intersection>),
 }
 
+impl Edge {
+    fn describe(&self) -> String {
+        match self {
+            Edge::Parametric(c) => {
+                format!("{} range {:?} breaks {}", curve_kind(&c.curve), c.range, c.breaks.len())
+            }
+            Edge::Intersection(i) => format!("intersection range {:?} breaks {}", i.range, i.breaks.len()),
+        }
+    }
+}
+
+fn curve_kind(c: &mt::Curve) -> &'static str {
+    match c {
+        mt::Curve::Line(_) => "line",
+        mt::Curve::BSplineCurve(_) => "bspline",
+        mt::Curve::NurbsCurve(_) => "nurbs",
+        mt::Curve::IntersectionCurve(_) => "intersection",
+    }
+}
+
+fn surface_kind(s: &mt::Surface) -> &'static str {
+    match s {
+        mt::Surface::Plane(_) => "plane",
+        mt::Surface::BSplineSurface(_) => "bspline",
+        mt::Surface::NurbsSurface(_) => "nurbs",
+        mt::Surface::RevolutedCurve(_) => "revolved",
+    }
+}
+
 fn leader(leader: &mt::Leader) -> Option<([f64; 2], Vec<f64>, gm::Leader)> {
     match leader {
         mt::Leader::Polyline(line) => {
@@ -209,13 +238,26 @@ fn solve(body: &Body, stop: &dyn Fn() -> bool) -> Result<QuadratureMass, &'stati
             loops.push(edges);
         }
         let sign = if face.orientation() { 1.0 } else { -1.0 };
-        faces.push(Face { surface: Surface(face.surface()), loops, sign });
+        let surface = Surface(face.surface());
+        if gm::tracing() {
+            eprintln!("[tm] face {} surface {} sign {sign}", faces.len(), surface_kind(&face.surface()));
+            for (i, lp) in face.loops.iter().enumerate() {
+                eprintln!("[tm]   loop {i}: {} edges", lp.len());
+                for e in lp {
+                    eprintln!("[tm]     {}", e.describe());
+                }
+            }
+        }
+        faces.push(Face { surface, loops, sign });
     }
     if faces.is_empty() {
         return Err(UNSUPPORTED);
     }
     let count = vertices.max(1) as f64;
     let reference = [sum[0] / count, sum[1] / count, sum[2] / count];
+    if gm::tracing() {
+        eprintln!("[tm] size {size:e} reference {reference:?} faces {}", faces.len());
+    }
 
     // Borrow the stored curves and surfaces as the integrator's trait objects.
     let mut traced = Vec::new();

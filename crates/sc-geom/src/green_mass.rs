@@ -21,6 +21,20 @@
 //!
 //! This file depends on nothing but the standard library.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static TRACE: AtomicBool = AtomicBool::new(false);
+
+/// Temporary diagnostics: print every face, level and trim piece of the quadrature.
+pub fn trace(on: bool) {
+    TRACE.store(on, Ordering::Relaxed);
+}
+
+/// Whether [`trace`] is on.
+pub fn tracing() -> bool {
+    TRACE.load(Ordering::Relaxed)
+}
+
 /// A model-space point or vector.
 pub type P3 = [f64; 3];
 
@@ -741,6 +755,7 @@ fn face_at_level(
         for (piece, cuts) in pieces {
             // The traversal direction of the curve parameter.
             let direction = if piece.t[1] > piece.t[0] { 1.0 } else { -1.0 };
+            let before = total;
             for pair in cuts.windows(2) {
                 let [a, b] = pair else { continue };
                 if (work.stop)() {
@@ -768,6 +783,9 @@ fn face_at_level(
                         add(&mut total, &value, sign * direction * w * rate[p]);
                     }
                 }
+            }
+            if tracing() {
+                eprintln!("[gm]     piece t {:?} dir {direction} area {:+.12e}", piece.t, total[0] - before[0]);
             }
         }
         // Sides of the parameter region that collapse to a pole.
@@ -801,6 +819,9 @@ fn face_at_level(
         }
         let slack = 1e-7 * whole[0];
         let k = if traced.loops.is_empty() { 1.0 } else { ((slack - total[0]) / whole[0]).floor() + 1.0 };
+        if tracing() {
+            eprintln!("[gm]     reduce: partial area {:+.12e} whole {:+.12e} k {k}", total[0], whole[0]);
+        }
         if !(k.abs() <= 16.0) {
             return Err(DEGENERATE);
         }
@@ -830,6 +851,23 @@ pub fn integrate(faces: &[Face<'_>], reference: P3, size: f64, options: Options,
         }
         let chart = Chart::new(face.surface, size, &mut work)?;
         let traced = trace_face(&chart, face, &mut edges, &mut work)?;
+        if tracing() {
+            eprintln!(
+                "[gm] face: bounds {:?} period {:?} poles ({}, {}) loops {} sign {} size {size:e}",
+                chart.bounds,
+                chart.period,
+                chart.poles[0].len(),
+                chart.poles[1].len(),
+                traced.loops.len(),
+                face.sign
+            );
+            for (k, turn) in traced.turns.iter().enumerate() {
+                eprintln!("[gm]   loop {k}: turn {turn:?} pieces {}", traced.loops[k].len());
+                for (piece, cuts) in &traced.loops[k] {
+                    eprintln!("[gm]     piece t {:?} cuts {} samples {}", piece.t, cuts.len(), piece.samples.len());
+                }
+            }
+        }
         let flat = chart.period.iter().all(Option::is_none) && chart.poles.iter().all(Vec::is_empty);
         if flat && traced.loops.len() > 1 {
             check_nesting(&traced)?;
@@ -847,10 +885,16 @@ pub fn integrate(faces: &[Face<'_>], reference: P3, size: f64, options: Options,
             // A pole is an end of the antiderivative parameter.
             (false, false) => usize::from(chart.poles[0].is_empty() && !chart.poles[1].is_empty()),
         };
+        if tracing() {
+            eprintln!("[gm]   z {z} z0 {:?} p-periodic {}", chart.bounds[z], chart.period[1 - z].is_some());
+        }
         let mut last: Option<Values> = None;
         let mut accepted = None;
         for level in 0..=MAX_LEVEL {
             let value = face_at_level(&chart, &traced, z, reference, level, &mut deviation, &mut work)?;
+            if tracing() {
+                eprintln!("[gm]   level {level} total {value:?} deviation {deviation:e}");
+            }
             if let Some(last) = last {
                 let change = (0..N).map(|i| (value[i] - last[i]).abs() / scale[i]).fold(0.0, f64::max);
                 if change <= options.tolerance {

@@ -1178,7 +1178,9 @@ fn quadrature_cylinder_with_a_round_hole_through_its_side() {
 
 #[test]
 fn quadrature_keeps_accuracy_far_from_the_origin_and_at_other_scales() {
-    let far = kb::sphere([1e6, -1e6, 1e6], 5., &go).unwrap();
+    // Far from the origin, but the whole shape (not only its centre) must stay inside the
+    // kernel's ±1e6 mm coordinate envelope, which every tessellated vertex is checked against.
+    let far = kb::sphere([1e6 - 10., 10. - 1e6, 1e6 - 10.], 5., &go).unwrap();
     check_solid("far sphere", &far, 100. * PI, 500. / 3. * PI);
     for r in [1e-2, 1e4] {
         let s = kb::sphere([0.; 3], r, &go).unwrap();
@@ -1195,4 +1197,62 @@ fn quadrature_keeps_accuracy_far_from_the_origin_and_at_other_scales() {
 fn quadrature_refuses_instead_of_guessing_when_cancelled() {
     let s = kb::sphere([0.; 3], 5., &go).unwrap();
     assert!(s.body().quadrature_mass(&|| true).is_err());
+}
+
+#[test]
+fn zz_quadrature_trace() {
+    use solidcraft_geom::{Plane, Vec3};
+    let sphere = kb::sphere([0.; 3], 5., &go).unwrap();
+    let plane = Plane::from_normal(Vec3::new(0., 0., 3.), Vec3::Z).unwrap();
+    let parts = solidcraft_kernel::split_by_plane(sphere.body(), &plane).unwrap();
+    for (i, part) in parts.iter().enumerate() {
+        let brep = kb::BrepValue::new(part.clone(), &go).unwrap();
+        let measured = ko::mass_properties(&brep, &go).map(|m| (m.area, m.volume));
+        eprintln!("=== cap part {i}: tessellated {measured:?}");
+        solidcraft_geom::green_mass::trace(true);
+        let quad = part
+            .quadrature_mass(&go)
+            .map(|m| (m.area, m.volume, m.estimated_error, m.deviation));
+        solidcraft_geom::green_mass::trace(false);
+        eprintln!("=== cap part {i}: quadrature {quad:?}");
+    }
+
+    let body = kb::cylinder([0.; 3], [0., 0., 1.], 10., 20., &go).unwrap();
+    let drill = kb::cylinder([-15., 0., 10.], [1., 0., 0.], 3., 30., &go).unwrap();
+    let holed = kb::boolean(&body, &drill, kb::Bool::Difference, &go).unwrap();
+    eprintln!(
+        "=== side hole: tessellated {:?}",
+        ko::mass_properties(&holed, &go).map(|m| (m.area, m.volume))
+    );
+    solidcraft_geom::green_mass::trace(true);
+    let quad = holed
+        .body()
+        .quadrature_mass(&go)
+        .map(|m| (m.area, m.volume, m.estimated_error, m.deviation));
+    solidcraft_geom::green_mass::trace(false);
+    eprintln!("=== side hole: quadrature {quad:?}");
+
+    let far = kb::sphere([1e6 - 10., 10. - 1e6, 1e6 - 10.], 5., &go).unwrap();
+    solidcraft_geom::green_mass::trace(true);
+    let quad = far
+        .body()
+        .quadrature_mass(&go)
+        .map(|m| (m.area, m.volume, m.estimated_error, m.deviation));
+    solidcraft_geom::green_mass::trace(false);
+    eprintln!("=== far: quadrature {quad:?}");
+
+    for r in [1e-2, 1e4] {
+        let s = kb::sphere([0.; 3], r, &go).unwrap();
+        solidcraft_geom::green_mass::trace(true);
+        let quad = s
+            .body()
+            .quadrature_mass(&go)
+            .map(|m| (m.area, m.volume, m.estimated_error, m.deviation));
+        solidcraft_geom::green_mass::trace(false);
+        eprintln!(
+            "=== scaled {r:e}: quadrature {quad:?} expected {:?}",
+            (4. * PI * r * r, 4. / 3. * PI * r * r * r)
+        );
+    }
+    panic!("trace complete");
 }
