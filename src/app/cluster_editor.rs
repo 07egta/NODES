@@ -7,6 +7,7 @@ use nodes::{
     model::{Graph, NodeId, NodeKind},
     persistence::{self, Project},
 };
+use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Step {
@@ -112,6 +113,26 @@ fn commit_inner(root: &mut Graph, path: &[Step], mut candidate: Graph) -> Result
     Ok(())
 }
 
+/// Context-menu duplicate narrows the selection to the clicked node before
+/// the fallible edit runs. Restore the pre-frame selection when that edit is
+/// refused; a successful duplicate keeps selecting the new nodes.
+fn apply_cluster_duplicate(
+    selected: &mut BTreeSet<NodeId>,
+    selection_before: BTreeSet<NodeId>,
+    result: Result<BTreeSet<NodeId>, String>,
+) -> Result<(), String> {
+    match result {
+        Ok(ids) => {
+            *selected = ids;
+            Ok(())
+        }
+        Err(message) => {
+            *selected = selection_before;
+            Err(message)
+        }
+    }
+}
+
 pub(super) struct ClusterEditor {
     path: Vec<Step>,
     canvas: GraphCanvas,
@@ -119,6 +140,8 @@ pub(super) struct ClusterEditor {
     zoom: f32,
     add_at: Option<[f32; 2]>,
     ime_composing: bool,
+    /// Parent document metadata, captured once when the editor opens.
+    parent: Option<Project>,
 }
 
 impl Default for ClusterEditor {
@@ -130,6 +153,7 @@ impl Default for ClusterEditor {
             zoom: 1.,
             add_at: None,
             ime_composing: false,
+            parent: None,
         }
     }
 }
@@ -150,7 +174,32 @@ impl ClusterEditor {
 
     pub(super) fn clear(&mut self) {
         self.path.clear();
+        self.parent = None;
         self.reset_canvas();
+    }
+
+    /// Open from the parent document, retaining its metadata for whole-project
+    /// size checks without cloning the parent graph.
+    pub(super) fn open(&mut self, project: &Project, id: NodeId) -> Result<(), String> {
+        self.parent = Some(project.with_graph(Graph::default()));
+        if let Err(error) = self.enter(&project.graph, id) {
+            self.parent = None;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Undo/redo replaces the whole parent Project while the editor stays open.
+    /// Refresh the metadata snapshot so size checks use the current document.
+    pub(super) fn refresh_parent(&mut self, project: &Project) {
+        if self.is_open() {
+            self.parent = Some(project.with_graph(Graph::default()));
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn parent_name(&self) -> Option<&str> {
+        self.parent.as_ref().map(|parent| parent.name.as_str())
     }
 
     pub(super) fn enter(&mut self, root: &Graph, id: NodeId) -> Result<(), String> {
@@ -343,6 +392,7 @@ impl ClusterEditor {
                     }
                     ui.separator();
                     self.canvas.allow_keyboard_zoom_once(!ctx.wants_keyboard_input());
+                    let selection_before = self.canvas.selected.clone();
                     let outcome = self.canvas.show(ui, &mut view, None, true);
                     if let Some(message) = outcome.error {
                         error = Some(message);
@@ -357,16 +407,25 @@ impl ClusterEditor {
                         error = Some(message);
                     }
                     if outcome.duplicate {
-                        view.graph.clusters.clone_from(&root.clusters);
-                        match nodes::graph_clipboard::duplicate_selection(
-                            &mut view.graph,
-                            &self.canvas.selected,
-                            [28., 28.],
+                        let result = if let Some(parent) = self.parent.as_ref() {
+                            nodes::graph_clipboard::duplicate_selection_in_cluster(
+                                parent,
+                                root,
+                                step.definition,
+                                &mut view.graph,
+                                &self.canvas.selected,
+                                [28., 28.],
+                            )
+                        } else {
+                            Err("部品編集の親作品情報がありません".into())
+                        };
+                        if let Err(message) = apply_cluster_duplicate(
+                            &mut self.canvas.selected,
+                            selection_before.clone(),
+                            result,
                         ) {
-                            Ok(ids) => self.canvas.selected = ids,
-                            Err(message) => error = Some(message),
+                            error = Some(message);
                         }
-                        view.graph.clusters.clear();
                     }
                     if outcome.toggle_off {
                         for node in &mut view.graph.nodes {
@@ -637,6 +696,52 @@ mod tests {
         assert_eq!(editor.path.len(), 1);
     }
 
+    fn assert_parent_metadata(editor: &ClusterEditor, project: &Project) {
+        let parent = editor.parent.as_ref().expect("parent metadata snapshot");
+        assert_eq!(parent.schema_version, project.schema_version);
+        assert_eq!(parent.name, project.name);
+        assert_eq!(parent.pan, project.pan);
+        assert_eq!(parent.zoom, project.zoom);
+        assert_eq!(parent.controls, project.controls);
+        assert_eq!(parent.cad_scene, project.cad_scene);
+        assert!(parent.graph.nodes.is_empty());
+        assert!(parent.graph.clusters.is_empty());
+    }
+
+    #[test]
+    fn open_and_refresh_parent_track_parent_metadata_while_open() {
+        let (root, instance, _) = fixture();
+        let mut project = Project::new("変更前", root);
+        project.pan = [12., 34.];
+        project.zoom = 2.;
+        project.controls = vec![instance];
+
+        let mut editor = ClusterEditor::default();
+        editor.refresh_parent(&project);
+        assert!(editor.parent.is_none());
+
+        editor.open(&project, instance).unwrap();
+        assert_parent_metadata(&editor, &project);
+        assert_eq!(editor.parent_name(), Some("変更前"));
+
+        project.name = "変更後".into();
+        project.pan = [56., 78.];
+        project.zoom = 1.5;
+        project.controls.clear();
+        editor.refresh_parent(&project);
+        assert_parent_metadata(&editor, &project);
+        assert_eq!(editor.parent_name(), Some("変更後"));
+
+        editor.clear();
+        assert!(editor.parent.is_none());
+        editor.refresh_parent(&project);
+        assert!(editor.parent.is_none());
+
+        let mut rejected = ClusterEditor::default();
+        assert!(rejected.open(&project, 999_999).is_err());
+        assert!(rejected.parent.is_none());
+    }
+
     #[test]
     fn names_are_truncated_on_character_boundaries() {
         let name = "長".repeat(30);
@@ -644,5 +749,23 @@ mod tests {
         assert_eq!(label.chars().count(), 25);
         assert!(label.ends_with('…'));
         assert_eq!(short_name("短い"), "短い");
+    }
+
+    #[test]
+    fn refused_cluster_duplicate_restores_selection_from_before_canvas_action() {
+        let previous = BTreeSet::<NodeId>::from([1, 2]);
+        let mut selected = BTreeSet::<NodeId>::from([3]);
+        let result = apply_cluster_duplicate(&mut selected, previous.clone(), Err("8 MB".into()));
+        assert!(result.is_err());
+        assert_eq!(selected, previous);
+    }
+
+    #[test]
+    fn accepted_cluster_duplicate_keeps_new_node_selection() {
+        let mut selected = BTreeSet::<NodeId>::from([1, 2]);
+        let selection_before = selected.clone();
+        let fresh = BTreeSet::<NodeId>::from([7, 8]);
+        apply_cluster_duplicate(&mut selected, selection_before, Ok(fresh.clone())).unwrap();
+        assert_eq!(selected, fresh);
     }
 }

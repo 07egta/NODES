@@ -2060,8 +2060,7 @@ impl NodesApp {
     fn group_selected(&mut self) {
         let ids: Vec<_> = self.canvas.selected.iter().copied().collect();
         let name = format!("部品 {}", self.project.graph.clusters.len() + 1);
-        let result = cluster::group_nodes(&mut self.project.graph, &ids, &name);
-        annotations::prune(&mut self.project.graph);
+        let result = cluster::group_nodes_in_project(&mut self.project, &ids, &name);
         match result {
             Ok(id) => {
                 self.canvas.select_only(id);
@@ -2613,6 +2612,7 @@ impl NodesApp {
             self.queue_compute();
             self.canvas.restore_graph(&self.project.graph);
             self.cluster_editor.reset_canvas();
+            self.cluster_editor.refresh_parent(&self.project);
             self.wire_source = None;
             self.cage_edit = Default::default();
         } else if recalculate {
@@ -2634,6 +2634,7 @@ impl NodesApp {
             self.queue_compute();
             self.canvas.restore_graph(&self.project.graph);
             self.cluster_editor.reset_canvas();
+            self.cluster_editor.refresh_parent(&self.project);
             self.wire_source = None;
             self.cage_edit = Default::default();
         }
@@ -5252,7 +5253,7 @@ impl NodesApp {
                                     .is_some_and(|node| node.kind == NodeKind::Cluster)
                                 && ui.small_button("部品の中へ").clicked()
                             {
-                                match self.cluster_editor.enter(&self.project.graph, id) {
+                                match self.cluster_editor.open(&self.project, id) {
                                     Ok(()) => {
                                         self.canvas.restore_graph(&self.project.graph);
                                         ctx.request_repaint();

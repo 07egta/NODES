@@ -73,6 +73,20 @@ impl Project {
         }
     }
 
+    /// Copy document metadata with a replacement graph, without cloning the
+    /// original graph. The caller owns or has already cloned `graph`.
+    pub fn with_graph(&self, graph: Graph) -> Self {
+        Self {
+            schema_version: self.schema_version,
+            name: self.name.clone(),
+            graph,
+            pan: self.pan,
+            zoom: self.zoom,
+            controls: self.controls.clone(),
+            cad_scene: self.cad_scene.clone(),
+        }
+    }
+
     /// Whether this node is already marked for the operation panel.
     pub fn is_control(&self, id: NodeId) -> bool {
         self.controls.contains(&id)
