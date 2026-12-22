@@ -2,7 +2,7 @@
 use nodes::model::{Graph, NodeKind};
 use nodes::persistence::streaming::{self, IoBudget, Phase, RawStlSummary, RawXyzSummary};
 use nodes::persistence::{self, Project};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -11,6 +11,7 @@ use std::time::Instant;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 const SAMPLES: usize = 9;
+const FIXED_PROJECT: &str = r#"{"schema_version":1,"name":"fixed","graph":{"nodes":[{"id":0,"kind":"number","name":"number","position":[0,0],"params":{"value":1.0},"inputs":{},"preview":false,"baked":{"data":{"branches":[{"path":[0],"items":[{"type":"number","value":2.0}]}]}}}],"next_id":1}}"#;
 
 struct TempDir(PathBuf);
 
@@ -166,6 +167,146 @@ fn malformed_and_future_project_never_publish() {
             }
         })
         .is_err()
+    );
+}
+
+#[test]
+fn duplicate_json_members_are_rejected_without_rewriting_source() {
+    let dir = TempDir::new();
+    let path = dir.file("duplicate.morph");
+    let duplicate = FIXED_PROJECT.replace("\"value\":2.0", "\"value\":2.0,\"value\":3.0");
+    assert_ne!(duplicate.as_str(), FIXED_PROJECT);
+    fs::write(&path, &duplicate).unwrap();
+    let error = streaming::load_project(&path, budget(64), &never, &quiet).unwrap_err();
+    assert!(
+        error.contains("作品のJSONを安全に読み込めません"),
+        "{error}"
+    );
+    assert!(error.contains("duplicate JSON object member"), "{error}");
+    assert_eq!(fs::read(&path).unwrap(), duplicate.as_bytes());
+
+    fs::write(&path, FIXED_PROJECT).unwrap();
+    let actual = streaming::load_project(&path, budget(64), &never, &quiet).unwrap();
+    assert_eq!(actual, persistence::load(&path).unwrap());
+    assert_eq!(fs::read(&path).unwrap(), FIXED_PROJECT.as_bytes());
+}
+
+#[test]
+fn duplicate_json_members_keep_typed_details_and_escaped_keys() {
+    let dir = TempDir::new();
+    let path = dir.file("duplicate-detail.morph");
+    let cases: [(&str, String, &[&str]); 5] = [
+        (
+            "duplicate field",
+            FIXED_PROJECT.replace("\"id\":0", "\"id\":0,\"id\":0"),
+            &["duplicate field `id`"],
+        ),
+        (
+            "duplicate node map key",
+            FIXED_PROJECT.replace(
+                "\"params\":{\"value\":1.0}",
+                "\"params\":{\"value\":1.0,\"value\":2.0}",
+            ),
+            &["duplicate node map key: value"],
+        ),
+        (
+            "escaped key",
+            FIXED_PROJECT.replace("\"value\":2.0", "\"value\":2.0,\"\\u0076alue\":3.0"),
+            &[],
+        ),
+        (
+            "unicode key in nested array",
+            FIXED_PROJECT.replace(
+                "{\"type\":\"number\",\"value\":2.0}",
+                "{\"type\":\"number\",\"value\":2.0,\"名前\":1,\"\\u540d\\u524d\":2}",
+            ),
+            &[],
+        ),
+        (
+            "duplicate in deeply nested arrays",
+            FIXED_PROJECT.replace(
+                "\"data\":{\"branches\"",
+                "\"data\":{\"extra\":[[[{\"k\":1,\"k\":2}]]],\"branches\"",
+            ),
+            &[],
+        ),
+    ];
+    for (name, duplicate, details) in cases {
+        assert_ne!(duplicate.as_str(), FIXED_PROJECT, "{name}");
+        fs::write(&path, &duplicate).unwrap();
+        let expected = persistence::decode_project(duplicate.as_bytes()).unwrap_err();
+        let streaming_error =
+            streaming::load_project(&path, budget(64), &never, &quiet).unwrap_err();
+        assert_eq!(streaming_error, expected, "{name}");
+        assert!(
+            streaming_error.contains("作品のJSONを安全に読み込めません"),
+            "{name}: {streaming_error}"
+        );
+        assert!(
+            streaming_error.contains("duplicate JSON object member"),
+            "{name}: {streaming_error}"
+        );
+        for detail in details {
+            assert!(
+                streaming_error.contains(*detail),
+                "{name}: {streaming_error}"
+            );
+        }
+        assert_eq!(fs::read(&path).unwrap(), duplicate.as_bytes(), "{name}");
+    }
+}
+
+#[test]
+fn normal_project_load_reports_one_monotonic_read_cycle() {
+    let dir = TempDir::new();
+    let path = dir.file("progress.morph");
+    let authored = project(200);
+    let bytes = persistence::encode_normal_copy(&authored).unwrap();
+    fs::write(&path, &bytes).unwrap();
+    let events = RefCell::new(Vec::new());
+    let actual = streaming::load_project(&path, budget(50), &never, &|p| {
+        events.borrow_mut().push(p);
+    })
+    .unwrap();
+    assert_eq!(actual, persistence::load(&path).unwrap());
+    let events = events.into_inner();
+    let total = bytes.len() as u64;
+    let reading: Vec<_> = events
+        .iter()
+        .filter(|p| p.phase == Phase::ReadingProject)
+        .collect();
+    assert!(reading.len() > 2, "{events:?}");
+    assert_eq!(reading.first().unwrap().bytes, 0);
+    assert!(reading.iter().all(|p| p.total == Some(total)));
+    for pair in reading.windows(2) {
+        assert!(pair[1].bytes >= pair[0].bytes, "{events:?}");
+    }
+    assert_eq!(reading.last().unwrap().bytes, total);
+    assert_eq!(
+        reading.iter().filter(|p| p.bytes == 0).count(),
+        1,
+        "reading restarted: {events:?}"
+    );
+    let validating: Vec<_> = events
+        .iter()
+        .filter(|p| p.phase == Phase::ValidatingProject)
+        .collect();
+    assert_eq!(validating.len(), 1, "{events:?}");
+    assert_eq!(validating[0].bytes, total);
+    assert_eq!(validating[0].total, Some(total));
+    let first_validating = events
+        .iter()
+        .position(|p| p.phase == Phase::ValidatingProject)
+        .unwrap();
+    assert!(
+        events[..first_validating]
+            .iter()
+            .all(|p| p.phase == Phase::ReadingProject)
+    );
+    assert!(
+        events[first_validating..]
+            .iter()
+            .all(|p| p.phase == Phase::ValidatingProject)
     );
 }
 

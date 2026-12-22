@@ -17,6 +17,12 @@ impl Scratch {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let stamp = format!(
+            "{stamp}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let path =
             std::env::temp_dir().join(format!("nodes-cli-ports-{}-{stamp}", std::process::id()));
         fs::create_dir(&path).unwrap();
@@ -251,6 +257,146 @@ fn dispatch_reports_sparse_branches_and_independent_errors_without_mutating_sour
             .any(|entry| {
                 entry["node_id"].as_str() == Some(&*divide.to_string()) && entry["port_id"] == 0
             })
+    );
+    let dispatch_id = dispatch.to_string();
+    let selected = cli("port-evaluate-one", &[&tagged], &[&dispatch_id, "2"], 0);
+    let data = &selected["result"];
+    assert_eq!(data["requested_outputs"], 1);
+    assert_eq!(data["outputs"].as_array().unwrap().len(), 1);
+    assert_eq!(output(data, dispatch, 2)["data"], *b);
+    let timed_out = cli(
+        "port-evaluate-one",
+        &[&tagged],
+        &[&dispatch_id, "2", "--timeout-ms", "0"],
+        1,
+    );
+    assert_eq!(timed_out["error"]["code"], "evaluation_timeout");
+    assert_eq!(
+        output(&timed_out["error"]["port_evaluation"], dispatch, 2)["status"],
+        "not_evaluated"
+    );
+    assert_eq!(
+        cli("port-evaluate-one", &[&tagged], &[&dispatch_id, "99"], 1)["error"]["code"],
+        "invalid_graph"
+    );
+    for (node, port) in [(&*dispatch_id, "99"), ("18446744073709551615", "2")] {
+        let invalid = cli(
+            "port-evaluate-one",
+            &[&tagged],
+            &[node, port, "--timeout-ms", "0"],
+            1,
+        );
+        assert_eq!(invalid["error"]["code"], "invalid_graph");
+        assert!(invalid["error"].get("port_evaluation").is_none());
+    }
+    for malformed in [["01", "2"], ["-1", "2"], ["1", "02"], ["1", "4294967296"]] {
+        cli("port-evaluate-one", &[&tagged], &malformed, 2);
+    }
+    assert_eq!(fs::read(&tagged).unwrap(), bytes);
+}
+
+#[test]
+fn selected_output_still_refuses_a_disconnected_nonpermitted_node() {
+    let temp = Scratch::new();
+    let tagged = temp.path("select-policy.morph");
+    let mut graph = Graph::default();
+    let selected = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+    graph.add(NodeKind::Expression, [200., 0.]).unwrap();
+    let project = PortProject::from_legacy(Project::new("Selection policy", graph)).unwrap();
+    let bytes = project.encode().unwrap();
+    fs::write(&tagged, &bytes).unwrap();
+    cli("port-inspect", &[&tagged], &[], 0);
+    let result = cli(
+        "port-evaluate-one",
+        &[&tagged],
+        &[&selected.to_string(), "0"],
+        1,
+    );
+    assert_eq!(result["error"]["code"], "invalid_graph");
+    assert!(result["error"].get("port_evaluation").is_none());
+    assert_eq!(fs::read(&tagged).unwrap(), bytes);
+}
+
+#[test]
+fn selected_high_id_sink_evaluates_only_its_wired_projection_in_a_large_sparse_graph() {
+    let temp = Scratch::new();
+    let tagged = temp.path("selected-large-sparse.morph");
+    // Forces the transient sequential adapter namespace, and cannot be
+    // losslessly round-tripped through a JavaScript JSON number.
+    let mut graph = Graph {
+        next_id: (1_u64 << 63) + 1,
+        ..Graph::default()
+    };
+    let point = graph.add(NodeKind::Point, [0., 0.]).unwrap();
+    let selected = graph.add(NodeKind::Add, [150., 0.]).unwrap();
+    let sibling = graph.add(NodeKind::Add, [150., 100.]).unwrap();
+    let failure = graph.add(NodeKind::Divide, [0., 200.]).unwrap();
+    for (axis, value) in [("x", 2.), ("y", 7.), ("z", 19.)] {
+        graph
+            .node_mut(point)
+            .unwrap()
+            .params
+            .insert(axis.into(), value);
+    }
+    graph
+        .node_mut(selected)
+        .unwrap()
+        .params
+        .insert("b".into(), 100.);
+    graph
+        .node_mut(failure)
+        .unwrap()
+        .params
+        .insert("b".into(), 0.);
+    let template = graph.node(failure).unwrap().clone();
+    let start = graph.next_id;
+    let end = start + 2048;
+    graph.nodes.extend((start..end).map(|id| {
+        let mut clone = template.clone();
+        clone.id = id;
+        clone
+    }));
+    graph.next_id = end;
+    let mut project =
+        PortProject::from_legacy(Project::new("Sparse selected output", graph)).unwrap();
+    project
+        .connect(
+            PortRef {
+                node: point,
+                port: 3,
+            },
+            selected,
+            "a",
+        )
+        .unwrap();
+    project
+        .connect(
+            PortRef {
+                node: point,
+                port: 1,
+            },
+            sibling,
+            "a",
+        )
+        .unwrap();
+    let bytes = project.encode().unwrap();
+    fs::write(&tagged, &bytes).unwrap();
+
+    let selected_id = selected.to_string();
+    let report = cli("port-evaluate-one", &[&tagged], &[&selected_id, "0"], 0);
+    let report = &report["result"];
+    assert_eq!(report["requested_outputs"], 1);
+    assert_eq!(
+        report["computed"], 3,
+        "point, Z adapter, and selected Add only"
+    );
+    assert_eq!(report["cached"], 0);
+    assert_eq!(report["outputs"].as_array().unwrap().len(), 1);
+    let output = output(report, selected, 0);
+    assert_eq!(output["endpoint"]["node"], selected_id);
+    assert_eq!(
+        output["data"]["preview"],
+        json!([{"kind":"number","value":119.}])
     );
     assert_eq!(fs::read(&tagged).unwrap(), bytes);
 }

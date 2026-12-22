@@ -550,7 +550,12 @@ fn nurbs_surface(nurbs: &NurbsSurface) -> Result<PortableSurface, String> {
                         return Err("NURBS 面の有理重みが正の有限値ではありません".into());
                     }
                     let point = point.get();
-                    out.push([point.x * weight, point.y * weight, point.z * weight, weight]);
+                    let homogeneous_point =
+                        [point.x * weight, point.y * weight, point.z * weight, weight];
+                    if !homogeneous_point.iter().all(|value| value.is_finite()) {
+                        return Err("NURBS 面の有理制御点が有限ではありません".into());
+                    }
+                    out.push(homogeneous_point);
                 }
                 homogeneous.push(out);
             }
@@ -686,7 +691,8 @@ fn trimmed_line(
         }
         let first = point3(first.get())?;
         let last = point3(last.get())?;
-        Some(first + (last - first) * t)
+        let point = first + (last - first) * t;
+        (point.x.is_finite() && point.y.is_finite() && point.z.is_finite()).then_some(point)
     };
     let (Some(start), Some(end)) = (at(range[0]), at(range[1])) else {
         return Err("直線の NURBS 稜線の範囲を評価できません".into());
@@ -811,7 +817,12 @@ fn nurbs_curve(nurbs: &NurbsCurve) -> Result<PortableCurve, String> {
                     return Err("NURBS 稜線の有理重みが正の有限値ではありません".into());
                 }
                 let point = point.get();
-                homogeneous.push([point.x * weight, point.y * weight, point.z * weight, weight]);
+                let homogeneous_point =
+                    [point.x * weight, point.y * weight, point.z * weight, weight];
+                if !homogeneous_point.iter().all(|value| value.is_finite()) {
+                    return Err("NURBS 稜線の有理制御点が有限ではありません".into());
+                }
+                homogeneous.push(homogeneous_point);
             }
             Ok(PortableCurve::RationalSpline { knots, homogeneous })
         }
@@ -1588,6 +1599,83 @@ mod tests {
 
     /// A closed sphere face (one seam used twice) is split at the opposite meridian into two
     /// exact faces so the kernel can mesh it; the surface itself is unchanged.
+    #[test]
+    fn trimmed_nurbs_line_rejects_overflowing_range_evaluation() {
+        use cadmpeg_ir::geometry::nurbs::NurbsPoles3;
+        use cadmpeg_ir::ids::{EdgeId, PointId, VertexId};
+
+        let mut ir = CadIr::empty();
+        let point_id = PointId::mint("nodes:test:point#0").expect("point id");
+        let vertex_id = VertexId::mint("nodes:test:vertex#0").expect("vertex id");
+        ir.model.points.push(Point::new(
+            point_id.clone(),
+            finite_point([0.0, 0.0, 0.0]),
+            None,
+        ));
+        ir.model.vertices.push(Vertex {
+            id: vertex_id.clone(),
+            point: point_id,
+            tolerance: None,
+        });
+        let line = NurbsCurve::new(
+            1,
+            vec![0.0, 0.0, 1.0, 1.0],
+            NurbsPoles3::Polynomial {
+                points: vec![
+                    finite_point([0.0, 0.0, 0.0]),
+                    finite_point([10.0, 0.0, 0.0]),
+                ],
+            },
+            false,
+        )
+        .expect("degree-1 line");
+        let edge = Edge {
+            id: EdgeId::mint("nodes:test:edge#0").expect("edge id"),
+            carrier: EdgeCarrier::Free,
+            start: vertex_id.clone(),
+            end: vertex_id,
+            tolerance: None,
+        };
+        let error = trimmed_line(&ir.model, &edge, &line, [0.0, 1.0e308])
+            .expect_err("an overflowing trimmed line must be refused");
+        assert!(error.contains("評価できません"), "{error}");
+    }
+
+    #[test]
+    fn rational_nurbs_control_products_must_stay_finite() {
+        use cadmpeg_ir::geometry::nurbs::NurbsPoles3;
+
+        let pole = |x: f64| WeightedPole3 {
+            point: finite_point([x, 0.0, 0.0]),
+            weight: NonZeroReal::new(1.0e10).expect("weight"),
+        };
+        let line = NurbsCurve::new(
+            1,
+            vec![0.0, 0.0, 1.0, 1.0],
+            NurbsPoles3::Rational {
+                points: vec![pole(1.0e300), pole(1.0e300)],
+            },
+            false,
+        )
+        .expect("degree-1 rational line");
+        let error = nurbs_curve(&line)
+            .expect_err("overflowing rational line control points must be refused");
+        assert!(error.contains("有限"), "{error}");
+
+        let sheet = NurbsSurface::new(
+            NurbsSurfaceAxis::new(1, vec![0.0, 0.0, 1.0, 1.0], false),
+            NurbsSurfaceAxis::new(1, vec![0.0, 0.0, 1.0, 1.0], false),
+            NurbsPoleGrid::Rational {
+                rows: vec![vec![pole(1.0e300), pole(0.0)], vec![pole(0.0), pole(0.0)]],
+            },
+            false,
+        )
+        .expect("degree-1 rational sheet");
+        let error = nurbs_surface(&sheet)
+            .expect_err("overflowing rational surface control points must be refused");
+        assert!(error.contains("有限"), "{error}");
+    }
+
     #[test]
     fn a_closed_sphere_face_is_split_into_two_exact_faces() {
         let bytes = include_bytes!("../../tests/fixtures/rhino/sphere_r5_a80.3dm");

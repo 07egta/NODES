@@ -14,6 +14,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+const INTERACTIVE_METHOD_ERROR: &str = "対話探索は遺伝的解法（0）のみ対応しています。CMA-ES / NSGA-II は通常のノード評価で実行してください。";
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct GenerationProgress {
     /// Zero denotes the initial population, not an empty generation.
@@ -49,10 +51,13 @@ impl EvolutionRequest {
                 return Err("対話探索の入力は最大4個の数値です。".into());
             }
         }
-        let inputs = node_inputs(node, &evaluation.outputs, &|| false)?
+        let inputs: Vec<Tree> = node_inputs(node, &evaluation.outputs, &|| false)?
             .into_iter()
             .map(Cow::into_owned)
             .collect();
+        if super::evolution_method(&inputs)? != 0 {
+            return Err(INTERACTIVE_METHOD_ERROR.into());
+        }
         Ok(Self {
             inputs,
             script: node.script.clone(),
@@ -65,14 +70,28 @@ impl EvolutionRequest {
         &self,
         workers: usize,
         stop: &AtomicBool,
-        mut observe: impl FnMut(GenerationProgress),
+        observe: impl FnMut(GenerationProgress),
     ) -> Result<Vec<f64>, String> {
+        if super::evolution_method(&self.inputs)? != 0 {
+            return Err(INTERACTIVE_METHOD_ERROR.into());
+        }
         let limit = scalar(&self.inputs, 6)?;
         if !(1. ..=2000.).contains(&limit) || limit.fract() != 0. {
             return Err("時間上限が無効です。".into());
         }
+        let deadline = Instant::now() + Duration::from_millis(limit as u64);
+        self.run_until(workers, stop, deadline, observe)
+    }
+
+    fn run_until(
+        &self,
+        workers: usize,
+        stop: &AtomicBool,
+        deadline: Instant,
+        mut observe: impl FnMut(GenerationProgress),
+    ) -> Result<Vec<f64>, String> {
         let budget = Budget {
-            deadline: Instant::now() + Duration::from_millis(limit as u64),
+            deadline,
             cancel: &|| stop.load(Ordering::Relaxed),
         };
         budget.check()?;
@@ -88,16 +107,16 @@ impl EvolutionRequest {
     }
 }
 
-fn score(f: &expr::Expr, genes: &[f64], maximize: bool) -> Result<f64, String> {
+fn score(f: &expr::Expr, genes: &[f64], maximize: bool) -> f64 {
     let mut vars = [0.; 4];
     for (slot, &gene) in vars.iter_mut().zip(genes) {
         *slot = gene;
     }
-    let value = f.eval(vars)?;
-    if !value.is_finite() {
-        return Ok(f64::INFINITY);
-    }
-    Ok(if maximize { -value } else { value })
+    let value = match f.eval(vars) {
+        Ok(value) if value.is_finite() => value,
+        _ => return f64::INFINITY,
+    };
+    if maximize { -value } else { value }
 }
 
 /// Candidate RNG and selection remain on the calling thread. Worker completion
@@ -115,7 +134,7 @@ pub(super) fn score_batch(
         let mut scores = Vec::with_capacity(population.len());
         for genes in population {
             budget.check()?;
-            scores.push(score(f, genes, maximize)?);
+            scores.push(score(f, genes, maximize));
             budget.check()?;
         }
         return Ok(scores);
@@ -134,7 +153,7 @@ pub(super) fn score_batch(
                     if Instant::now() >= deadline {
                         return Err(super::TIMEOUT_ERROR.into());
                     }
-                    values.push(score(f, gene, maximize)?);
+                    values.push(score(f, gene, maximize));
                 }
                 Ok::<_, String>(values)
             });
@@ -212,6 +231,11 @@ mod tests {
     use super::*;
     use crate::{engine::Evaluator, model::Value};
 
+    /// Result checks must not depend on how fast the test machine is.
+    fn relaxed() -> Instant {
+        Instant::now() + Duration::from_secs(120)
+    }
+
     fn request(population: f64) -> EvolutionRequest {
         let mut graph = Graph::default();
         let lo = graph.add(NodeKind::Number, [0., 0.]).unwrap();
@@ -240,6 +264,9 @@ mod tests {
         let req = EvolutionRequest::prepare(graph.node(id).unwrap(), &result).unwrap();
         assert!(result.outputs[&id].is_ok());
         assert_eq!(req.inputs[0], Tree::single(Value::Number(-10.)));
+        assert_eq!(req.inputs.len(), 8);
+        assert_eq!(req.inputs[6], Tree::single(Value::Number(2000.)));
+        assert_eq!(req.inputs[7], Tree::single(Value::Number(0.)));
         req
     }
 
@@ -248,9 +275,13 @@ mod tests {
         let req = request(24.);
         let stop = AtomicBool::new(false);
         let mut serial = Vec::new();
-        let a = req.run(1, &stop, |p| serial.push(p)).unwrap();
+        let a = req
+            .run_until(1, &stop, relaxed(), |p| serial.push(p))
+            .unwrap();
         let mut parallel = Vec::new();
-        let b = req.run(4, &stop, |p| parallel.push(p)).unwrap();
+        let b = req
+            .run_until(4, &stop, relaxed(), |p| parallel.push(p))
+            .unwrap();
         assert_eq!(a, b);
         assert_eq!(serial, parallel);
         assert_eq!(serial.len(), 41);
@@ -272,7 +303,9 @@ mod tests {
         req.script = "7 - (x - 3)^2".into();
         let stop = AtomicBool::new(false);
         let mut history = Vec::new();
-        let genes = req.run(4, &stop, |p| history.push(p)).unwrap();
+        let genes = req
+            .run_until(4, &stop, relaxed(), |p| history.push(p))
+            .unwrap();
         assert_eq!(genes, vec![3.]);
         assert_eq!(history.len(), 41);
         for (generation, progress) in history.iter().enumerate() {
@@ -281,6 +314,14 @@ mod tests {
             assert_eq!(progress.best_score, 7.);
             assert_eq!(progress.genes, genes);
         }
+    }
+
+    #[test]
+    fn non_genetic_method_is_rejected_explicitly() {
+        let mut req = request(24.);
+        req.inputs[7] = Tree::single(Value::Number(1.));
+        let error = req.run(1, &AtomicBool::new(false), |_| {}).unwrap_err();
+        assert!(error.contains("遺伝的解法"), "{error}");
     }
 
     #[test]

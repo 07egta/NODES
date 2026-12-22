@@ -645,11 +645,17 @@ fn open_conic_param(g: &CurveGeo, p: mt::Point3, tol: f64) -> R<f64> {
 
 /// The open conic between parameters `t0` and `t1` as a kernel curve.
 fn open_conic_curve(g: &CurveGeo, t0: f64, t1: f64) -> R<mt::Curve> {
-    match g {
-        CurveGeo::Hyperbola { f, a, b } => Ok(mt::Curve::NurbsCurve(hyperbola_arc(f, *a, *b, t0, t1))),
-        CurveGeo::Parabola { f, focal } => Ok(mt::Curve::BSplineCurve(parabola_arc(f, *focal, t0, t1))),
-        _ => Err("not an open conic".into()),
-    }
+    let curve = match g {
+        CurveGeo::Hyperbola { f, a, b } => mt::Curve::NurbsCurve(hyperbola_arc(f, *a, *b, t0, t1)),
+        CurveGeo::Parabola { f, focal } => mt::Curve::BSplineCurve(parabola_arc(f, *focal, t0, t1)),
+        _ => return Err("not an open conic".into()),
+    };
+    let finite = match &curve {
+        mt::Curve::NurbsCurve(c) => c.control_points().iter().all(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite() && p.w.is_finite()),
+        mt::Curve::BSplineCurve(c) => c.control_points().iter().all(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite()),
+        _ => true,
+    };
+    if finite { Ok(curve) } else { Err("放物線または双曲線の制御点が有限ではありません".into()) }
 }
 
 fn conic_angle(f: &Frame, a: f64, b: f64, p: mt::Point3) -> f64 {
@@ -1105,14 +1111,17 @@ pub(crate) fn bspline_surface(cx: &Ctx, e: &Entity) -> R<mt::Surface> {
     let deg = |i: usize| base.get(i).and_then(Param::as_i64).filter(|d| (1..=32).contains(d)).map(|d| d as usize).ok_or("bad B-spline degree");
     let (du, dv) = (deg(1)?, deg(2)?);
     let rows = base.get(3).and_then(Param::as_list).ok_or("B-spline surface without control points")?;
+    if rows.len() > MAX_CTRL {
+        return Err("B-spline surface with too many control points".into());
+    }
     let mut ctrl: Vec<Vec<mt::Point3>> = Vec::with_capacity(rows.len());
     let mut total = 0usize;
     for r in rows {
         let r = r.as_list().ok_or("bad control point row")?;
-        total += r.len();
-        if total > MAX_CTRL {
+        if r.len() > MAX_CTRL - total {
             return Err("B-spline surface with too many control points".into());
         }
+        total += r.len();
         ctrl.push(r.iter().map(|c| point(cx, c.as_ref_id().ok_or("bad control point")?)).collect::<R<_>>()?);
     }
     let nu = ctrl.len();
@@ -1367,5 +1376,45 @@ pub(crate) fn surface(cx: &Ctx, id: u64, extent: &[mt::Point3], seam: &[mt::Poin
             surface(cx, p.get(1).and_then(Param::as_ref_id).ok_or("trimmed surface without basis")?, extent, seam, sense, depth + 1)
         }
         n => Err(format!("unsupported surface {n}")),
+    }
+}
+
+#[cfg(test)]
+mod bounded_conic_tests {
+    use super::*;
+
+    #[test]
+    fn bounded_hyperbola_rejects_overflowing_control_points() {
+        let frame = Frame {
+            o: mt::Point3::new(0.0, 0.0, 0.0),
+            x: mt::Vector3::new(1.0, 0.0, 0.0),
+            y: mt::Vector3::new(0.0, 1.0, 0.0),
+            z: mt::Vector3::new(0.0, 0.0, 1.0),
+        };
+        let curve = CurveGeo::Hyperbola { f: frame, a: 1.0e9, b: 1.0e-300 };
+        let extent = [mt::Point3::new(0.0, 1.0, 0.0), mt::Point3::new(0.0, 2.0, 0.0)];
+        let error = bounded_curve(&curve, &extent).expect_err("overflowing open-conic control points must be refused");
+        assert!(error.contains("有限"), "{error}");
+    }
+}
+
+#[cfg(test)]
+mod control_point_budget_tests {
+    use super::*;
+    use crate::step_in::p21::{Exchange, Record};
+
+    #[test]
+    fn bspline_surface_rejects_too_many_rows_before_reserving_them() {
+        let rows = vec![Param::List(Vec::new()); MAX_CTRL + 1];
+        let entity = Entity {
+            records: vec![Record {
+                name: "QUASI_UNIFORM_SURFACE".into(),
+                params: vec![Param::Str(String::new()), Param::Int(1), Param::Int(1), Param::List(rows)],
+            }],
+        };
+        let exchange = Exchange::default();
+        let cx = Ctx { ex: &exchange, len: 1.0, ang: 1.0, tol: 1e-6, snap: 1e-6 };
+        let error = bspline_surface(&cx, &entity).unwrap_err();
+        assert!(error.contains("too many control points"), "{error}");
     }
 }

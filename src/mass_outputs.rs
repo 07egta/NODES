@@ -79,10 +79,15 @@ fn native_area(b: &kb::BrepValue, stop: kb::Stop<'_>) -> Result<Pair, String> {
     // nor silently use the viewport mesh for an unsupported curved surface.
     let area = b.body().certified_planar_area(stop);
     cancelled(stop)?;
-    let area = area.ok_or("この B-rep の面積重心は認定できません。")?;
-    let center = b.body().certified_planar_area_centroid(stop);
+    if let Some(area) = area {
+        let center = b.body().certified_planar_area_centroid(stop);
+        cancelled(stop)?;
+        let center = center.ok_or("この B-rep の面積重心は認定できません。")?;
+        return Ok((area, kb::p3(center)));
+    }
+    let pair = b.body().certified_cylindrical_strip_area_centroid(stop);
     cancelled(stop)?;
-    let center = center.ok_or("この B-rep の面積重心は認定できません。")?;
+    let (area, center) = pair.ok_or("この B-rep の面積重心は認定できません。")?;
     Ok((area, kb::p3(center)))
 }
 
@@ -184,4 +189,93 @@ pub fn solve(kind: K, input: &Tree, stop: kb::Stop<'_>) -> Result<Vec<(OutputPor
     validate_topology(&centroids)?;
     cancelled(stop)?;
     Ok(descriptors.into_iter().zip([measures, centroids]).collect())
+}
+
+#[cfg(test)]
+mod quarter_cylinder_typed_witness {
+    use super::*;
+    use solidcraft_geom::{Plane, Seg2, Vec2, Vec3};
+    use solidcraft_kernel as sk;
+    use std::{
+        f64::consts::{FRAC_1_SQRT_2, PI},
+        sync::Arc,
+    };
+
+    fn sheet(apex_offset: f64, shift: Vec3) -> Value {
+        let profile = Seg2::Conic {
+            a: Vec2::new(3., 0.),
+            apex: Vec2::new(3. + apex_offset, 3.),
+            b: Vec2::new(0., 3.),
+            w: FRAC_1_SQRT_2,
+        };
+        let base = sk::extrude_sheet(&Plane::XY, &[vec![profile]], -2., 5.).unwrap();
+        let body = sk::transform(&base, shift, Vec3::ZERO, Vec3::Z, 0.).unwrap();
+        let brep = kb::BrepValue::new(body, &|| false).unwrap();
+        assert_eq!(brep.body().face_count(), 1);
+        assert!(
+            !brep.native_is_closed(),
+            "fixture: requires an open native wall"
+        );
+        Value::Brep(Arc::new(brep))
+    }
+
+    #[test]
+    fn typed_exact_area_reports_surface_centroid_of_certified_quarter_cylinder() {
+        for shift in [Vec3::ZERO, Vec3::new(4096., -2048., 1024.)] {
+            let input = sheet(0., shift);
+            let Value::Brep(brep) = &input else {
+                unreachable!()
+            };
+            assert!(!brep.body().is_mesh());
+            // Closed volume is intentionally unsupported for the same open sheet.
+            assert!(solve(K::ExactVolume, &Tree::single(input.clone()), &|| false).is_err());
+            let expected_area = 21. * PI / 2.;
+            let old = crate::nurbs_nodes::run(K::ExactArea, &[&input], &|| false).unwrap();
+            let [Value::Number(old_area)] = old.as_slice() else {
+                panic!("fixture: scalar area missing")
+            };
+            assert!(
+                (old_area - expected_area).abs() < 2e-8,
+                "fixture: scalar did not certify physical area: {old_area}"
+            );
+            assert!(
+                matches!(sk::face_surface(brep.body(),0), Some(sk::FaceSurface::Cylinder { radius, .. }) if (radius - 3.).abs() < 1e-7),
+                "fixture: native quarter cylinder carrier not qualified"
+            );
+            let encoded = Tree::single(input);
+            let result = solve(K::ExactArea, &encoded, &|| false)
+                .unwrap_or_else(|why| panic!("typed ExactArea rejected the certified quarter-cylinder surface centroid: {why}"));
+            let [(area_port, area), (centroid_port, centroid)] = result.as_slice() else {
+                panic!("expected two output lanes")
+            };
+            assert_eq!(
+                (area_port.id, centroid_port.id),
+                (MEASURE_PORT, CENTROID_PORT)
+            );
+            let [Value::Number(area)] = area.branches[&vec![0]].as_slice() else {
+                panic!("area not numeric")
+            };
+            let [Value::Point(point)] = centroid.branches[&vec![0]].as_slice() else {
+                panic!("centroid not a point")
+            };
+            assert!((*area - expected_area).abs() < 2e-8);
+            let expected = [shift.x + 6. / PI, shift.y + 6. / PI, shift.z + 1.5];
+            assert!(
+                point
+                    .iter()
+                    .zip(expected)
+                    .all(|(actual, want)| (actual - want).abs() < 2e-8),
+                "surface centroid {point:?} is not analytic centroid {expected:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn curved_area_outputs_do_not_publish_a_centroid_for_a_bowed_conic_or_mixed_branch() {
+        let bad = sheet(1e-5, Vec3::ZERO);
+        assert!(solve(K::ExactArea, &Tree::single(bad.clone()), &|| false).is_err());
+        let mut mixed = Tree::single(sheet(0., Vec3::ZERO));
+        mixed.branches.insert(vec![8, 2], vec![bad]);
+        assert!(solve(K::ExactArea, &mixed, &|| false).is_err());
+    }
 }

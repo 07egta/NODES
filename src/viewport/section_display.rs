@@ -46,6 +46,10 @@ impl Plane {
         }
     }
 
+    pub(super) fn contains(self, point: V3) -> bool {
+        self.distance(point) >= 0.0
+    }
+
     fn crossing(self, a: V3, b: V3, da: f64, db: f64) -> (V3, f64) {
         // Inputs are finite preview coordinates, bounded by MAX_COORDINATE.
         // Opposite signs mean the denominator cannot cancel.

@@ -117,6 +117,32 @@ fn binary_stl_counts_triangles_and_welds_the_cube() {
 }
 
 #[test]
+fn binary_stl_accepts_short_trailing_padding_and_rejects_bad_tails() {
+    let base = binary_stl(&cube(), b"binary cube");
+    let expected = parse_stl(&base, &no_cancel).unwrap();
+    for padding in 4..=16 {
+        let mut padded = base.clone();
+        padded.extend((0..padding).map(|i| (i as u8).wrapping_mul(37).wrapping_add(11)));
+        assert_eq!(
+            parse_stl(&padded, &no_cancel).unwrap(),
+            expected,
+            "padding {padding}"
+        );
+    }
+    for padding in [1usize, 2, 3, 17, 64] {
+        let mut padded = base.clone();
+        padded.resize(base.len() + padding, 0);
+        assert!(parse_stl(&padded, &no_cancel).is_err(), "padding {padding}");
+    }
+    for cut in [1usize, 4, 50] {
+        assert!(
+            parse_stl(&base[..base.len() - cut], &no_cancel).is_err(),
+            "truncated {cut}"
+        );
+    }
+}
+
+#[test]
 fn ascii_stl_counts_triangles_and_welds_the_cube() {
     let mesh = parse_stl(ascii_stl(&cube()).as_bytes(), &no_cancel).unwrap();
     assert_eq!(mesh.triangles.len(), 12);

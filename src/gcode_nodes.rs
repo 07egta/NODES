@@ -13,8 +13,13 @@
 use crate::engine::cancelled;
 use crate::gcode;
 use crate::gcode_job::{
-    ColorBy, GcodeJob, Issue, MAX_COLOR_CHANGES, MAX_POINTS, Nonplanar, PathKind, PathSeg, Preset,
-    Preview, Printer, Script, ScriptMode, Slice, Texture, dist3, gradient_layers, validate_script,
+    ColorBy, GcodeJob, Issue, MAX_COLOR_CHANGES, MAX_POINTS, NONPLANAR_AMPLITUDE_RANGE_MM,
+    NONPLANAR_LAYER_MAX, NONPLANAR_MODE_MAX, NONPLANAR_PHASE_RANGE_DEG,
+    NONPLANAR_WAVELENGTH_RANGE_MM, Nonplanar, PathKind, PathSeg, Preset, Preview, Printer,
+    SPLIT_CORNER_RANGE_DEG, SPLIT_MAX_LEN_RANGE, Script, ScriptMode, Slice,
+    TEXTURE_AMPLITUDE_RANGE_MM, TEXTURE_MODE_MAX, TEXTURE_TWIST_RANGE_DEG,
+    TEXTURE_WAVELENGTH_RANGE_MM, TEXTURE_Z_WAVELENGTH_RANGE_MM, Texture, dist3, gradient_layers,
+    validate_script,
 };
 use crate::model::{
     DataType as D, InputSpec, Mesh, Node, NodeKind as K, NodeSpec, Tree, Value, g, i, n,
@@ -68,6 +73,9 @@ pub fn uses_script(kind: K) -> bool {
 const CATEGORY: &str = "Gコード";
 const MAX_LOOPS_PER_LAYER: usize = 400;
 const MAX_BUCKET_ENTRIES: usize = 8_000_000;
+/// Prefix of the non-fatal note for dropped tiny cross-section loops. The contour,
+/// spiral and safety nodes keep notes with this prefix when they replace `job.notes`.
+const TINY_LOOP_NOTE_PREFIX: &str = "最小面積";
 const JOB: InputSpec = g("job", "Gコード", D::Gcode);
 
 macro_rules! spec {
@@ -254,13 +262,20 @@ pub fn spec(kind: K) -> &'static NodeSpec {
             Gcode,
             [
                 JOB,
-                n("max_len", "最大長 (mm)", 50., 1., 1000., 1.),
+                n(
+                    "max_len",
+                    "最大長 (mm)",
+                    50.,
+                    SPLIT_MAX_LEN_RANGE.0,
+                    SPLIT_MAX_LEN_RANGE.1,
+                    1.
+                ),
                 n(
                     "corner_deg",
                     "角で分ける角度（0=分けない）",
                     0.,
-                    0.,
-                    179.,
+                    SPLIT_CORNER_RANGE_DEG.0,
+                    SPLIT_CORNER_RANGE_DEG.1,
                     1.
                 )
             ]
@@ -366,12 +381,45 @@ pub fn spec(kind: K) -> &'static NodeSpec {
             Gcode,
             [
                 JOB,
-                i("mode", "モード（0〜3）", 0., 0., 3.),
-                n("amplitude", "振幅 (mm)", 2., -20., 20., 0.1),
-                n("wavelength", "波長 (mm)", 30., 1., 1000., 1.),
-                n("phase", "位相 (度)", 0., -360., 360., 1.),
-                i("start_layer", "開始する層", 3., 0., 3000.),
-                i("fade_layers", "フェード層数", 5., 1., 3000.)
+                i("mode", "モード（0〜3）", 0., 0., NONPLANAR_MODE_MAX as f64),
+                n(
+                    "amplitude",
+                    "振幅 (mm)",
+                    2.,
+                    NONPLANAR_AMPLITUDE_RANGE_MM.0,
+                    NONPLANAR_AMPLITUDE_RANGE_MM.1,
+                    0.1
+                ),
+                n(
+                    "wavelength",
+                    "波長 (mm)",
+                    30.,
+                    NONPLANAR_WAVELENGTH_RANGE_MM.0,
+                    NONPLANAR_WAVELENGTH_RANGE_MM.1,
+                    1.
+                ),
+                n(
+                    "phase",
+                    "位相 (度)",
+                    0.,
+                    NONPLANAR_PHASE_RANGE_DEG.0,
+                    NONPLANAR_PHASE_RANGE_DEG.1,
+                    1.
+                ),
+                i(
+                    "start_layer",
+                    "開始する層",
+                    3.,
+                    0.,
+                    NONPLANAR_LAYER_MAX as f64
+                ),
+                i(
+                    "fade_layers",
+                    "フェード層数",
+                    5.,
+                    1.,
+                    NONPLANAR_LAYER_MAX as f64
+                )
             ]
         ),
         K::GcodeTexture => spec!(
@@ -381,11 +429,39 @@ pub fn spec(kind: K) -> &'static NodeSpec {
             Gcode,
             [
                 JOB,
-                i("mode", "モード（0〜2）", 0., 0., 2.),
-                n("amplitude", "振幅 (mm)", 0.6, 0., 20., 0.05),
-                n("wavelength", "波長 (mm)", 12., 1., 200., 0.5),
-                n("z_wavelength", "縦の波長 (mm・0=なし)", 0., 0., 500., 1.),
-                n("twist", "層ごとのねじり (度)", 0., -360., 360., 1.)
+                i("mode", "モード（0〜2）", 0., 0., TEXTURE_MODE_MAX as f64),
+                n(
+                    "amplitude",
+                    "振幅 (mm)",
+                    0.6,
+                    TEXTURE_AMPLITUDE_RANGE_MM.0,
+                    TEXTURE_AMPLITUDE_RANGE_MM.1,
+                    0.05
+                ),
+                n(
+                    "wavelength",
+                    "波長 (mm)",
+                    12.,
+                    TEXTURE_WAVELENGTH_RANGE_MM.0,
+                    TEXTURE_WAVELENGTH_RANGE_MM.1,
+                    0.5
+                ),
+                n(
+                    "z_wavelength",
+                    "縦の波長 (mm・0=なし)",
+                    0.,
+                    TEXTURE_Z_WAVELENGTH_RANGE_MM.0,
+                    TEXTURE_Z_WAVELENGTH_RANGE_MM.1,
+                    1.
+                ),
+                n(
+                    "twist",
+                    "層ごとのねじり (度)",
+                    0.,
+                    TEXTURE_TWIST_RANGE_DEG.0,
+                    TEXTURE_TWIST_RANGE_DEG.1,
+                    1.
+                )
             ]
         ),
         K::GcodeClay => spec!(
@@ -729,12 +805,15 @@ fn apply(
             }
             let (paths, notes) = contour_paths(&job, cfg, cancel)?;
             job.paths = paths;
-            job.notes = notes;
+            job.notes
+                .retain(|note| !note.error && note.text.starts_with(TINY_LOOP_NOTE_PREFIX));
+            job.notes.extend(notes);
         }
         K::GcodeSpiral => {
             let bottom = index_of(inputs, 1)?.clamp(1, 50) as usize;
             job.paths = spiral_paths(&job, bottom, s(2)?, index_of(inputs, 3)? == 1, cancel)?;
-            job.notes.clear();
+            job.notes
+                .retain(|note| !note.error && note.text.starts_with(TINY_LOOP_NOTE_PREFIX));
         }
         K::GcodeSort => {
             require_paths(&job)?;
@@ -786,20 +865,44 @@ fn apply(
         }
         K::GcodeNonplanar => {
             require_paths(&job)?;
+            let mode = index_of(inputs, 1)?;
+            if !(0..=i64::from(NONPLANAR_MODE_MAX)).contains(&mode) {
+                return Err(format!(
+                    "ノンプラナーのモードは 0〜{NONPLANAR_MODE_MAX} で指定してください。"
+                ));
+            }
+            let start_layer = index_of(inputs, 5)?;
+            if !(0..=i64::from(NONPLANAR_LAYER_MAX)).contains(&start_layer) {
+                return Err(format!(
+                    "ノンプラナーの開始する層は 0〜{NONPLANAR_LAYER_MAX} で指定してください。"
+                ));
+            }
+            let fade_layers = index_of(inputs, 6)?;
+            if !(1..=i64::from(NONPLANAR_LAYER_MAX)).contains(&fade_layers) {
+                return Err(format!(
+                    "ノンプラナーのフェード層数は 1〜{NONPLANAR_LAYER_MAX} で指定してください。"
+                ));
+            }
             let np = Nonplanar {
-                mode: index_of(inputs, 1)?.clamp(0, 3) as u8,
+                mode: mode as u8,
                 amplitude: s(2)?,
                 wavelength: s(3)?,
                 phase_deg: s(4)?,
-                start_layer: index_of(inputs, 5)?.clamp(0, 3000) as u32,
-                fade_layers: index_of(inputs, 6)?.clamp(1, 3000) as u32,
+                start_layer: start_layer as u32,
+                fade_layers: fade_layers as u32,
             };
             job.apply_nonplanar(np, cancel)?;
         }
         K::GcodeTexture => {
             require_paths(&job)?;
+            let mode = index_of(inputs, 1)?;
+            if !(0..=i64::from(TEXTURE_MODE_MAX)).contains(&mode) {
+                return Err(format!(
+                    "テクスチャのモードは 0〜{TEXTURE_MODE_MAX} で指定してください。"
+                ));
+            }
             let tx = Texture {
-                mode: index_of(inputs, 1)?.clamp(0, 2) as u8,
+                mode: mode as u8,
                 amplitude: s(2)?,
                 wavelength: s(3)?,
                 z_wavelength: s(4)?,
@@ -971,7 +1074,14 @@ fn apply(
             }
         }
         K::GcodeSafety => {
+            let tiny_loop_notes: Vec<Issue> = job
+                .notes
+                .iter()
+                .filter(|note| !note.error && note.text.starts_with(TINY_LOOP_NOTE_PREFIX))
+                .cloned()
+                .collect();
             job.notes = job.check(cancel)?;
+            job.notes.extend(tiny_loop_notes);
             if index_of(inputs, 1)? == 1 && job.notes.iter().any(|n| n.error) {
                 let lines: Vec<&str> = job
                     .notes
@@ -1105,6 +1215,23 @@ fn printer(inputs: &[Tree]) -> Result<Tree, String> {
     Ok(Tree::single(Value::Gcode(Arc::new(job))))
 }
 
+fn paths_z_range(paths: &[PathSeg]) -> Option<(f64, f64)> {
+    let mut bottom = f64::INFINITY;
+    let mut top = f64::NEG_INFINITY;
+    let mut found = false;
+    for path in paths {
+        for point in &path.pts {
+            if !point[2].is_finite() {
+                continue;
+            }
+            found = true;
+            bottom = bottom.min(point[2]);
+            top = top.max(point[2]);
+        }
+    }
+    found.then_some((bottom, top))
+}
+
 fn join(inputs: &[Tree]) -> Result<Tree, String> {
     let a = jobs_of(inputs.first())?;
     let b = jobs_of(inputs.get(1))?;
@@ -1115,17 +1242,25 @@ fn join(inputs: &[Tree]) -> Result<Tree, String> {
         .ok_or("A に Gコードがありません。")?;
     let mut job = (**first).clone();
     let mut layer_shift = job.layer_count();
+    let mut z_top = paths_z_range(&job.paths).map(|(_, top)| top);
     for extra in a.iter().flat_map(|(_, j)| j.iter()).skip(1) {
-        append(&mut job, extra, &mut layer_shift);
+        append(&mut job, extra, &mut layer_shift, &mut z_top, None)?;
     }
-    let mut last_end: Option<Script> = None;
-    for extra in b.iter().flat_map(|(_, j)| j.iter()) {
-        append(&mut job, extra, &mut layer_shift);
-        if extra.end.mode != ScriptMode::Auto {
-            last_end = Some(extra.end.clone());
-        }
+    let b_jobs: Vec<&GcodeJob> = b
+        .iter()
+        .flat_map(|(_, jobs)| jobs.iter().map(|job| job.as_ref()))
+        .collect();
+    let last_end_index = b_jobs
+        .iter()
+        .rposition(|extra| extra.end.mode != ScriptMode::Auto);
+    for (index, &extra) in b_jobs.iter().enumerate() {
+        let end = (last_end_index == Some(index)).then_some(&extra.end);
+        append(&mut job, extra, &mut layer_shift, &mut z_top, end)?;
     }
-    if let Some(end) = last_end {
+    if let Some(end) = last_end_index
+        .and_then(|index| b_jobs.get(index))
+        .map(|extra| extra.end.clone())
+    {
         job.end = end;
     }
     job.slices.clear();
@@ -1134,20 +1269,41 @@ fn join(inputs: &[Tree]) -> Result<Tree, String> {
     Ok(Tree::single(Value::Gcode(Arc::new(job))))
 }
 
-fn append(job: &mut GcodeJob, other: &GcodeJob, layer_shift: &mut u32) {
-    for p in &other.paths {
-        let mut p = p.clone();
-        p.layer = p.layer.saturating_add(*layer_shift);
-        job.paths.push(p);
-    }
+fn append(
+    job: &mut GcodeJob,
+    other: &GcodeJob,
+    layer_shift: &mut u32,
+    z_top: &mut Option<f64>,
+    other_end: Option<&Script>,
+) -> Result<(), String> {
+    job.ensure_join_compatible_with_end(other, other_end)?;
     let shifted: Vec<u32> = other
         .color_changes
         .iter()
         .map(|l| l.saturating_add(*layer_shift))
         .collect();
-    // Past the limit the extra changes are dropped; the safety check still sees the rest.
-    let _ = job.add_color_changes(&shifted);
+    job.add_color_changes(&shifted)?;
+    let z_shift = match (*z_top, paths_z_range(&other.paths)) {
+        (Some(top), Some((bottom, _))) => top + job.profile.layer_h - bottom,
+        _ => 0.0,
+    };
+    for p in &other.paths {
+        let mut p = p.clone();
+        p.layer = p.layer.saturating_add(*layer_shift);
+        if z_shift != 0.0 {
+            for point in &mut p.pts {
+                point[2] += z_shift;
+            }
+        }
+        for point in &p.pts {
+            if point[2].is_finite() {
+                *z_top = Some(z_top.map_or(point[2], |top| top.max(point[2])));
+            }
+        }
+        job.paths.push(p);
+    }
     *layer_shift = layer_shift.saturating_add(other.layer_count());
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -1184,9 +1340,10 @@ fn slice(inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Result<Tree, String> {
         for job in jobs {
             let mut job = (*job).clone();
             job.profile.layer_h = height;
-            job.slices = slice_mesh(mesh_tree, mesh, &job, height, place, cancel)?;
+            let (slices, notes) = slice_mesh(mesh_tree, mesh, &job, height, place, cancel)?;
+            job.slices = slices;
             job.paths.clear();
-            job.notes.clear();
+            job.notes = notes;
             list.push(finish(job)?);
         }
         result.push((path, list));
@@ -1201,7 +1358,7 @@ fn slice_mesh(
     h: f64,
     place: bool,
     cancel: &dyn Fn() -> bool,
-) -> Result<Vec<Slice>, String> {
+) -> Result<(Vec<Slice>, Vec<Issue>), String> {
     if !persistence::mesh_stats(std::slice::from_ref(tree))?.is_closed() {
         return Err(
             "閉じた形状ではないため、輪切りにできません。「肉厚」などで閉じた立体にしてください。"
@@ -1264,17 +1421,27 @@ fn slice_mesh(
 
     let mut slices = Vec::with_capacity(layers);
     let mut points = 0usize;
+    let mut dropped_loops = 0usize;
+    let mut dropped_layers = 0usize;
     for (k, bucket) in buckets.iter().enumerate() {
         cancelled(cancel)?;
         let plane = (k as f64 + 0.5) * h;
-        let loops: Vec<Vec<[f64; 2]>> = gcode::slice_plane(&verts, bucket, plane)
-            .into_iter()
-            .filter(|l| gcode::signed_area(l).abs() >= 1.0)
-            .collect();
+        let (loops, dropped) = gcode::filter_tiny_loops(gcode::slice_plane(&verts, bucket, plane));
+        if dropped > 0 {
+            dropped_loops += dropped;
+            dropped_layers += 1;
+        }
         if loops.is_empty() {
-            return Err(format!(
-                "高さ {plane:.2} mm で断面が得られません。形状が閉じているか確認してください。"
-            ));
+            return Err(if dropped > 0 {
+                format!(
+                    "高さ {plane:.2} mm で断面が得られません（最小面積 {:.1} mm² 未満の輪郭 {dropped} 個を省略）。形状を大きくするか、厚みを増やしてください。",
+                    gcode::MIN_LOOP_AREA_MM2
+                )
+            } else {
+                format!(
+                    "高さ {plane:.2} mm で断面が得られません。形状が閉じているか確認してください。"
+                )
+            });
         }
         points += loops.iter().map(Vec::len).sum::<usize>();
         if points > MAX_POINTS {
@@ -1288,7 +1455,17 @@ fn slice_mesh(
             loops,
         });
     }
-    Ok(slices)
+    let mut notes = Vec::new();
+    if dropped_loops > 0 {
+        notes.push(Issue {
+            error: false,
+            text: format!(
+                "{TINY_LOOP_NOTE_PREFIX} {:.1} mm² 未満の小さな断面輪郭を {dropped_loops} 個（{dropped_layers} 層）省略しました。細い部分は印刷されません。形状を太くするか確認してください。",
+                gcode::MIN_LOOP_AREA_MM2
+            ),
+        });
+    }
+    Ok((slices, notes))
 }
 
 // ---------------------------------------------------------------------------
@@ -1330,15 +1507,448 @@ struct FirstLayer {
     skirt_gap: f64,
 }
 
+const FIRST_LAYER_CHECK_BUDGET: usize = 4_000_000;
+const FIRST_LAYER_CANCEL_STRIDE: usize = 4096;
+const SEGMENT_EPS: f64 = 1e-9;
+const RELATION_WARNING: &str =
+    "1層目の輪郭の位置関係が広がり補正で崩れるため、1層目の補正を取り消して出力しました。";
+const UNPROVEN_WARNING: &str = "1層目の輪郭の確認が計算量上限を超えたため、安全を確認できないので1層目の補正を取り消して出力しました。";
+const WALL_RELATION_WARNING: &str = "1層目の壁が広がり補正で接触・交差・自己交差・欠落するため、1層目の補正を取り消して出力しました。";
+const WALL_UNPROVEN_WARNING: &str = "1層目の壁の確認が計算量上限を超えたため、安全を確認できないので1層目の補正を取り消して出力しました。";
+
+struct CheckBudget<'a> {
+    remaining: usize,
+    ticks: usize,
+    cancel: &'a dyn Fn() -> bool,
+}
+
+impl<'a> CheckBudget<'a> {
+    fn new(cancel: &'a dyn Fn() -> bool) -> Self {
+        Self {
+            remaining: FIRST_LAYER_CHECK_BUDGET,
+            ticks: 0,
+            cancel,
+        }
+    }
+
+    #[cfg(test)]
+    fn with_limit(limit: usize, cancel: &'a dyn Fn() -> bool) -> Self {
+        Self {
+            remaining: limit,
+            ticks: 0,
+            cancel,
+        }
+    }
+
+    fn spend(&mut self) -> Result<bool, String> {
+        if self.remaining == 0 {
+            // Exhaustion falls back, but cancellation still wins. Do not
+            // silently return a successful first-layer path after the user
+            // stopped the calculation.
+            if (self.cancel)() {
+                return Err("計算を停止しました。".into());
+            }
+            return Ok(false);
+        }
+        if self.ticks.is_multiple_of(FIRST_LAYER_CANCEL_STRIDE) && (self.cancel)() {
+            return Err("計算を停止しました。".into());
+        }
+        self.remaining -= 1;
+        self.ticks += 1;
+        Ok(true)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CheckOutcome {
+    Safe,
+    Invalid,
+    Unproven,
+}
+
+enum ShiftOutcome {
+    Shifted(Vec<[f64; 2]>),
+    Invalid,
+    Unproven,
+}
+
+struct PreparedLoop {
+    base: Vec<[f64; 2]>,
+    original: Vec<[f64; 2]>,
+}
+
+struct PreparedFirstLayer {
+    loops: Vec<Option<PreparedLoop>>,
+    corrected: bool,
+}
+
+fn cross2(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
+    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+}
+
+fn point_on_segment(a: [f64; 2], b: [f64; 2], p: [f64; 2]) -> bool {
+    p[0] >= a[0].min(b[0]) - SEGMENT_EPS
+        && p[0] <= a[0].max(b[0]) + SEGMENT_EPS
+        && p[1] >= a[1].min(b[1]) - SEGMENT_EPS
+        && p[1] <= a[1].max(b[1]) + SEGMENT_EPS
+        && cross2(a, b, p).abs() <= SEGMENT_EPS
+}
+
+fn segments_meet(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> bool {
+    if a[0].max(b[0]) < c[0].min(d[0]) - SEGMENT_EPS
+        || c[0].max(d[0]) < a[0].min(b[0]) - SEGMENT_EPS
+        || a[1].max(b[1]) < c[1].min(d[1]) - SEGMENT_EPS
+        || c[1].max(d[1]) < a[1].min(b[1]) - SEGMENT_EPS
+    {
+        return false;
+    }
+    let sign = |v: f64| {
+        if v > SEGMENT_EPS {
+            1
+        } else if v < -SEGMENT_EPS {
+            -1
+        } else {
+            0
+        }
+    };
+    let o1 = sign(cross2(a, b, c));
+    let o2 = sign(cross2(a, b, d));
+    let o3 = sign(cross2(c, d, a));
+    let o4 = sign(cross2(c, d, b));
+    if o1 * o2 < 0 && o3 * o4 < 0 {
+        return true;
+    }
+    (o1 == 0 && point_on_segment(a, b, c))
+        || (o2 == 0 && point_on_segment(a, b, d))
+        || (o3 == 0 && point_on_segment(c, d, a))
+        || (o4 == 0 && point_on_segment(c, d, b))
+}
+
+/// Each offset edge must keep the direction of the edge it came from.
+fn edges_follow(original: &[[f64; 2]], shifted: &[[f64; 2]]) -> bool {
+    if original.len() != shifted.len() || original.len() < 3 {
+        return false;
+    }
+    let count = original.len();
+    (0..count).all(|i| {
+        let j = (i + 1) % count;
+        let e0 = [
+            original[j][0] - original[i][0],
+            original[j][1] - original[i][1],
+        ];
+        let e1 = [shifted[j][0] - shifted[i][0], shifted[j][1] - shifted[i][1]];
+        e0[0] * e1[0] + e0[1] * e1[1] > 0.0
+    })
+}
+
+fn ring_is_simple(ring: &[[f64; 2]], budget: &mut CheckBudget) -> Result<CheckOutcome, String> {
+    let count = ring.len();
+    if count < 3 || ring.iter().flatten().any(|v| !v.is_finite()) {
+        return Ok(CheckOutcome::Invalid);
+    }
+    for i in 0..count {
+        let prev = ring[(i + count - 1) % count];
+        let point = ring[i];
+        let next = ring[(i + 1) % count];
+        let e0 = [point[0] - prev[0], point[1] - prev[1]];
+        let e1 = [next[0] - point[0], next[1] - point[1]];
+        if e0[0].hypot(e0[1]) <= SEGMENT_EPS || e1[0].hypot(e1[1]) <= SEGMENT_EPS {
+            return Ok(CheckOutcome::Invalid);
+        }
+        if cross2(prev, point, next).abs() <= SEGMENT_EPS && e0[0] * e1[0] + e0[1] * e1[1] < 0.0 {
+            return Ok(CheckOutcome::Invalid);
+        }
+    }
+    for i in 0..count {
+        let a = ring[i];
+        let b = ring[(i + 1) % count];
+        for j in (i + 1)..count {
+            if j == i + 1 || (i == 0 && j == count - 1) {
+                continue;
+            }
+            if !budget.spend()? {
+                return Ok(CheckOutcome::Unproven);
+            }
+            let c = ring[j];
+            let d = ring[(j + 1) % count];
+            if segments_meet(a, b, c, d) {
+                return Ok(CheckOutcome::Invalid);
+            }
+        }
+    }
+    Ok(CheckOutcome::Safe)
+}
+
+fn ring_bbox(ring: &[[f64; 2]]) -> [f64; 4] {
+    let mut bbox = [
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    for &[x, y] in ring {
+        bbox[0] = bbox[0].min(x);
+        bbox[1] = bbox[1].min(y);
+        bbox[2] = bbox[2].max(x);
+        bbox[3] = bbox[3].max(y);
+    }
+    bbox
+}
+
+fn rings_boundaries_clear(
+    a: &[[f64; 2]],
+    b: &[[f64; 2]],
+    ba: [f64; 4],
+    bb: [f64; 4],
+    budget: &mut CheckBudget,
+) -> Result<CheckOutcome, String> {
+    if ba[2] < bb[0] - SEGMENT_EPS
+        || bb[2] < ba[0] - SEGMENT_EPS
+        || ba[3] < bb[1] - SEGMENT_EPS
+        || bb[3] < ba[1] - SEGMENT_EPS
+    {
+        return Ok(CheckOutcome::Safe);
+    }
+    let na = a.len();
+    let nb = b.len();
+    for i in 0..na {
+        let a0 = a[i];
+        let a1 = a[(i + 1) % na];
+        for j in 0..nb {
+            if !budget.spend()? {
+                return Ok(CheckOutcome::Unproven);
+            }
+            let b0 = b[j];
+            let b1 = b[(j + 1) % nb];
+            if segments_meet(a0, a1, b0, b1) {
+                return Ok(CheckOutcome::Invalid);
+            }
+        }
+    }
+    Ok(CheckOutcome::Safe)
+}
+
+fn point_in_checked(
+    poly: &[[f64; 2]],
+    p: [f64; 2],
+    budget: &mut CheckBudget,
+) -> Result<Option<bool>, String> {
+    let mut inside = false;
+    let count = poly.len();
+    for i in 0..count {
+        if !budget.spend()? {
+            return Ok(None);
+        }
+        let a = poly[i];
+        let b = poly[(i + 1) % count];
+        if (a[1] > p[1]) != (b[1] > p[1]) {
+            let x = a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
+            if p[0] < x {
+                inside = !inside;
+            }
+        }
+    }
+    Ok(Some(inside))
+}
+
 /// Move a first-layer ring toward the material's inside: inward for an outer loop, and
-/// outward for a hole, since the spreading material pushes into the hole. `None` if the
-/// ring collapses or flips.
-fn first_layer_shift(ring: &[[f64; 2]], hole: bool, d: f64) -> Option<Vec<[f64; 2]>> {
+/// outward for a hole, since the spreading material pushes into the hole. Invalid if the
+/// ring collapses, flips, loses edge direction, or self-intersects.
+fn first_layer_shift(
+    ring: &[[f64; 2]],
+    hole: bool,
+    d: f64,
+    budget: &mut CheckBudget,
+) -> Result<ShiftOutcome, String> {
     let area = gcode::signed_area(ring);
-    let sign = if area >= 0.0 { 1.0 } else { -1.0 };
-    let shifted = offset_left(ring, if hole { -sign * d } else { sign * d })?;
+    if !area.is_finite() || area == 0.0 {
+        return Ok(ShiftOutcome::Invalid);
+    }
+    let sign = if area > 0.0 { 1.0 } else { -1.0 };
+    let Some(shifted) = offset_left(ring, if hole { -sign * d } else { sign * d }) else {
+        return Ok(ShiftOutcome::Invalid);
+    };
+    if !edges_follow(ring, &shifted) {
+        return Ok(ShiftOutcome::Invalid);
+    }
     let new_area = gcode::signed_area(&shifted);
-    (new_area * area > 0.0 && new_area.abs() > 0.5).then_some(shifted)
+    if !new_area.is_finite() || new_area * area <= 0.0 || new_area.abs() <= 0.5 {
+        return Ok(ShiftOutcome::Invalid);
+    }
+    match ring_is_simple(&shifted, budget)? {
+        CheckOutcome::Safe => Ok(ShiftOutcome::Shifted(shifted)),
+        CheckOutcome::Invalid => Ok(ShiftOutcome::Invalid),
+        CheckOutcome::Unproven => Ok(ShiftOutcome::Unproven),
+    }
+}
+
+fn first_layer_relationships(
+    original: &[Vec<[f64; 2]>],
+    final_rings: &[Vec<[f64; 2]>],
+    budget: &mut CheckBudget,
+) -> Result<CheckOutcome, String> {
+    let count = original.len();
+    if count != final_rings.len() {
+        return Ok(CheckOutcome::Invalid);
+    }
+    for (before, after) in original.iter().zip(final_rings) {
+        if before.len() != after.len() || after.len() < 3 {
+            return Ok(CheckOutcome::Invalid);
+        }
+        if after.iter().flatten().any(|v| !v.is_finite()) {
+            return Ok(CheckOutcome::Invalid);
+        }
+        let area_before = gcode::signed_area(before);
+        let area_after = gcode::signed_area(after);
+        if area_before == 0.0 || !area_after.is_finite() || area_before * area_after <= 0.0 {
+            return Ok(CheckOutcome::Invalid);
+        }
+    }
+    let boxes: Vec<[f64; 4]> = final_rings.iter().map(|ring| ring_bbox(ring)).collect();
+    for i in 0..count {
+        for j in (i + 1)..count {
+            if !budget.spend()? {
+                return Ok(CheckOutcome::Unproven);
+            }
+            match rings_boundaries_clear(
+                &final_rings[i],
+                &final_rings[j],
+                boxes[i],
+                boxes[j],
+                budget,
+            )? {
+                CheckOutcome::Safe => {}
+                outcome => return Ok(outcome),
+            }
+            let before_ij = point_in_checked(&original[i], original[j][0], budget)?;
+            let before_ji = point_in_checked(&original[j], original[i][0], budget)?;
+            let after_ij = point_in_checked(&final_rings[i], final_rings[j][0], budget)?;
+            let after_ji = point_in_checked(&final_rings[j], final_rings[i][0], budget)?;
+            let (Some(before_ij), Some(before_ji), Some(after_ij), Some(after_ji)) =
+                (before_ij, before_ji, after_ij, after_ji)
+            else {
+                return Ok(CheckOutcome::Unproven);
+            };
+            if before_ij != after_ij || before_ji != after_ji {
+                return Ok(CheckOutcome::Invalid);
+            }
+        }
+    }
+    Ok(CheckOutcome::Safe)
+}
+
+/// Wall ring acceptance, matching the existing contour cutoff: outer walls must stay
+/// above 0.5 mm² and neither grow nor shrink past the previous ring, while holes must
+/// grow or hold their area.
+fn wall_ring_ok(area: f64, area0: f64, previous: f64, hole: bool) -> bool {
+    let same_side = area * area0 > 0.0;
+    let sensible = if hole {
+        area.abs() >= previous * 0.999
+    } else {
+        area.abs() > 0.5 && area.abs() <= previous * 1.001
+    };
+    same_side && sensible
+}
+
+fn first_wall_ok(base: &[[f64; 2]], hole: bool, width: f64, half: f64) -> bool {
+    let area0 = gcode::signed_area(base);
+    if !area0.is_finite() || area0 == 0.0 {
+        return false;
+    }
+    let Some(ring) = offset_left(base, half * width) else {
+        return false;
+    };
+    let area = gcode::signed_area(&ring);
+    wall_ring_ok(area, area0, area0.abs(), hole)
+}
+
+/// Prepare first-layer rings for correction. A rejected correction keeps the
+/// original ring under the same strict wall policy as disabled mode.
+/// `elephant_foot = 0` never enters this path.
+fn prepare_first_layer(
+    slice: &Slice,
+    depth: &[usize],
+    cfg: &ContourConfig,
+    width: f64,
+    half: f64,
+    notes: &mut Vec<Issue>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<PreparedFirstLayer, String> {
+    let mut budget = CheckBudget::new(cancel);
+    let mut loops: Vec<Option<PreparedLoop>> = Vec::with_capacity(slice.loops.len());
+    let mut corrected = false;
+    let mut layer_warning: Option<&'static str> = None;
+    for (loop_index, lp) in slice.loops.iter().enumerate() {
+        let hole = depth.get(loop_index).copied().unwrap_or(0) % 2 == 1;
+        let Some(mut base) = gcode::resample_ring(lp, cfg.spacing)? else {
+            loops.push(None);
+            continue;
+        };
+        if hole {
+            base.reverse();
+        }
+        let original = base.clone();
+        let applies = match cfg.first.target {
+            0 => !hole,
+            1 => hole,
+            _ => true,
+        };
+        if applies && layer_warning.is_none() {
+            match first_layer_shift(&base, hole, cfg.first.elephant, &mut budget)? {
+                ShiftOutcome::Shifted(shifted) => {
+                    if first_wall_ok(&shifted, hole, width, half) {
+                        base = shifted;
+                        corrected = true;
+                    } else {
+                        notes.push(Issue {
+                            error: false,
+                            text: format!(
+                                "1層目の輪郭 {} は広がり補正で壁が消えるため、補正せずに出力しました。",
+                                loop_index + 1
+                            ),
+                        });
+                    }
+                }
+                ShiftOutcome::Invalid => {
+                    notes.push(Issue {
+                        error: false,
+                        text: format!(
+                            "1層目の輪郭 {} は広がり補正で消えるため、補正せずに出力しました。",
+                            loop_index + 1
+                        ),
+                    });
+                }
+                ShiftOutcome::Unproven => {
+                    layer_warning = Some(UNPROVEN_WARNING);
+                }
+            }
+        }
+        loops.push(Some(PreparedLoop { base, original }));
+    }
+    if layer_warning.is_none() && corrected {
+        let mut before = Vec::new();
+        let mut after = Vec::new();
+        for item in loops.iter().flatten() {
+            before.push(item.original.clone());
+            after.push(item.base.clone());
+        }
+        match first_layer_relationships(&before, &after, &mut budget)? {
+            CheckOutcome::Safe => {}
+            CheckOutcome::Invalid => layer_warning = Some(RELATION_WARNING),
+            CheckOutcome::Unproven => layer_warning = Some(UNPROVEN_WARNING),
+        }
+    }
+    if let Some(text) = layer_warning {
+        for item in loops.iter_mut().flatten() {
+            item.base.clone_from(&item.original);
+        }
+        corrected = false;
+        notes.push(Issue {
+            error: false,
+            text: text.into(),
+        });
+    }
+    Ok(PreparedFirstLayer { loops, corrected })
 }
 
 /// Move a ring away from its material by `d`, whatever its orientation.
@@ -1351,33 +1961,162 @@ fn outward(ring: &[[f64; 2]], d: f64) -> Option<Vec<[f64; 2]>> {
     offset_left(ring, -sign * d)
 }
 
-/// Brim lines, one per extrusion width, then one skirt loop, all around the outer
+const FIRST_LAYER_PATH_LIMIT: &str =
+    "経路が多すぎます。層の高さやサンプル間隔を大きくするか、形状を小さくしてください。";
+const FIRST_LAYER_OVERLAP: &str = "ブリムまたはスカートが別の輪郭、または別のブリム・スカートと重なります。物体どうしを離すか、ブリム幅やスカート隙間を小さくしてください。";
+
+#[derive(Clone, Copy, Debug)]
+struct RingBounds {
+    min: [f64; 2],
+    max: [f64; 2],
+}
+
+fn ring_bounds(ring: &[[f64; 2]]) -> Option<RingBounds> {
+    let first = *ring.first()?;
+    let mut bounds = RingBounds {
+        min: first,
+        max: first,
+    };
+    for &[x, y] in &ring[1..] {
+        bounds.min[0] = bounds.min[0].min(x);
+        bounds.min[1] = bounds.min[1].min(y);
+        bounds.max[0] = bounds.max[0].max(x);
+        bounds.max[1] = bounds.max[1].max(y);
+    }
+    Some(bounds)
+}
+
+fn bounds_overlap(a: RingBounds, b: RingBounds) -> bool {
+    a.min[0] <= b.max[0] && b.min[0] <= a.max[0] && a.min[1] <= b.max[1] && b.min[1] <= a.max[1]
+}
+
+fn on_segment(a: [f64; 2], b: [f64; 2], p: [f64; 2]) -> bool {
+    const EPS: f64 = 1e-9;
+    p[0] >= a[0].min(b[0]) - EPS
+        && p[0] <= a[0].max(b[0]) + EPS
+        && p[1] >= a[1].min(b[1]) - EPS
+        && p[1] <= a[1].max(b[1]) + EPS
+}
+
+fn segments_intersect(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> bool {
+    const EPS: f64 = 1e-9;
+    let cross = |p: [f64; 2], q: [f64; 2], r: [f64; 2]| {
+        (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+    };
+    let d1 = cross(a, b, c);
+    let d2 = cross(a, b, d);
+    let d3 = cross(c, d, a);
+    let d4 = cross(c, d, b);
+    let opposite = |x: f64, y: f64| (x > EPS && y < -EPS) || (x < -EPS && y > EPS);
+    if opposite(d1, d2) && opposite(d3, d4) {
+        return true;
+    }
+    (d1.abs() <= EPS && on_segment(a, b, c))
+        || (d2.abs() <= EPS && on_segment(a, b, d))
+        || (d3.abs() <= EPS && on_segment(c, d, a))
+        || (d4.abs() <= EPS && on_segment(c, d, b))
+}
+
+fn rings_touch_xy(a: &[[f64; 2]], b: &[[f64; 2]]) -> bool {
+    if a.len() < 2 || b.len() < 2 {
+        return false;
+    }
+    for (i, &a0) in a.iter().enumerate() {
+        let a1 = a[(i + 1) % a.len()];
+        for (j, &b0) in b.iter().enumerate() {
+            let b1 = b[(j + 1) % b.len()];
+            if segments_intersect(a0, a1, b0, b1) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn ring_touches_path(ring: &[[f64; 2]], path: &PathSeg) -> bool {
+    let pts = &path.pts;
+    if ring.len() < 2 || pts.len() < 2 {
+        return false;
+    }
+    for (i, &a0) in ring.iter().enumerate() {
+        let a1 = ring[(i + 1) % ring.len()];
+        for (j, p0) in pts.iter().enumerate() {
+            let p1 = &pts[(j + 1) % pts.len()];
+            if segments_intersect(a0, a1, [p0[0], p0[1]], [p1[0], p1[1]]) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Validate and count the brim lines before building any ring.
+fn first_layer_line_count(first: FirstLayer, width: f64) -> Result<usize, String> {
+    if first.brim_width > 0.0 {
+        let lines = (first.brim_width / width).ceil();
+        if !(lines.is_finite() && (0.0..=crate::gcode_job::MAX_PATHS as f64).contains(&lines)) {
+            return Err(FIRST_LAYER_PATH_LIMIT.into());
+        }
+        Ok(lines as usize)
+    } else {
+        Ok(0)
+    }
+}
+
+/// Brim lines, one per extrusion width, then one skirt loop, around the outer
 /// footprints of the first layer. Brim lines come first, nearest the part.
-fn first_layer_rings(
+/// `wall_edge` is how far the outer wall bead reaches beyond the footprint base.
+/// Rings are emitted one at a time so callers can enforce limits and cancel.
+fn first_layer_rings<F>(
     footprint: &[Vec<[f64; 2]>],
     first: FirstLayer,
     width: f64,
-) -> Vec<Vec<[f64; 2]>> {
-    let mut rings = Vec::new();
-    let lines = if first.brim_width > 0.0 {
-        (first.brim_width / width).ceil() as usize
-    } else {
-        0
+    wall_edge: f64,
+    lines: usize,
+    cancel: &dyn Fn() -> bool,
+    mut emit: F,
+) -> Result<(), String>
+where
+    F: FnMut(usize, Vec<[f64; 2]>) -> Result<(), String>,
+{
+    if footprint.is_empty() {
+        return Ok(());
+    }
+    let mut attempts = 0usize;
+    let mut send = |source: usize, base: &[[f64; 2]], d: f64| -> Result<(), String> {
+        if attempts.is_multiple_of(64) {
+            cancelled(cancel)?;
+        }
+        attempts = attempts.saturating_add(1);
+        if let Some(ring) = outward(base, d) {
+            emit(source, ring)?;
+        }
+        Ok(())
     };
     for k in 0..lines {
-        let d = first.brim_gap + (k as f64 + 0.5) * width;
-        rings.extend(footprint.iter().filter_map(|base| outward(base, d)));
+        let d = wall_edge + first.brim_gap + (k as f64 + 0.5) * width;
+        for (source, base) in footprint.iter().enumerate() {
+            send(source, base, d)?;
+        }
     }
     if first.skirt_gap > 0.0 {
         let brim_outer = if lines > 0 {
-            first.brim_gap + lines as f64 * width
+            wall_edge + first.brim_gap + lines as f64 * width
         } else {
-            0.0
+            wall_edge
         };
         let d = brim_outer + first.skirt_gap + 0.5 * width;
-        rings.extend(footprint.iter().filter_map(|base| outward(base, d)));
+        for (source, base) in footprint.iter().enumerate() {
+            send(source, base, d)?;
+        }
     }
-    rings
+    Ok(())
+}
+
+struct FirstLayerRingRecord {
+    source: usize,
+    bounds: RingBounds,
+    path_index: usize,
 }
 
 fn inside_bed(printer: &Printer, p: [f64; 2]) -> bool {
@@ -1462,8 +2201,188 @@ struct Wall {
     rank: u8,
     order_key: usize,
     loop_index: usize,
+    wall_index: usize,
     kind: PathKind,
     ring: Vec<[f64; 2]>,
+}
+
+type InnermostRings = Vec<Vec<[f64; 2]>>;
+
+/// Rebuild walls from the uncorrected rings for baseline comparison or rollback.
+fn build_original_walls(
+    prepared: &[Option<PreparedLoop>],
+    depth: &[usize],
+    cfg: &ContourConfig,
+    width: f64,
+    half: f64,
+    cancel: &dyn Fn() -> bool,
+) -> Result<(Vec<Wall>, InnermostRings), String> {
+    let mut walls: Vec<Wall> = Vec::new();
+    let mut innermost = InnermostRings::new();
+    let mut points = 0usize;
+    for (loop_index, item) in prepared.iter().enumerate() {
+        cancelled(cancel)?;
+        let Some(item) = item else {
+            continue;
+        };
+        let hole = depth.get(loop_index).copied().unwrap_or(0) % 2 == 1;
+        let base = &item.original;
+        let area0 = gcode::signed_area(base);
+        let mut previous = area0.abs();
+        let mut last_good: Option<Vec<[f64; 2]>> = None;
+        for w in 0..cfg.walls {
+            cancelled(cancel)?;
+            let d = (w as f64 + half) * width;
+            let Some(ring) = offset_left(base, d) else {
+                break;
+            };
+            let area = gcode::signed_area(&ring);
+            if !wall_ring_ok(area, area0, previous, hole) {
+                break;
+            }
+            points = points.saturating_add(ring.len());
+            if points > MAX_POINTS {
+                return Err("経路の点が多すぎます。サンプル間隔を大きくしてください。".into());
+            }
+            previous = area.abs();
+            last_good = Some(ring.clone());
+            let outer = w == 0;
+            let (rank, order_key) = match (cfg.inner_first, outer) {
+                (false, true) => (0, 0),
+                (false, false) => (1, w),
+                (true, true) => (1, 0),
+                (true, false) => (0, cfg.walls - w),
+            };
+            walls.push(Wall {
+                rank,
+                order_key,
+                loop_index,
+                wall_index: w,
+                kind: if outer {
+                    PathKind::Outer
+                } else {
+                    PathKind::Inner
+                },
+                ring,
+            });
+        }
+        if let Some(ring) = last_good {
+            innermost.push(ring);
+        }
+    }
+    Ok((walls, innermost))
+}
+
+/// Validate all emitted first-layer walls against the uncorrected baseline:
+/// no lost walls, no new self-intersections, no new boundary contacts/crossings,
+/// and no nesting change for wall pairs that existed in the baseline.
+fn validate_first_layer_walls(
+    baseline: &[Wall],
+    corrected: &[Wall],
+    budget: &mut CheckBudget,
+) -> Result<CheckOutcome, String> {
+    let mut base_map: BTreeMap<(usize, usize), &Wall> = BTreeMap::new();
+    for wall in baseline {
+        base_map.insert((wall.loop_index, wall.wall_index), wall);
+    }
+    let mut corrected_map: BTreeMap<(usize, usize), &Wall> = BTreeMap::new();
+    for wall in corrected {
+        corrected_map.insert((wall.loop_index, wall.wall_index), wall);
+    }
+    for key in base_map.keys() {
+        if !corrected_map.contains_key(key) {
+            return Ok(CheckOutcome::Invalid);
+        }
+    }
+    let corrected_walls: Vec<((usize, usize), &Wall)> = corrected_map.into_iter().collect();
+    for (key, wall) in &corrected_walls {
+        match ring_is_simple(&wall.ring, budget)? {
+            CheckOutcome::Safe => {}
+            CheckOutcome::Invalid => {
+                let baseline_invalid = match base_map.get(key) {
+                    Some(base_wall) => match ring_is_simple(&base_wall.ring, budget)? {
+                        CheckOutcome::Invalid => true,
+                        CheckOutcome::Safe => false,
+                        CheckOutcome::Unproven => return Ok(CheckOutcome::Unproven),
+                    },
+                    None => false,
+                };
+                if !baseline_invalid {
+                    return Ok(CheckOutcome::Invalid);
+                }
+            }
+            CheckOutcome::Unproven => return Ok(CheckOutcome::Unproven),
+        }
+    }
+    let boxes: Vec<[f64; 4]> = corrected_walls
+        .iter()
+        .map(|(_, wall)| ring_bbox(&wall.ring))
+        .collect();
+    for i in 0..corrected_walls.len() {
+        for j in (i + 1)..corrected_walls.len() {
+            if !budget.spend()? {
+                return Ok(CheckOutcome::Unproven);
+            }
+            let (ki, wi) = corrected_walls[i];
+            let (kj, wj) = corrected_walls[j];
+            match rings_boundaries_clear(&wi.ring, &wj.ring, boxes[i], boxes[j], budget)? {
+                CheckOutcome::Safe => {
+                    let Some((bi, bj)) = base_map.get(&ki).zip(base_map.get(&kj)) else {
+                        continue;
+                    };
+                    let before_i = ring_bbox(&bi.ring);
+                    let before_j = ring_bbox(&bj.ring);
+                    match rings_boundaries_clear(&bi.ring, &bj.ring, before_i, before_j, budget)? {
+                        CheckOutcome::Safe => {}
+                        CheckOutcome::Invalid => continue,
+                        CheckOutcome::Unproven => return Ok(CheckOutcome::Unproven),
+                    }
+                    let before_ij = point_in_checked(&bi.ring, bj.ring[0], budget)?;
+                    let before_ji = point_in_checked(&bj.ring, bi.ring[0], budget)?;
+                    let after_ij = point_in_checked(&wi.ring, wj.ring[0], budget)?;
+                    let after_ji = point_in_checked(&wj.ring, wi.ring[0], budget)?;
+                    let (Some(before_ij), Some(before_ji), Some(after_ij), Some(after_ji)) =
+                        (before_ij, before_ji, after_ij, after_ji)
+                    else {
+                        return Ok(CheckOutcome::Unproven);
+                    };
+                    if before_ij != after_ij || before_ji != after_ji {
+                        return Ok(CheckOutcome::Invalid);
+                    }
+                }
+                CheckOutcome::Invalid => {
+                    let preexisting = match base_map.get(&ki).zip(base_map.get(&kj)) {
+                        Some((bi, bj)) => {
+                            let before_i = ring_bbox(&bi.ring);
+                            let before_j = ring_bbox(&bj.ring);
+                            match rings_boundaries_clear(
+                                &bi.ring, &bj.ring, before_i, before_j, budget,
+                            )? {
+                                CheckOutcome::Invalid => true,
+                                CheckOutcome::Safe => false,
+                                CheckOutcome::Unproven => return Ok(CheckOutcome::Unproven),
+                            }
+                        }
+                        None => false,
+                    };
+                    if !preexisting {
+                        return Ok(CheckOutcome::Invalid);
+                    }
+                }
+                CheckOutcome::Unproven => return Ok(CheckOutcome::Unproven),
+            }
+        }
+    }
+    Ok(CheckOutcome::Safe)
+}
+
+/// The path-capacity check shared by the corrected first-layer wall loop and its
+/// rollback, so a fallback cannot push the job past `MAX_PATHS` unchecked.
+fn check_path_capacity(paths: usize, walls: usize) -> Result<(), String> {
+    if paths.saturating_add(walls) >= crate::gcode_job::MAX_PATHS {
+        return Err("経路が多すぎます。形状を簡略化してください。".into());
+    }
+    Ok(())
 }
 
 fn contour_paths(
@@ -1492,39 +2411,45 @@ fn contour_paths(
             ));
         }
         let depth = depths(&slice.loops);
+        let mut cfg = cfg;
+        if layer == 0 && !cfg.first.elephant.is_finite() {
+            notes.push(Issue {
+                error: false,
+                text: "1層目の広がり補正の値が有限ではないため、補正しません。".into(),
+            });
+            cfg.first.elephant = 0.0;
+        }
+        let prepared = if layer == 0 && cfg.first.elephant > 0.0 {
+            Some(prepare_first_layer(
+                slice, &depth, &cfg, width, half, &mut notes, cancel,
+            )?)
+        } else {
+            None
+        };
+        let points_before_walls = points;
         let mut walls: Vec<Wall> = Vec::new();
-        let mut innermost: Vec<Vec<[f64; 2]>> = Vec::new();
-        // Outer footprints of the first layer, for the brim and skirt.
+        let mut innermost = InnermostRings::new();
+        // Outer material loops of the first layer (including islands in holes),
+        // for the brim and skirt.
         let mut footprint: Vec<Vec<[f64; 2]>> = Vec::new();
         for (loop_index, lp) in slice.loops.iter().enumerate() {
-            let Some(mut base) = gcode::resample_ring(lp, cfg.spacing)? else {
-                continue;
-            };
             let hole = depth.get(loop_index).copied().unwrap_or(0) % 2 == 1;
-            if hole {
-                base.reverse();
-            }
-            if layer == 0 {
-                let applies = match cfg.first.target {
-                    0 => !hole,
-                    1 => hole,
-                    _ => true,
+            let base = if let Some(prepared) = &prepared {
+                let Some(Some(item)) = prepared.loops.get(loop_index) else {
+                    continue;
                 };
-                if applies && cfg.first.elephant > 0.0 {
-                    match first_layer_shift(&base, hole, cfg.first.elephant) {
-                        Some(shifted) => base = shifted,
-                        None => notes.push(Issue {
-                            error: false,
-                            text: format!(
-                                "1層目の輪郭 {} は広がり補正で消えるため、補正せずに出力しました。",
-                                loop_index + 1
-                            ),
-                        }),
-                    }
+                item.base.clone()
+            } else {
+                let Some(mut base) = gcode::resample_ring(lp, cfg.spacing)? else {
+                    continue;
+                };
+                if hole {
+                    base.reverse();
                 }
-                if !hole && depth.get(loop_index).copied().unwrap_or(0) == 0 {
-                    footprint.push(base.clone());
-                }
+                base
+            };
+            if layer == 0 && !hole {
+                footprint.push(base.clone());
             }
             let area0 = gcode::signed_area(&base);
             let mut previous = area0.abs();
@@ -1535,21 +2460,13 @@ fn contour_paths(
                     break;
                 };
                 let area = gcode::signed_area(&ring);
-                let same_side = area * area0 > 0.0;
-                let sensible = if hole {
-                    area.abs() >= previous * 0.999
-                } else {
-                    area.abs() > 0.5 && area.abs() <= previous * 1.001
-                };
-                if !same_side || !sensible {
+                if !wall_ring_ok(area, area0, previous, hole) {
                     break;
                 }
                 if points.saturating_add(ring.len()) > MAX_POINTS {
                     return Err("経路の点が多すぎます。サンプル間隔を大きくしてください。".into());
                 }
-                if paths.len().saturating_add(walls.len()) >= crate::gcode_job::MAX_PATHS {
-                    return Err("経路が多すぎます。形状を簡略化してください。".into());
-                }
+                check_path_capacity(paths.len(), walls.len())?;
                 points += ring.len();
                 previous = area.abs();
                 if let Some(s) = seam {
@@ -1567,6 +2484,7 @@ fn contour_paths(
                     rank,
                     order_key,
                     loop_index,
+                    wall_index: w,
                     kind: if outer {
                         PathKind::Outer
                     } else {
@@ -1579,25 +2497,132 @@ fn contour_paths(
                 innermost.push(ring);
             }
         }
+        if let Some(prepared) = &prepared
+            && prepared.corrected
+        {
+            let (baseline_walls, _) =
+                build_original_walls(&prepared.loops, &depth, &cfg, width, half, cancel)?;
+            let mut budget = CheckBudget::new(cancel);
+            let outcome = validate_first_layer_walls(&baseline_walls, &walls, &mut budget)?;
+            if outcome != CheckOutcome::Safe {
+                let (rollback_walls, rollback_innermost) =
+                    build_original_walls(&prepared.loops, &depth, &cfg, width, half, cancel)?;
+                let rollback_points: usize = rollback_walls.iter().map(|w| w.ring.len()).sum();
+                if points_before_walls.saturating_add(rollback_points) > MAX_POINTS {
+                    return Err("経路の点が多すぎます。サンプル間隔を大きくしてください。".into());
+                }
+                points = points_before_walls + rollback_points;
+                walls = rollback_walls;
+                innermost = rollback_innermost;
+                // Brim and skirt must follow the rolled-back outer loops.
+                footprint.clear();
+                for (loop_index, item) in prepared.loops.iter().enumerate() {
+                    let hole = depth.get(loop_index).copied().unwrap_or(0) % 2 == 1;
+                    if !hole && let Some(item) = item {
+                        footprint.push(item.original.clone());
+                    }
+                }
+                check_path_capacity(paths.len(), walls.len())?;
+                notes.push(Issue {
+                    error: false,
+                    text: if outcome == CheckOutcome::Invalid {
+                        WALL_RELATION_WARNING
+                    } else {
+                        WALL_UNPROVEN_WARNING
+                    }
+                    .into(),
+                });
+            }
+        }
         walls.sort_by_key(|w| (w.rank, w.order_key, w.loop_index));
         let z = slice.z_top;
         if layer == 0 && (cfg.first.brim_width > 0.0 || cfg.first.skirt_gap > 0.0) {
-            for ring in first_layer_rings(&footprint, cfg.first, width) {
-                if !ring.iter().all(|p| inside_bed(&job.printer, *p)) {
-                    return Err(
-                        "ブリムまたはスカートが造形範囲からはみ出します。本体を内側に置くか、幅を小さくしてください。"
-                            .into(),
-                    );
-                }
-                points += ring.len();
-                paths.push(PathSeg {
-                    pts: lift(&ring, z),
-                    kind: PathKind::Outer,
-                    layer: 0,
-                    rank: 0,
-                    closed: true,
-                });
+            let lines = first_layer_line_count(cfg.first, width)?;
+            let passes = lines.saturating_add(usize::from(cfg.first.skirt_gap > 0.0));
+            let ring_paths = footprint.len().saturating_mul(passes);
+            let footprint_points = footprint
+                .iter()
+                .fold(0usize, |sum, ring| sum.saturating_add(ring.len()));
+            let ring_points = footprint_points.saturating_mul(passes);
+            if paths
+                .len()
+                .saturating_add(walls.len())
+                .saturating_add(ring_paths)
+                > crate::gcode_job::MAX_PATHS
+                || points.saturating_add(ring_points) > MAX_POINTS
+            {
+                return Err(FIRST_LAYER_PATH_LIMIT.into());
             }
+            let footprint_bounds: Vec<Option<RingBounds>> =
+                footprint.iter().map(|ring| ring_bounds(ring)).collect();
+            // With inset=false the outer wall is centred on the footprint, so
+            // its bead reaches half a line width further out.
+            let wall_edge = if cfg.walls > 0 && !cfg.inset {
+                0.5 * width
+            } else {
+                0.0
+            };
+            let mut rings: Vec<FirstLayerRingRecord> = Vec::new();
+            first_layer_rings(
+                &footprint,
+                cfg.first,
+                width,
+                wall_edge,
+                lines,
+                cancel,
+                |source, ring| {
+                    if !ring.iter().all(|p| inside_bed(&job.printer, *p)) {
+                        return Err(
+                            "ブリムまたはスカートが造形範囲からはみ出します。本体を内側に置くか、幅を小さくしてください。"
+                                .into(),
+                        );
+                    }
+                    if paths.len() >= crate::gcode_job::MAX_PATHS
+                        || points.saturating_add(ring.len()) > MAX_POINTS
+                    {
+                        return Err(FIRST_LAYER_PATH_LIMIT.into());
+                    }
+                    let Some(bounds) = ring_bounds(&ring) else {
+                        return Ok(());
+                    };
+                    for (other_index, other) in footprint.iter().enumerate() {
+                        if other_index == source {
+                            continue;
+                        }
+                        let Some(other_bounds) =
+                            footprint_bounds.get(other_index).copied().flatten()
+                        else {
+                            continue;
+                        };
+                        if bounds_overlap(bounds, other_bounds) && rings_touch_xy(&ring, other) {
+                            return Err(FIRST_LAYER_OVERLAP.into());
+                        }
+                    }
+                    for other in &rings {
+                        if other.source == source || !bounds_overlap(bounds, other.bounds) {
+                            continue;
+                        }
+                        if ring_touches_path(&ring, &paths[other.path_index]) {
+                            return Err(FIRST_LAYER_OVERLAP.into());
+                        }
+                    }
+                    points += ring.len();
+                    let path_index = paths.len();
+                    paths.push(PathSeg {
+                        pts: lift(&ring, z),
+                        kind: PathKind::Outer,
+                        layer: 0,
+                        rank: 0,
+                        closed: true,
+                    });
+                    rings.push(FirstLayerRingRecord {
+                        source,
+                        bounds,
+                        path_index,
+                    });
+                    Ok(())
+                },
+            )?;
         }
         if seam.is_none()
             && let Some(first) = walls.first().and_then(|w| w.ring.first())
@@ -1634,10 +2659,7 @@ fn contour_paths(
             }
         }
         if points > MAX_POINTS || paths.len() > crate::gcode_job::MAX_PATHS {
-            return Err(
-                "経路が多すぎます。層の高さやサンプル間隔を大きくするか、形状を小さくしてください。"
-                    .into(),
-            );
+            return Err(FIRST_LAYER_PATH_LIMIT.into());
         }
     }
     if paths.is_empty() {
@@ -1786,7 +2808,7 @@ pub fn span(path: &PathSeg) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gcode_job::Preset;
+    use crate::gcode_job::{Op, Origin, Preset};
     use crate::model::Graph;
 
     fn never() -> bool {
@@ -1895,9 +2917,65 @@ mod tests {
         let mut job = GcodeJob::new(Printer::from_preset(Preset::BambuA1MiniCorner));
         let mesh = cube_mesh(20.0);
         let tree = Tree::single(Value::Mesh(Arc::new(mesh.clone())));
-        job.slices = slice_mesh(&tree, &mesh, &job, 1.0, true, &never).unwrap();
+        job.slices = slice_mesh(&tree, &mesh, &job, 1.0, true, &never).unwrap().0;
         job.profile.layer_h = 1.0;
         job
+    }
+
+    fn graph_with_job_node(kind: K) -> (Graph, u64) {
+        let mut g = Graph::default();
+        let cube = g.add(K::Box, [0., 0.]).unwrap();
+        let printer = g.add(K::GcodePrinter, [0., 0.]).unwrap();
+        let slice = g.add(K::GcodeSlice, [0., 0.]).unwrap();
+        g.connect(cube, slice, "mesh").unwrap();
+        g.connect(printer, slice, "job").unwrap();
+        // Keep the test mesh small: 20 mm cube in 2 layers of 10 mm.
+        set_params(
+            &mut g,
+            cube,
+            &[("width", 20.0), ("depth", 20.0), ("height", 20.0)],
+        );
+        set_params(&mut g, slice, &[("layer_height", 10.0)]);
+        let contour = g.add(K::GcodeContour, [0., 0.]).unwrap();
+        g.connect(slice, contour, "job").unwrap();
+        let node = g.add(kind, [0., 0.]).unwrap();
+        g.connect(contour, node, "job").unwrap();
+        (g, node)
+    }
+
+    fn set_params(g: &mut Graph, id: u64, params: &[(&str, f64)]) {
+        let node = g.node_mut(id).unwrap();
+        for &(key, value) in params {
+            node.params.insert(key.to_string(), value);
+        }
+    }
+
+    /// Run one G-code node on `job` with the given numeric inputs after the job.
+    fn apply_node(kind: K, job: &GcodeJob, values: &[f64]) -> Result<GcodeJob, String> {
+        let mut g = Graph::default();
+        let id = g.add(kind, [0., 0.]).unwrap();
+        let node = g.node(id).unwrap().clone();
+        let mut inputs = vec![Tree::single(Value::Gcode(Arc::new(job.clone())))];
+        inputs.extend(values.iter().map(|&v| Tree::single(Value::Number(v))));
+        apply(&node, &inputs, job, &never)
+    }
+
+    /// Two disjoint closed boxes in one mesh, both from z = 0 to `height`. The small
+    /// box is `big_side + 2` to the right of the big one.
+    fn combined_boxes(big_side: f64, small_side: f64, height: f64) -> Mesh {
+        let mut mesh = Mesh::default();
+        for (side, x) in [(big_side, 0.0), (small_side, big_side + 2.0)] {
+            let mut b = cube_mesh(side);
+            for v in &mut b.vertices {
+                v[0] += x;
+                v[2] *= height / side;
+            }
+            let base = mesh.vertices.len() as u32;
+            mesh.vertices.extend(b.vertices);
+            mesh.triangles
+                .extend(b.triangles.into_iter().map(|t| t.map(|i| i + base)));
+        }
+        mesh
     }
 
     fn max_x(paths: &[PathSeg], layer: u32) -> f64 {
@@ -1907,6 +2985,19 @@ mod tests {
             .flat_map(|p| p.pts.iter())
             .map(|p| p[0])
             .fold(f64::MIN, f64::max)
+    }
+
+    fn square(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<[f64; 2]> {
+        vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+    }
+
+    fn job_with_loops(loops: Vec<Vec<[f64; 2]>>) -> GcodeJob {
+        let mut job = cube_job();
+        job.slices = vec![Slice {
+            z_top: job.profile.layer_h,
+            loops,
+        }];
+        job
     }
 
     #[test]
@@ -1960,9 +3051,196 @@ mod tests {
         };
         assert_eq!(count(&with_brim, 0), count(&plain, 0) + lines);
         assert_eq!(count(&with_brim, 1), count(&plain, 1));
-        // The outermost brim line is (lines - 0.5) widths outside the body wall.
+        // The outermost brim line is (lines - 0.5) widths outside the wall bead's
+        // outer edge (the wall centreline plus half a line width).
+        let wall_outer = max_x(&plain, 1) + 0.5 * w;
         let expected = (lines as f64 - 0.5) * w;
-        assert!((max_x(&with_brim, 0) - max_x(&plain, 1) - expected).abs() < 1e-6);
+        assert!((max_x(&with_brim, 0) - wall_outer - expected).abs() < 1e-6);
+    }
+
+    #[test]
+    fn first_layer_brim_and_skirt_gaps_use_the_wall_outer_edge_in_both_inset_modes() {
+        let job = cube_job();
+        let w = job.profile.width;
+        let lines = (1.0 / w).ceil() as usize;
+        for inset in [false, true] {
+            let mut plain_cfg = first_layer_cfg(FirstLayer::default());
+            plain_cfg.inset = inset;
+            let (plain, _) = contour_paths(&job, plain_cfg, &never).unwrap();
+            let wall_outer = max_x(&plain, 1) + 0.5 * w;
+            for gap in [0.0, 1.0] {
+                let mut cfg = first_layer_cfg(FirstLayer {
+                    brim_width: 1.0,
+                    brim_gap: gap,
+                    ..FirstLayer::default()
+                });
+                cfg.inset = inset;
+                let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+                assert!(notes.is_empty());
+                let expected = wall_outer + gap + (lines as f64 - 0.5) * w;
+                assert!(
+                    (max_x(&paths, 0) - expected).abs() < 1e-6,
+                    "brim inset={inset} gap={gap}"
+                );
+            }
+            let mut cfg = first_layer_cfg(FirstLayer {
+                brim_width: 1.0,
+                brim_gap: 0.5,
+                skirt_gap: 1.5,
+                ..FirstLayer::default()
+            });
+            cfg.inset = inset;
+            let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+            assert!(notes.is_empty());
+            let expected = wall_outer + 0.5 + lines as f64 * w + 1.5 + 0.5 * w;
+            assert!(
+                (max_x(&paths, 0) - expected).abs() < 1e-6,
+                "skirt inset={inset}"
+            );
+        }
+    }
+
+    #[test]
+    fn brim_is_added_around_an_island_inside_a_hole() {
+        let job = job_with_loops(vec![
+            square(40.0, 40.0, 110.0, 110.0),
+            square(55.0, 55.0, 95.0, 95.0),
+            square(70.0, 70.0, 80.0, 80.0),
+        ]);
+        let w = job.profile.width;
+        let lines = (2.0 / w).ceil() as usize;
+        let (plain, _) =
+            contour_paths(&job, first_layer_cfg(FirstLayer::default()), &never).unwrap();
+        let (with_brim, notes) = contour_paths(
+            &job,
+            first_layer_cfg(FirstLayer {
+                brim_width: 2.0,
+                ..FirstLayer::default()
+            }),
+            &never,
+        )
+        .unwrap();
+        assert!(notes.is_empty());
+        let count = |paths: &[PathSeg]| paths.iter().filter(|p| p.layer == 0 && p.closed).count();
+        assert_eq!(count(&with_brim), count(&plain) + 2 * lines);
+        let island_outer = 80.0 + 0.5 * w + (lines as f64 - 0.5) * w;
+        assert!(with_brim.iter().any(|p| {
+            p.layer == 0
+                && p.closed
+                && p.pts.iter().all(|q| q[0] < 84.0 && q[1] < 84.0)
+                && (p.pts.iter().map(|q| q[0]).fold(f64::MIN, f64::max) - island_outer).abs() < 1e-6
+        }));
+    }
+
+    #[test]
+    fn overlapping_multi_object_skirt_is_rejected() {
+        let job = job_with_loops(vec![
+            square(40.0, 40.0, 50.0, 50.0),
+            square(53.0, 40.0, 63.0, 50.0),
+        ]);
+        let err = contour_paths(
+            &job,
+            first_layer_cfg(FirstLayer {
+                skirt_gap: 5.0,
+                ..FirstLayer::default()
+            }),
+            &never,
+        )
+        .unwrap_err();
+        assert_eq!(err, FIRST_LAYER_OVERLAP);
+        let separated = job_with_loops(vec![
+            square(40.0, 40.0, 50.0, 50.0),
+            square(80.0, 40.0, 90.0, 50.0),
+        ]);
+        let (paths, notes) = contour_paths(
+            &separated,
+            first_layer_cfg(FirstLayer {
+                skirt_gap: 5.0,
+                ..FirstLayer::default()
+            }),
+            &never,
+        )
+        .unwrap();
+        assert!(notes.is_empty());
+        assert_eq!(
+            paths
+                .iter()
+                .filter(|p| p.layer == 0 && p.closed && p.kind == PathKind::Outer)
+                .count(),
+            4
+        );
+    }
+
+    #[test]
+    fn overlapping_multi_object_brim_is_rejected() {
+        let job = job_with_loops(vec![
+            square(40.0, 40.0, 50.0, 50.0),
+            square(53.0, 40.0, 63.0, 50.0),
+        ]);
+        let err = contour_paths(
+            &job,
+            first_layer_cfg(FirstLayer {
+                brim_width: 5.0,
+                ..FirstLayer::default()
+            }),
+            &never,
+        )
+        .unwrap_err();
+        assert_eq!(err, FIRST_LAYER_OVERLAP);
+    }
+
+    #[test]
+    fn overlapping_brim_rings_between_objects_are_rejected() {
+        let job = job_with_loops(vec![
+            square(40.0, 40.0, 50.0, 50.0),
+            square(55.0, 40.0, 65.0, 50.0),
+        ]);
+        let err = contour_paths(
+            &job,
+            first_layer_cfg(FirstLayer {
+                brim_width: 3.0,
+                ..FirstLayer::default()
+            }),
+            &never,
+        )
+        .unwrap_err();
+        assert_eq!(err, FIRST_LAYER_OVERLAP);
+    }
+
+    #[test]
+    fn first_layer_ring_budget_is_checked_before_allocating_rings() {
+        let mut loops = Vec::new();
+        for row in 0..20 {
+            for col in 0..20 {
+                let x = 10.0 + col as f64 * 8.0;
+                let y = 10.0 + row as f64 * 8.0;
+                loops.push(square(x, y, x + 5.0, y + 5.0));
+            }
+        }
+        assert_eq!(loops.len(), 400);
+        let mut job = job_with_loops(loops);
+        job.profile.width = 0.1;
+        let err = contour_paths(
+            &job,
+            first_layer_cfg(FirstLayer {
+                brim_width: 30.0,
+                ..FirstLayer::default()
+            }),
+            &never,
+        )
+        .unwrap_err();
+        assert_eq!(err, FIRST_LAYER_PATH_LIMIT);
+    }
+
+    #[test]
+    fn first_layer_line_count_rejects_an_unbounded_width_ratio() {
+        let first = FirstLayer {
+            brim_width: 1.0,
+            ..FirstLayer::default()
+        };
+        assert!(first_layer_line_count(first, 0.0).is_err());
+        assert!(first_layer_line_count(first, f64::NAN).is_err());
+        assert_eq!(first_layer_line_count(first, 0.42).unwrap(), 3);
     }
 
     #[test]
@@ -1971,7 +3249,7 @@ mod tests {
         let job = GcodeJob::new(printer);
         let mesh = cube_mesh(20.0);
         let tree = Tree::single(Value::Mesh(Arc::new(mesh.clone())));
-        let slices = slice_mesh(&tree, &mesh, &job, 1.0, true, &never).unwrap();
+        let (slices, _) = slice_mesh(&tree, &mesh, &job, 1.0, true, &never).unwrap();
         let mut j = job.clone();
         j.slices = slices;
         j.profile.layer_h = 1.0;
@@ -2015,7 +3293,7 @@ mod tests {
         let job = GcodeJob::new(printer);
         let mesh = cube_mesh(20.0);
         let tree = Tree::single(Value::Mesh(Arc::new(mesh.clone())));
-        let slices = slice_mesh(&tree, &mesh, &job, 1.0, true, &never).unwrap();
+        let (slices, _) = slice_mesh(&tree, &mesh, &job, 1.0, true, &never).unwrap();
         assert_eq!(slices.len(), 20);
         // Placed on the bed centre.
         let first = slices[0].loops[0][0];
@@ -2065,7 +3343,7 @@ mod tests {
         let mut job = GcodeJob::new(printer);
         let mesh = cube_mesh(20.0);
         let tree = Tree::single(Value::Mesh(Arc::new(mesh.clone())));
-        job.slices = slice_mesh(&tree, &mesh, &job, 0.5, true, &never).unwrap();
+        job.slices = slice_mesh(&tree, &mesh, &job, 0.5, true, &never).unwrap().0;
         job.profile.layer_h = 0.5;
         let paths = spiral_paths(&job, 2, 1.0, true, &never).unwrap();
         let spiral = paths.iter().find(|p| p.kind == PathKind::Spiral).unwrap();
@@ -2169,6 +3447,465 @@ mod tests {
         let (text, stats) = job.render(&never).unwrap();
         assert_eq!(text.matches("M600").count(), 4);
         assert_eq!(stats.color_changes, 4);
+    }
+
+    fn join_tree(job: GcodeJob) -> Tree {
+        Tree::single(Value::Gcode(Arc::new(job)))
+    }
+
+    fn join_trees(a: Tree, b: Tree) -> Result<GcodeJob, String> {
+        let tree = join(&[a, b])?;
+        let Some(Value::Gcode(job)) = tree.branches.values().flatten().next() else {
+            return Err("結合結果に Gコードがありません。".into());
+        };
+        Ok((**job).clone())
+    }
+
+    fn join_jobs(a: GcodeJob, b: GcodeJob) -> Result<GcodeJob, String> {
+        join_trees(join_tree(a), join_tree(b))
+    }
+
+    fn join_test_job(printer: Printer, layers: &[u32]) -> GcodeJob {
+        let mut job = GcodeJob::new(printer);
+        for &layer in layers {
+            let z = 0.2 * f64::from(layer + 1);
+            job.paths.push(PathSeg {
+                pts: vec![[20.0, 20.0, z], [40.0, 20.0, z], [40.0, 40.0, z]],
+                kind: PathKind::Outer,
+                layer,
+                rank: 0,
+                closed: false,
+            });
+        }
+        job
+    }
+
+    #[test]
+    fn join_rejects_corner_and_center_origin_mix() {
+        let a = join_test_job(Printer::from_preset(Preset::BambuA1MiniCorner), &[0]);
+        let b = join_test_job(Printer::from_preset(Preset::BambuA1MiniCenter), &[0]);
+        let err = join_jobs(a, b).unwrap_err();
+        assert!(
+            err.contains("原点") && err.contains("一致しません"),
+            "{err}"
+        );
+
+        // Even with the same machine spec, a changed origin offset is refused.
+        let a = join_test_job(Printer::from_preset(Preset::GenericMarlin), &[0]);
+        let mut b = join_test_job(Printer::from_preset(Preset::GenericMarlin), &[0]);
+        b.printer.origin = Origin::Center;
+        let err = join_jobs(a, b).unwrap_err();
+        assert!(
+            err.contains("原点") && err.contains("一致しません"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn join_rejects_mismatched_printer_firmware_and_bed() {
+        // Different firmware (Marlin vs Bambu Lab), same corner origin.
+        let a = join_test_job(Printer::from_preset(Preset::GenericMarlin), &[0]);
+        let b = join_test_job(Printer::from_preset(Preset::BambuA1MiniCorner), &[0]);
+        let err = join_jobs(a, b).unwrap_err();
+        assert!(
+            err.contains("ファームウェア") && err.contains("一致しません"),
+            "{err}"
+        );
+
+        // Different machine, same firmware, origin and bed size.
+        let a = join_test_job(Printer::from_preset(Preset::GenericMarlin), &[0]);
+        let kobra = crate::printer_presets::by_id("kobra_2_neo").unwrap();
+        let b = join_test_job(Printer::from_spec(kobra), &[0]);
+        let err = join_jobs(a, b).unwrap_err();
+        assert!(
+            err.contains("機種") && err.contains("一致しません"),
+            "{err}"
+        );
+
+        // Same machine but different bed size.
+        let a = join_test_job(Printer::from_preset(Preset::GenericMarlin), &[0]);
+        let mut b = join_test_job(Printer::from_preset(Preset::GenericMarlin), &[0]);
+        b.printer.bed[0] = 200.0;
+        let err = join_jobs(a, b).unwrap_err();
+        assert!(
+            err.contains("ベッド") && err.contains("一致しません"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn join_rejects_mismatched_layer_width_filament_and_extrusion_mode() {
+        let base = || Printer::from_preset(Preset::GenericMarlin);
+        let check = |b: GcodeJob, needle: &str| {
+            let a = join_test_job(base(), &[0]);
+            let err = join_jobs(a, b).unwrap_err();
+            assert!(
+                err.contains(needle) && err.contains("一致しません"),
+                "{needle}: {err}"
+            );
+        };
+
+        let mut b = join_test_job(base(), &[0]);
+        b.profile.layer_h = 0.3;
+        check(b, "層の高さ");
+
+        let mut b = join_test_job(base(), &[0]);
+        b.profile.width = 0.5;
+        check(b, "線幅");
+
+        let mut b = join_test_job(base(), &[0]);
+        b.printer.filament_d = 2.85;
+        check(b, "フィラメント径");
+
+        let mut b = join_test_job(base(), &[0]);
+        b.profile.relative_e = true;
+        check(b, "押出モード");
+
+        let mut b = join_test_job(base(), &[0]);
+        b.profile.flow_pct = 120.0;
+        check(b, "流量");
+
+        let mut b = join_test_job(base(), &[0]);
+        b.profile.nozzle_c = 230.0;
+        check(b, "ノズル温度");
+
+        let mut b = join_test_job(base(), &[0]);
+        b.profile.bed_c = 70.0;
+        check(b, "ベッド温度");
+
+        let mut b = join_test_job(base(), &[0]);
+        b.profile.max_flow_mm3_s = 10.0;
+        check(b, "最大押出流量");
+
+        let mut b = join_test_job(base(), &[0]);
+        b.profile.fan_pct = 50.0;
+        check(b, "ファン");
+
+        // Matching settings still join.
+        let a = join_test_job(base(), &[0]);
+        let b = join_test_job(base(), &[0]);
+        assert!(join_jobs(a, b).is_ok());
+    }
+
+    #[test]
+    fn join_allows_irrelevant_m600_confirmation_difference_but_rejects_required_m600() {
+        let mut confirmed = Printer::from_preset(Preset::GenericMarlin);
+        confirmed.m600_confirmed = true;
+        let unconfirmed = Printer::from_preset(Preset::GenericMarlin);
+
+        // A can emit M600 and its settings win, so B's unconfirmed flag is harmless.
+        let mut a = join_test_job(confirmed.clone(), &[0, 1]);
+        a.add_color_changes(&[1]).unwrap();
+        let b = join_test_job(unconfirmed.clone(), &[0, 1]);
+        let job = join_jobs(a, b).unwrap();
+        let (text, _) = job.render(&never).unwrap();
+        assert_eq!(text.matches("M600").count(), 1, "{text}");
+
+        // B's confirmation is irrelevant when B asks for no M600 (end Auto, no color changes).
+        let a = join_test_job(unconfirmed.clone(), &[0]);
+        let b = join_test_job(confirmed.clone(), &[0]);
+        assert!(join_jobs(a, b).is_ok());
+
+        // B's start script is discarded, so M600 there does not force A's setting.
+        let a = join_test_job(unconfirmed.clone(), &[0]);
+        let mut b = join_test_job(confirmed.clone(), &[0]);
+        b.start = Script {
+            mode: ScriptMode::Custom,
+            text: "M600".into(),
+        };
+        assert!(join_jobs(a, b).is_ok());
+
+        // B reserves a color change, so it needs M600 and A cannot emit it.
+        let a = join_test_job(unconfirmed.clone(), &[0]);
+        let mut b = join_test_job(confirmed.clone(), &[0, 1]);
+        b.add_color_changes(&[1]).unwrap();
+        let err = join_jobs(a, b).unwrap_err();
+        assert!(
+            err.contains("M600") && err.contains("一致しません"),
+            "{err}"
+        );
+
+        // B's custom end script requires M600, but A is unconfirmed.
+        let a = join_test_job(unconfirmed, &[0]);
+        let mut b = join_test_job(confirmed, &[0]);
+        b.end = Script {
+            mode: ScriptMode::Custom,
+            text: "M600 ; swap".into(),
+        };
+        let err = join_jobs(a, b).unwrap_err();
+        assert!(
+            err.contains("M600") && err.contains("一致しません"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn join_rejects_only_klipper_macro_differences_used_by_b_end() {
+        let klipper = || Printer::from_spec(crate::printer_presets::by_id("ender3_v3").unwrap());
+        let mut with_macros = klipper();
+        with_macros.use_klipper_macros = true;
+        let without_macros = klipper();
+
+        // B's Auto end is not used (A's end stays), so B's macro flag is irrelevant.
+        let a = join_test_job(without_macros.clone(), &[0]);
+        let b = join_test_job(with_macros.clone(), &[0]);
+        assert!(join_jobs(a, b).is_ok());
+
+        // B's AutoPlus end uses macros itself, but A is configured without macros.
+        let a = join_test_job(without_macros.clone(), &[0]);
+        let mut b = join_test_job(with_macros.clone(), &[0]);
+        b.end = Script {
+            mode: ScriptMode::AutoPlus,
+            text: String::new(),
+        };
+        let err = join_jobs(a, b).unwrap_err();
+        assert!(
+            err.contains("Klipper マクロ") && err.contains("一致しません"),
+            "{err}"
+        );
+
+        // Explicit PRINT_END in B's custom end is also refused.
+        let a = join_test_job(without_macros.clone(), &[0]);
+        let mut b = join_test_job(with_macros.clone(), &[0]);
+        b.end = Script {
+            mode: ScriptMode::Custom,
+            text: "PRINT_END".into(),
+        };
+        let err = join_jobs(a, b).unwrap_err();
+        assert!(
+            err.contains("Klipper マクロ") && err.contains("PRINT_END"),
+            "{err}"
+        );
+
+        // A comment mentioning PRINT_END does not require the macro.
+        let a = join_test_job(without_macros.clone(), &[0]);
+        let mut b = join_test_job(with_macros.clone(), &[0]);
+        b.end = Script {
+            mode: ScriptMode::Custom,
+            text: "; PRINT_END".into(),
+        };
+        assert!(join_jobs(a, b).is_ok());
+
+        // A's macros are available, so B's macro-off end is safely rendered with A's config.
+        let a = join_test_job(with_macros, &[0]);
+        let mut b = join_test_job(without_macros.clone(), &[0]);
+        b.end = Script {
+            mode: ScriptMode::AutoPlus,
+            text: String::new(),
+        };
+        let job = join_jobs(a, b).unwrap();
+        let (text, _) = job.render(&never).unwrap();
+        assert!(
+            text.contains("PRINT_START") && text.contains("PRINT_END"),
+            "{text}"
+        );
+
+        // The macro flag is unused on non-Klipper firmware, so a difference there is harmless.
+        let a = join_test_job(Printer::from_preset(Preset::GenericMarlin), &[0]);
+        let mut printer = Printer::from_preset(Preset::GenericMarlin);
+        printer.use_klipper_macros = true;
+        let mut b = join_test_job(printer, &[0]);
+        b.end = Script {
+            mode: ScriptMode::AutoPlus,
+            text: String::new(),
+        };
+        assert!(join_jobs(a, b).is_ok());
+    }
+
+    #[test]
+    fn join_propagates_color_change_limit_error_and_accepts_exact_limit() {
+        let mut a = join_test_job(Printer::from_preset(Preset::GenericMarlin), &[127]);
+        a.color_changes = (1..=200).collect();
+        let mut b = join_test_job(Printer::from_preset(Preset::GenericMarlin), &[0]);
+        b.color_changes = (1..=200).collect();
+        // A has 128 layers, so B's changes shift to 129..=328: 328 distinct changes.
+        let err = join_jobs(a, b).unwrap_err();
+        assert!(err.contains("色替え") && err.contains("256"), "{err}");
+
+        // Exactly MAX_COLOR_CHANGES is accepted.
+        let mut a = join_test_job(Printer::from_preset(Preset::GenericMarlin), &[127]);
+        a.color_changes = (1..=128).collect();
+        let mut b = join_test_job(Printer::from_preset(Preset::GenericMarlin), &[0]);
+        b.color_changes = (1..=128).collect();
+        let job = join_jobs(a, b).unwrap();
+        assert_eq!(
+            job.color_changes,
+            (1..=MAX_COLOR_CHANGES as u32).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn join_keeps_a_settings_start_and_b_end_while_shifting_layers() {
+        let mut printer = Printer::from_preset(Preset::GenericMarlin);
+        printer.m600_confirmed = true;
+
+        let mut a = join_test_job(printer.clone(), &[0, 1]);
+        a.start = Script {
+            mode: ScriptMode::AutoPlus,
+            text: "; A start".into(),
+        };
+        a.end = Script {
+            mode: ScriptMode::Custom,
+            text: "; A end".into(),
+        };
+        a.add_color_changes(&[1]).unwrap();
+
+        let mut b = join_test_job(printer, &[0, 1]);
+        b.start = Script {
+            mode: ScriptMode::Custom,
+            text: "; B start".into(),
+        };
+        b.end = Script {
+            mode: ScriptMode::AutoPlus,
+            text: "; B end".into(),
+        };
+        // Purely stylistic settings may differ; A's values still win.
+        b.profile.speed_outer = 12.0;
+        b.add_color_changes(&[1]).unwrap();
+
+        let job = join_jobs(a.clone(), b.clone()).unwrap();
+        assert_eq!(job.printer.spec.id, "generic_marlin");
+        assert_eq!(job.profile, a.profile);
+        assert_eq!(job.start, a.start);
+        assert_eq!(job.end, b.end);
+        assert_eq!(job.color_changes, vec![1, 3]);
+        assert_eq!(
+            job.paths.iter().map(|p| p.layer).collect::<Vec<_>>(),
+            vec![0, 1, 2, 3]
+        );
+        let zs: Vec<f64> = job.paths.iter().map(|p| p.pts[0][2]).collect();
+        for (actual, expected) in zs.iter().zip([0.2, 0.4, 0.6, 0.8]) {
+            assert!((actual - expected).abs() < 1e-9, "{zs:?}");
+        }
+        let (text, stats) = job.render(&never).unwrap();
+        assert!(text.contains("; A start"), "{text}");
+        assert!(!text.contains("; B start"), "{text}");
+        assert!(!text.contains("; A end"), "{text}");
+        assert!(text.contains("; B end"), "{text}");
+        assert_eq!(text.matches("M600").count(), 2);
+        assert_eq!(stats.color_changes, 2);
+        assert_eq!(stats.layers, 4);
+        let layer_z: Vec<&str> = text
+            .lines()
+            .filter(|line| line.starts_with(";Z:"))
+            .collect();
+        assert_eq!(
+            layer_z,
+            vec![";Z:0.200", ";Z:0.400", ";Z:0.600", ";Z:0.800"]
+        );
+
+        // An Auto end on B leaves A's end in place.
+        let mut b_auto = b;
+        b_auto.end = Script::default();
+        let job = join_jobs(a, b_auto).unwrap();
+        assert_eq!(job.end.mode, ScriptMode::Custom);
+        assert_eq!(job.end.text, "; A end");
+    }
+
+    #[test]
+    fn join_shifts_b_heights_including_hops_and_retractions() {
+        let mut printer = Printer::from_preset(Preset::GenericMarlin);
+        printer.m600_confirmed = true;
+        let mut a = join_test_job(printer.clone(), &[0, 1]);
+        a.profile.hop_mm = 2.0;
+        let mut b = join_test_job(printer, &[0, 1]);
+        // Move B away from A so the layer boundary needs a travel, hop and retraction.
+        for path in &mut b.paths {
+            for point in &mut path.pts {
+                point[0] += 60.0;
+            }
+        }
+        let job = join_jobs(a, b).unwrap();
+        assert_eq!(
+            job.paths.iter().map(|p| p.layer).collect::<Vec<_>>(),
+            vec![0, 1, 2, 3]
+        );
+        let zs: Vec<f64> = job.paths.iter().map(|p| p.pts[0][2]).collect();
+        for (actual, expected) in zs.iter().zip([0.2, 0.4, 0.6, 0.8]) {
+            assert!((actual - expected).abs() < 1e-9, "{zs:?}");
+        }
+
+        let mut retracts = Vec::new();
+        let mut unretracts = Vec::new();
+        let mut prints = Vec::new();
+        let mut hop_tops = Vec::new();
+        job.walk(&never, &mut |m| {
+            match m.op {
+                Op::Retract => retracts.push((m.from[2], m.e)),
+                Op::Unretract => unretracts.push((m.from[2], m.e)),
+                Op::Print => prints.push((m.layer, m.to[2])),
+                Op::Travel if m.hop => hop_tops.push(m.from[2].max(m.to[2])),
+                _ => {}
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert!(
+            retracts
+                .iter()
+                .any(|&(z, e)| (z - 0.4).abs() < 1e-9 && (e + 0.8).abs() < 1e-9),
+            "{retracts:?}"
+        );
+        assert!(
+            unretracts
+                .iter()
+                .any(|&(z, e)| (z - 0.6).abs() < 1e-9 && (e - 0.8).abs() < 1e-9),
+            "{unretracts:?}"
+        );
+        assert!(!prints.is_empty());
+        for &(layer, z) in &prints {
+            let expected = 0.2 * f64::from(layer + 1);
+            assert!((z - expected).abs() < 1e-9, "layer {layer}: z {z}");
+        }
+        assert!(
+            hop_tops.iter().any(|&z| (z - 2.6).abs() < 1e-9),
+            "{hop_tops:?}"
+        );
+
+        let (text, stats) = job.render(&never).unwrap();
+        assert_eq!(stats.layers, 4);
+        let layer_z: Vec<&str> = text
+            .lines()
+            .filter(|line| line.starts_with(";Z:"))
+            .collect();
+        assert_eq!(
+            layer_z,
+            vec![";Z:0.200", ";Z:0.400", ";Z:0.600", ";Z:0.800"]
+        );
+        assert!(
+            text.contains(";LAYER:2") && text.contains(";LAYER:3"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn join_error_reaches_downstream_safety_estimate_and_preview_nodes() {
+        let mut g = Graph::default();
+        let printer_a = g.add(K::GcodePrinter, [0., 0.]).unwrap();
+        let printer_b = g.add(K::GcodePrinter, [0., 0.]).unwrap();
+        g.node_mut(printer_b)
+            .unwrap()
+            .params
+            .extend([("preset".to_string(), 1.)]);
+        let join_node = g.add(K::GcodeJoin, [0., 0.]).unwrap();
+        g.connect(printer_a, join_node, "a").unwrap();
+        g.connect(printer_b, join_node, "b").unwrap();
+        let err = eval(&g, join_node).unwrap_err();
+        assert!(
+            err.contains("原点") && err.contains("一致しません"),
+            "{err}"
+        );
+
+        let safety = g.add(K::GcodeSafety, [0., 0.]).unwrap();
+        let estimate = g.add(K::GcodeEstimate, [0., 0.]).unwrap();
+        let preview = g.add(K::GcodePreview, [0., 0.]).unwrap();
+        g.connect(join_node, safety, "job").unwrap();
+        g.connect(join_node, estimate, "job").unwrap();
+        g.connect(join_node, preview, "job").unwrap();
+        for id in [safety, estimate, preview] {
+            let err = eval(&g, id).unwrap_err();
+            assert!(err.contains("入力元にエラー"), "{err}");
+        }
     }
 
     #[test]
@@ -2289,7 +4026,7 @@ mod tests {
         let job = GcodeJob::new(printer);
         let mesh = hollow_box(0., 20., 5., 15.);
         let tree = Tree::single(Value::Mesh(Arc::new(mesh.clone())));
-        let slices = slice_mesh(&tree, &mesh, &job, 1.0, false, &never).unwrap();
+        let (slices, _) = slice_mesh(&tree, &mesh, &job, 1.0, false, &never).unwrap();
         assert!(slices.iter().all(|s| s.loops.len() == 2));
         let mut j = job.clone();
         j.slices = slices;
@@ -2337,7 +4074,7 @@ mod tests {
         let job = GcodeJob::new(printer);
         let mesh = torus_mesh(48, 16);
         let tree = Tree::single(Value::Mesh(Arc::new(mesh.clone())));
-        let slices = slice_mesh(&tree, &mesh, &job, 1.0, true, &never).unwrap();
+        let (slices, _) = slice_mesh(&tree, &mesh, &job, 1.0, true, &never).unwrap();
         let two_loop_layers: Vec<usize> = slices
             .iter()
             .enumerate()
@@ -2389,7 +4126,7 @@ mod tests {
         let job = GcodeJob::new(printer);
         let mesh = cube_mesh(20.);
         let tree = Tree::single(Value::Mesh(Arc::new(mesh.clone())));
-        let slices = slice_mesh(&tree, &mesh, &job, 1.0, true, &never).unwrap();
+        let (slices, _) = slice_mesh(&tree, &mesh, &job, 1.0, true, &never).unwrap();
         let mut j = job.clone();
         j.slices = slices;
         j.profile.layer_h = 1.0;
@@ -2448,7 +4185,7 @@ mod tests {
             let job = GcodeJob::new(printer);
             let mesh = cube_mesh(20.);
             let tree = Tree::single(Value::Mesh(Arc::new(mesh.clone())));
-            let slices = slice_mesh(&tree, &mesh, &job, 1.0, true, &never).unwrap();
+            let (slices, _) = slice_mesh(&tree, &mesh, &job, 1.0, true, &never).unwrap();
             let mut j = job.clone();
             j.slices = slices;
             let cfg = ContourConfig {
@@ -2467,5 +4204,1402 @@ mod tests {
             };
             assert!(contour_paths(&j, cfg, &never).is_err());
         }
+    }
+
+    fn first_layer_contour_cfg(first: FirstLayer) -> ContourConfig {
+        ContourConfig {
+            walls: 1,
+            inner_first: false,
+            bottom: 0,
+            spacing: 1.0,
+            inset: false,
+            pattern: gcode::FillPattern::Zigzag,
+            angle_deg: 0.,
+            alternate: false,
+            top: 0,
+            density: 0.,
+            bottom_density: 0.,
+            first,
+        }
+    }
+
+    fn hollow_contour_job() -> GcodeJob {
+        let printer = Printer::from_preset(Preset::BambuA1MiniCorner);
+        let job = GcodeJob::new(printer);
+        let mesh = hollow_box(0.0, 20.0, 5.0, 15.0);
+        let tree = Tree::single(Value::Mesh(Arc::new(mesh.clone())));
+        let slices = slice_mesh(&tree, &mesh, &job, 1.0, false, &never).unwrap();
+        let mut job = job;
+        job.slices = slices;
+        job.profile.layer_h = 1.0;
+        job
+    }
+
+    fn path_max_x(paths: &[PathSeg], layer: u32) -> f64 {
+        paths
+            .iter()
+            .filter(|p| p.layer == layer && p.kind == PathKind::Outer)
+            .map(|p| p.pts.iter().map(|q| q[0]).fold(f64::MIN, f64::max))
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    fn outer_max_x(paths: &[PathSeg], layer: u32) -> f64 {
+        paths
+            .iter()
+            .filter(|p| p.layer == layer && p.kind == PathKind::Outer)
+            .map(|p| p.pts.iter().map(|q| q[0]).fold(f64::MIN, f64::max))
+            .fold(f64::MIN, f64::max)
+    }
+
+    #[test]
+    fn first_layer_ports_are_appended_and_disabled_by_default() {
+        let inputs = K::GcodeContour.spec().inputs;
+        let old = [
+            "job",
+            "walls",
+            "order",
+            "bottom_layers",
+            "spacing",
+            "inset",
+            "pattern",
+            "angle",
+            "alternate",
+            "top_layers",
+            "density",
+            "bottom_density",
+        ];
+        assert_eq!(inputs.len(), old.len() + 5);
+        for (input, key) in inputs.iter().zip(old) {
+            assert_eq!(input.key, key);
+        }
+        assert_eq!(inputs[12].key, "elephant_foot");
+        assert_eq!(inputs[12].default, Some(0.));
+        assert!(!inputs[12].integer);
+        assert_eq!(inputs[13].key, "elephant_target");
+        assert_eq!(inputs[13].default, Some(0.));
+        assert!(inputs[13].integer);
+        assert_eq!(inputs[14].key, "brim_width");
+        assert_eq!(inputs[14].default, Some(0.));
+        assert!(!inputs[14].integer);
+        assert_eq!(inputs[15].key, "brim_gap");
+        assert_eq!(inputs[15].default, Some(0.));
+        assert!(!inputs[15].integer);
+        assert_eq!(inputs[16].key, "skirt_gap");
+        assert_eq!(inputs[16].default, Some(0.));
+        assert!(!inputs[16].integer);
+    }
+
+    #[test]
+    fn first_layer_default_is_identical_to_zero_settings() {
+        let job = hollow_contour_job();
+        let (plain, _) =
+            contour_paths(&job, first_layer_contour_cfg(FirstLayer::default()), &never).unwrap();
+        let (explicit_zero, _) = contour_paths(
+            &job,
+            first_layer_contour_cfg(FirstLayer {
+                elephant: 0.,
+                target: 2,
+                ..FirstLayer::default()
+            }),
+            &never,
+        )
+        .unwrap();
+        assert_eq!(plain, explicit_zero);
+    }
+
+    #[test]
+    fn elephant_foot_outer_hole_and_both_targets_are_first_layer_only() {
+        let job = hollow_contour_job();
+        let (plain, _) =
+            contour_paths(&job, first_layer_contour_cfg(FirstLayer::default()), &never).unwrap();
+        let (outer, _) = contour_paths(
+            &job,
+            first_layer_contour_cfg(FirstLayer {
+                elephant: 0.2,
+                target: 0,
+                ..FirstLayer::default()
+            }),
+            &never,
+        )
+        .unwrap();
+        assert!((outer_max_x(&plain, 0) - outer_max_x(&outer, 0) - 0.2).abs() < 1e-6);
+        assert!((path_max_x(&plain, 0) - path_max_x(&outer, 0)).abs() < 1e-9);
+        assert!((outer_max_x(&plain, 1) - outer_max_x(&outer, 1)).abs() < 1e-9);
+
+        let (holes, _) = contour_paths(
+            &job,
+            first_layer_contour_cfg(FirstLayer {
+                elephant: 0.2,
+                target: 1,
+                ..FirstLayer::default()
+            }),
+            &never,
+        )
+        .unwrap();
+        assert!((path_max_x(&holes, 0) - path_max_x(&plain, 0) - 0.2).abs() < 1e-6);
+        assert!((outer_max_x(&plain, 0) - outer_max_x(&holes, 0)).abs() < 1e-9);
+        assert!((path_max_x(&plain, 1) - path_max_x(&holes, 1)).abs() < 1e-9);
+
+        let (both, _) = contour_paths(
+            &job,
+            first_layer_contour_cfg(FirstLayer {
+                elephant: 0.2,
+                target: 2,
+                ..FirstLayer::default()
+            }),
+            &never,
+        )
+        .unwrap();
+        assert!((outer_max_x(&plain, 0) - outer_max_x(&both, 0) - 0.2).abs() < 1e-6);
+        assert!((path_max_x(&both, 0) - path_max_x(&plain, 0) - 0.2).abs() < 1e-6);
+        assert!((outer_max_x(&plain, 1) - outer_max_x(&both, 1)).abs() < 1e-9);
+        assert!((path_max_x(&plain, 1) - path_max_x(&both, 1)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn rejected_elephant_foot_collapse_matches_disabled_output() {
+        let printer = Printer::from_preset(Preset::BambuA1MiniCorner);
+        let mut job = GcodeJob::new(printer);
+        job.profile.layer_h = 1.0;
+        job.slices = vec![Slice {
+            z_top: 1.0,
+            loops: vec![vec![[0., 0.], [0.2, 0.], [0.2, 0.2], [0., 0.2]]],
+        }];
+        let disabled = ContourConfig {
+            spacing: 0.05,
+            ..first_layer_contour_cfg(FirstLayer::default())
+        };
+        assert!(contour_paths(&job, disabled, &never).is_err());
+        let cfg = ContourConfig {
+            spacing: 0.05,
+            ..first_layer_contour_cfg(FirstLayer {
+                elephant: 5.,
+                target: 0,
+                ..FirstLayer::default()
+            })
+        };
+        // A rejected correction no longer relaxes the area cutoff, so asking for
+        // it alone must not turn a dropped wall into an emitted one.
+        assert!(contour_paths(&job, cfg, &never).is_err());
+    }
+
+    #[test]
+    fn rejected_elephant_foot_loop_keeps_no_extra_wall() {
+        let job = contour_job_with_loops(vec![
+            rect_ring(0., 0., 20., 20.),
+            rect_ring(30., 30., 30.2, 30.2),
+        ]);
+        let disabled_cfg = ContourConfig {
+            spacing: 1.0,
+            ..first_layer_contour_cfg(FirstLayer::default())
+        };
+        let disabled = contour_paths(&job, disabled_cfg, &never).unwrap().0;
+        let cfg = ContourConfig {
+            spacing: 1.0,
+            ..first_layer_contour_cfg(FirstLayer {
+                elephant: 0.5,
+                target: 0,
+                ..FirstLayer::default()
+            })
+        };
+        let (enabled, notes) = contour_paths(&job, cfg, &never).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].text.contains("補正"));
+        assert_eq!(
+            layer_wall_count(&disabled, 0),
+            layer_wall_count(&enabled, 0)
+        );
+    }
+
+    #[test]
+    fn non_finite_elephant_foot_warns_and_leaves_output_unchanged() {
+        let job = hollow_contour_job();
+        let plain = contour_paths(&job, first_layer_contour_cfg(FirstLayer::default()), &never)
+            .unwrap()
+            .0;
+        for elephant in [f64::NAN, f64::INFINITY] {
+            let cfg = first_layer_contour_cfg(FirstLayer {
+                elephant,
+                target: 2,
+                ..FirstLayer::default()
+            });
+            let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+            assert_eq!(paths, plain);
+            assert_eq!(notes.len(), 1);
+            assert!(!notes[0].error);
+            assert!(notes[0].text.contains("有限"), "{}", notes[0].text);
+        }
+    }
+
+    #[test]
+    fn path_capacity_check_bounds_the_rollback() {
+        use crate::gcode_job::MAX_PATHS;
+        assert!(check_path_capacity(0, 0).is_ok());
+        assert!(check_path_capacity(MAX_PATHS - 2, 1).is_ok());
+        assert!(check_path_capacity(MAX_PATHS - 1, 1).is_err());
+        assert!(check_path_capacity(usize::MAX, 1).is_err());
+    }
+
+    fn tolerance_graph_hole_x(hole_mm: f64, elephant: f64) -> (f64, f64) {
+        let mut g = Graph::default();
+        let source = g.add(K::Box, [0., 0.]).unwrap();
+        g.bake_node(
+            source,
+            &Tree::single(Value::Mesh(Arc::new(hollow_box(0., 20., 5., 15.)))),
+        )
+        .unwrap();
+
+        let tolerance = g.add(K::MeshTolerance, [200., 0.]).unwrap();
+        g.node_mut(tolerance).unwrap().params.extend([
+            ("sx".to_string(), 1.),
+            ("sy".to_string(), 1.),
+            ("sz".to_string(), 1.),
+            ("offset".to_string(), 0.),
+            ("hole".to_string(), hole_mm),
+        ]);
+        g.connect(source, tolerance, "mesh").unwrap();
+
+        let printer = g.add(K::GcodePrinter, [0., 0.]).unwrap();
+        let slice = g.add(K::GcodeSlice, [0., 0.]).unwrap();
+        g.connect(tolerance, slice, "mesh").unwrap();
+        g.connect(printer, slice, "job").unwrap();
+        g.node_mut(slice)
+            .unwrap()
+            .params
+            .insert("layer_height".into(), 2.);
+
+        let contour = g.add(K::GcodeContour, [0., 0.]).unwrap();
+        g.connect(slice, contour, "job").unwrap();
+        g.node_mut(contour).unwrap().params.extend([
+            ("walls".to_string(), 1.),
+            ("bottom_layers".to_string(), 0.),
+            ("spacing".to_string(), 1.),
+            ("inset".to_string(), 0.),
+            ("top_layers".to_string(), 0.),
+            ("density".to_string(), 0.),
+            ("bottom_density".to_string(), 0.),
+            ("elephant_foot".to_string(), elephant),
+            (
+                "elephant_target".to_string(),
+                if elephant > 0. { 1. } else { 0. },
+            ),
+        ]);
+
+        let tree = eval(&g, contour).unwrap();
+        let Some(Value::Gcode(job)) = tree.branches.values().flatten().next() else {
+            panic!("no gcode job");
+        };
+        let hole_x = |layer: u32| {
+            let xs: Vec<f64> = job
+                .paths
+                .iter()
+                .filter(|p| p.layer == layer && p.kind == PathKind::Outer)
+                .map(|p| p.pts.iter().map(|q| q[0]).fold(f64::MIN, f64::max))
+                .collect();
+            xs.iter().copied().fold(f64::INFINITY, f64::min)
+        };
+        let (first, second) = (hole_x(0), hole_x(1));
+        assert!(
+            first.is_finite() && second.is_finite(),
+            "missing hole contours"
+        );
+        (first, second)
+    }
+
+    #[test]
+    fn mesh_tolerance_hole_compensation_and_first_layer_apply_once() {
+        let base = tolerance_graph_hole_x(0., 0.);
+        let global = tolerance_graph_hole_x(0.2, 0.);
+        let combined = tolerance_graph_hole_x(0.2, 0.1);
+
+        // MeshTolerance.hole=0.2 changes the hole diameter by 0.2 mm
+        // (0.1 mm per wall), on both layers.
+        assert!(
+            (global.0 - base.0 - 0.1).abs() < 0.02,
+            "{base:?} {global:?}"
+        );
+        assert!(
+            (global.1 - base.1 - 0.1).abs() < 0.02,
+            "{base:?} {global:?}"
+        );
+        // The first-layer hole correction adds exactly one 0.1 mm wall shift on
+        // layer 0, not a second copy of the global compensation.
+        assert!(
+            (combined.0 - global.0 - 0.1).abs() < 0.02,
+            "{global:?} {combined:?}"
+        );
+        assert!(
+            (combined.1 - global.1).abs() < 1e-9,
+            "layer 1 must not receive the first-layer correction"
+        );
+    }
+
+    fn contour_job_with_loops(loops: Vec<Vec<[f64; 2]>>) -> GcodeJob {
+        let printer = Printer::from_preset(Preset::BambuA1MiniCorner);
+        let mut job = GcodeJob::new(printer);
+        job.profile.layer_h = 1.0;
+        job.slices = vec![Slice { z_top: 1.0, loops }];
+        job
+    }
+
+    fn rect_ring(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<[f64; 2]> {
+        vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+    }
+
+    fn wall_bounds(paths: &[PathSeg], layer: u32) -> (f64, f64, f64, f64) {
+        let mut bounds = (
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        );
+        for path in paths
+            .iter()
+            .filter(|path| path.layer == layer && path.kind != PathKind::Infill)
+        {
+            for p in &path.pts {
+                bounds.0 = bounds.0.min(p[0]);
+                bounds.1 = bounds.1.max(p[0]);
+                bounds.2 = bounds.2.min(p[1]);
+                bounds.3 = bounds.3.max(p[1]);
+            }
+        }
+        bounds
+    }
+
+    fn layer_wall_count(paths: &[PathSeg], layer: u32) -> usize {
+        paths
+            .iter()
+            .filter(|path| path.layer == layer && path.kind != PathKind::Infill)
+            .count()
+    }
+
+    #[test]
+    fn over_inset_square_with_preserved_winding_warns_and_keeps_original_wall() {
+        let ring = rect_ring(0., 0., 8., 8.);
+        let flipped = offset_left(&ring, 5.).unwrap();
+        assert!(gcode::signed_area(&ring) * gcode::signed_area(&flipped) > 0.0);
+        assert!(!edges_follow(&ring, &flipped));
+        let cancel = || false;
+        let mut budget = CheckBudget::new(&cancel);
+        assert!(matches!(
+            first_layer_shift(&ring, false, 5., &mut budget).unwrap(),
+            ShiftOutcome::Invalid
+        ));
+
+        let job = contour_job_with_loops(vec![ring]);
+        let cfg = ContourConfig {
+            spacing: 1.0,
+            ..first_layer_contour_cfg(FirstLayer {
+                elephant: 5.,
+                target: 0,
+                ..FirstLayer::default()
+            })
+        };
+        let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert!(!notes[0].error);
+        assert!(notes[0].text.contains("広がり補正"));
+        let (min_x, max_x, min_y, max_y) = wall_bounds(&paths, 0);
+        assert!((min_x - 0.).abs() < 1e-6, "{min_x}");
+        assert!((max_x - 8.).abs() < 1e-6, "{max_x}");
+        assert!((min_y - 0.).abs() < 1e-6, "{min_y}");
+        assert!((max_y - 8.).abs() < 1e-6, "{max_y}");
+    }
+
+    #[test]
+    fn self_intersecting_shift_is_rejected_and_original_wall_is_kept() {
+        let notch = vec![
+            [0., 0.],
+            [10., 0.],
+            [10., 10.],
+            [6., 10.],
+            [6., 1.],
+            [4., 1.],
+            [4., 10.],
+            [0., 10.],
+        ];
+        let cancel = || false;
+        let mut budget = CheckBudget::new(&cancel);
+        let shifted = offset_left(&notch, 0.5).unwrap();
+        assert!(edges_follow(&notch, &shifted));
+        assert!(gcode::signed_area(&notch) * gcode::signed_area(&shifted) > 0.0);
+        assert!(matches!(
+            first_layer_shift(&notch, false, 0.5, &mut budget).unwrap(),
+            ShiftOutcome::Invalid
+        ));
+        let job = contour_job_with_loops(vec![notch]);
+        let cfg = ContourConfig {
+            spacing: 1.0,
+            ..first_layer_contour_cfg(FirstLayer {
+                elephant: 0.5,
+                target: 0,
+                ..FirstLayer::default()
+            })
+        };
+        let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert!(!notes[0].error);
+        assert!(notes[0].text.contains("広がり補正"));
+        let (min_x, max_x, min_y, max_y) = wall_bounds(&paths, 0);
+        assert!((min_x - 0.).abs() < 1e-6, "{min_x}");
+        assert!((max_x - 10.).abs() < 1e-6, "{max_x}");
+        assert!((min_y - 0.).abs() < 1e-6, "{min_y}");
+        assert!((max_y - 10.).abs() < 1e-6, "{max_y}");
+    }
+
+    #[test]
+    fn nozzle_inset_loss_falls_back_to_original_wall_with_warning() {
+        let job = contour_job_with_loops(vec![rect_ring(0., 0., 2.4, 2.4)]);
+        let cfg = ContourConfig {
+            spacing: 1.2,
+            inset: true,
+            ..first_layer_contour_cfg(FirstLayer {
+                // The shifted ring stays above the 0.5 mm² cutoff; the inset wall then vanishes.
+                elephant: 0.7,
+                target: 0,
+                ..FirstLayer::default()
+            })
+        };
+        let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert!(!notes[0].error);
+        assert!(notes[0].text.contains("壁が消える"));
+        let (min_x, max_x, _, _) = wall_bounds(&paths, 0);
+        assert!((min_x - 0.21).abs() < 1e-6, "{min_x}");
+        assert!((max_x - 2.19).abs() < 1e-6, "{max_x}");
+    }
+
+    #[test]
+    fn thin_wall_crossing_and_touch_revert_first_layer_with_warning() {
+        let job = contour_job_with_loops(vec![
+            rect_ring(0., 0., 30., 30.),
+            rect_ring(5., 5., 25., 25.),
+        ]);
+        let plain_cfg = ContourConfig {
+            spacing: 10.0,
+            ..first_layer_contour_cfg(FirstLayer::default())
+        };
+        let plain = contour_paths(&job, plain_cfg, &never).unwrap().0;
+        for first in [
+            FirstLayer {
+                elephant: 3.,
+                target: 2,
+                ..FirstLayer::default()
+            },
+            FirstLayer {
+                elephant: 2.5,
+                target: 2,
+                ..FirstLayer::default()
+            },
+            FirstLayer {
+                elephant: 5.,
+                target: 0,
+                ..FirstLayer::default()
+            },
+            FirstLayer {
+                elephant: 5.,
+                target: 1,
+                ..FirstLayer::default()
+            },
+        ] {
+            let cfg = ContourConfig {
+                spacing: 10.0,
+                ..first_layer_contour_cfg(first)
+            };
+            let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+            assert_eq!(notes.len(), 1, "{first:?}");
+            assert!(!notes[0].error);
+            assert!(notes[0].text.contains("広がり補正"), "{}", notes[0].text);
+            assert!(notes[0].text.contains("取り消し"), "{}", notes[0].text);
+            assert_eq!(paths, plain, "{first:?}");
+        }
+    }
+
+    #[test]
+    fn nesting_change_reverts_first_layer_even_without_boundary_crossing() {
+        let job = contour_job_with_loops(vec![
+            rect_ring(0., 0., 12., 12.),
+            rect_ring(2., 2., 10., 10.),
+        ]);
+        let plain_cfg = ContourConfig {
+            spacing: 4.0,
+            ..first_layer_contour_cfg(FirstLayer::default())
+        };
+        let plain = contour_paths(&job, plain_cfg, &never).unwrap().0;
+        let cfg = ContourConfig {
+            spacing: 4.0,
+            ..first_layer_contour_cfg(FirstLayer {
+                elephant: 3.,
+                target: 2,
+                ..FirstLayer::default()
+            })
+        };
+        let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert!(!notes[0].error);
+        assert!(notes[0].text.contains("位置関係"));
+        assert!(notes[0].text.contains("取り消し"));
+        assert_eq!(paths, plain);
+    }
+
+    #[test]
+    fn nearby_holes_touch_and_cross_revert_first_layer_with_warning() {
+        let job = contour_job_with_loops(vec![
+            rect_ring(0., 0., 50., 50.),
+            rect_ring(6., 10., 18., 22.),
+            rect_ring(26., 10., 38., 22.),
+        ]);
+        let plain_cfg = ContourConfig {
+            spacing: 6.0,
+            ..first_layer_contour_cfg(FirstLayer::default())
+        };
+        let plain = contour_paths(&job, plain_cfg, &never).unwrap().0;
+        for elephant in [4.0, 4.5] {
+            let cfg = ContourConfig {
+                spacing: 6.0,
+                ..first_layer_contour_cfg(FirstLayer {
+                    elephant,
+                    target: 1,
+                    ..FirstLayer::default()
+                })
+            };
+            let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+            assert_eq!(notes.len(), 1, "elephant {elephant}");
+            assert!(!notes[0].error);
+            assert!(notes[0].text.contains("広がり補正"));
+            assert!(notes[0].text.contains("取り消し"));
+            assert_eq!(paths, plain, "elephant {elephant}");
+        }
+    }
+
+    #[test]
+    fn normal_hollow_shape_corrects_without_warnings_and_keeps_valid_near_wall() {
+        let job = hollow_contour_job();
+        let cfg = ContourConfig {
+            spacing: 5.0,
+            ..first_layer_contour_cfg(FirstLayer {
+                elephant: 0.2,
+                target: 2,
+                ..FirstLayer::default()
+            })
+        };
+        let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+        assert!(notes.is_empty());
+        let mut layer0_max_x: Vec<f64> = paths
+            .iter()
+            .filter(|p| p.layer == 0 && p.kind == PathKind::Outer)
+            .map(|p| p.pts.iter().map(|q| q[0]).fold(f64::MIN, f64::max))
+            .collect();
+        layer0_max_x.sort_by(f64::total_cmp);
+        assert_eq!(layer0_max_x.len(), 2);
+        assert!((layer0_max_x[0] - 15.2).abs() < 1e-6, "{layer0_max_x:?}");
+        assert!((layer0_max_x[1] - 19.8).abs() < 1e-6, "{layer0_max_x:?}");
+        assert!((outer_max_x(&paths, 1) - 20.0).abs() < 1e-6);
+
+        let near = ContourConfig {
+            spacing: 5.0,
+            ..first_layer_contour_cfg(FirstLayer {
+                elephant: 2.4,
+                target: 2,
+                ..FirstLayer::default()
+            })
+        };
+        let (near_paths, near_notes) = contour_paths(&job, near, &never).unwrap();
+        assert!(near_notes.is_empty());
+        let mut near_max_x: Vec<f64> = near_paths
+            .iter()
+            .filter(|p| p.layer == 0 && p.kind == PathKind::Outer)
+            .map(|p| p.pts.iter().map(|q| q[0]).fold(f64::MIN, f64::max))
+            .collect();
+        near_max_x.sort_by(f64::total_cmp);
+        assert_eq!(near_max_x.len(), 2);
+        assert!((near_max_x[0] - 17.4).abs() < 1e-6, "{near_max_x:?}");
+        assert!((near_max_x[1] - 17.6).abs() < 1e-6, "{near_max_x:?}");
+    }
+
+    #[test]
+    fn zero_elephant_setting_adds_no_first_layer_checks() {
+        let job = contour_job_with_loops(vec![rect_ring(0., 0., 20., 20.)]);
+        let calls = std::cell::Cell::new(0usize);
+        let cancel = || {
+            calls.set(calls.get() + 1);
+            false
+        };
+        let cfg = first_layer_contour_cfg(FirstLayer::default());
+        let (paths, notes) = contour_paths(&job, cfg, &cancel).unwrap();
+        assert!(!paths.is_empty());
+        assert!(notes.is_empty());
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn first_layer_validation_honors_cancellation() {
+        let job = contour_job_with_loops(vec![rect_ring(0., 0., 20., 20.)]);
+        let calls = std::cell::Cell::new(0usize);
+        let cancel = || {
+            calls.set(calls.get() + 1);
+            calls.get() >= 2
+        };
+        let cfg = first_layer_contour_cfg(FirstLayer {
+            elephant: 0.1,
+            target: 0,
+            ..FirstLayer::default()
+        });
+        let error = contour_paths(&job, cfg, &cancel).unwrap_err();
+        assert!(error.contains("計算を停止しました"), "{error}");
+        assert!(calls.get() >= 2);
+    }
+
+    #[test]
+    fn first_layer_check_budget_exhaustion_reverts_with_warning() {
+        let cancel = || false;
+        let mut limited = CheckBudget::with_limit(1, &cancel);
+        assert!(matches!(
+            first_layer_shift(&rect_ring(0., 0., 20., 20.), false, 0.1, &mut limited).unwrap(),
+            ShiftOutcome::Unproven
+        ));
+
+        let job = contour_job_with_loops(vec![rect_ring(0., 0., 150., 150.)]);
+        let cfg = ContourConfig {
+            spacing: 0.2,
+            ..first_layer_contour_cfg(FirstLayer {
+                elephant: 0.1,
+                target: 0,
+                ..FirstLayer::default()
+            })
+        };
+        let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert!(!notes[0].error);
+        assert!(notes[0].text.contains("計算量上限"), "{}", notes[0].text);
+        assert!(notes[0].text.contains("取り消し"), "{}", notes[0].text);
+        let (min_x, max_x, _, _) = wall_bounds(&paths, 0);
+        assert!((min_x - 0.).abs() < 1e-6, "{min_x}");
+        assert!((max_x - 150.).abs() < 1e-6, "{max_x}");
+    }
+
+    #[test]
+    fn wall_validation_reverts_nozzle_crossing_with_two_walls_and_inset() {
+        let job = hollow_contour_job();
+        let base_cfg = ContourConfig {
+            walls: 2,
+            inset: true,
+            spacing: 5.0,
+            ..first_layer_contour_cfg(FirstLayer::default())
+        };
+        let baseline = contour_paths(&job, base_cfg, &never).unwrap().0;
+        assert_eq!(layer_wall_count(&baseline, 0), 4);
+        let cfg = ContourConfig {
+            first: FirstLayer {
+                elephant: 2.4,
+                target: 2,
+                ..FirstLayer::default()
+            },
+            ..base_cfg
+        };
+        let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert!(!notes[0].error);
+        assert!(notes[0].text.contains("壁"), "{}", notes[0].text);
+        assert!(notes[0].text.contains("広がり補正"), "{}", notes[0].text);
+        assert!(notes[0].text.contains("取り消し"), "{}", notes[0].text);
+        assert_eq!(paths, baseline);
+    }
+
+    #[test]
+    fn wall_validation_rollback_preserves_nonzero_infill() {
+        let job = hollow_contour_job();
+        let base_cfg = ContourConfig {
+            walls: 2,
+            inset: true,
+            spacing: 5.0,
+            bottom: 1,
+            bottom_density: 100.,
+            ..first_layer_contour_cfg(FirstLayer::default())
+        };
+        let baseline = contour_paths(&job, base_cfg, &never).unwrap().0;
+        let baseline_infill = baseline
+            .iter()
+            .filter(|path| path.layer == 0 && path.kind == PathKind::Infill)
+            .count();
+        assert!(baseline_infill > 0, "fixture must generate real infill");
+        let cfg = ContourConfig {
+            first: FirstLayer {
+                elephant: 2.4,
+                target: 2,
+                ..FirstLayer::default()
+            },
+            ..base_cfg
+        };
+        let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert!(!notes[0].error);
+        assert!(notes[0].text.contains("壁"), "{}", notes[0].text);
+        assert!(notes[0].text.contains("取り消し"), "{}", notes[0].text);
+        assert_eq!(paths, baseline);
+        let infill = paths
+            .iter()
+            .filter(|path| path.layer == 0 && path.kind == PathKind::Infill)
+            .count();
+        assert_eq!(infill, baseline_infill);
+        assert!(infill > 0);
+    }
+
+    #[test]
+    fn wall_validation_reverts_new_wall_crossing_and_keeps_baseline() {
+        let job = contour_job_with_loops(vec![
+            rect_ring(0., 0., 20., 20.),
+            rect_ring(5., 4., 15., 14.),
+        ]);
+        let base_cfg = ContourConfig {
+            spacing: 5.0,
+            inset: true,
+            ..first_layer_contour_cfg(FirstLayer::default())
+        };
+        let baseline = contour_paths(&job, base_cfg, &never).unwrap().0;
+        let cfg = ContourConfig {
+            first: FirstLayer {
+                elephant: 1.8,
+                target: 2,
+                ..FirstLayer::default()
+            },
+            ..base_cfg
+        };
+        let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert!(!notes[0].error);
+        assert!(notes[0].text.contains("交差"), "{}", notes[0].text);
+        assert!(notes[0].text.contains("取り消し"), "{}", notes[0].text);
+        assert_eq!(paths, baseline);
+    }
+
+    #[test]
+    fn wall_validation_reverts_new_self_intersection_and_keeps_baseline() {
+        let notch = vec![
+            [0., 0.],
+            [10., 0.],
+            [10., 10.],
+            [6., 10.],
+            [6., 1.],
+            [4., 1.],
+            [4., 10.],
+            [0., 10.],
+        ];
+        let job = contour_job_with_loops(vec![notch]);
+        let base_cfg = ContourConfig {
+            spacing: 1.0,
+            walls: 2,
+            inset: false,
+            ..first_layer_contour_cfg(FirstLayer::default())
+        };
+        let baseline = contour_paths(&job, base_cfg, &never).unwrap().0;
+        assert_eq!(layer_wall_count(&baseline, 0), 2);
+        let cfg = ContourConfig {
+            first: FirstLayer {
+                elephant: 0.1,
+                target: 0,
+                ..FirstLayer::default()
+            },
+            ..base_cfg
+        };
+        let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert!(!notes[0].error);
+        assert!(notes[0].text.contains("自己交差"), "{}", notes[0].text);
+        assert!(notes[0].text.contains("取り消し"), "{}", notes[0].text);
+        assert_eq!(paths, baseline);
+    }
+
+    #[test]
+    fn wall_validation_reverts_lost_inner_wall_and_keeps_baseline() {
+        let job = contour_job_with_loops(vec![rect_ring(0., 0., 3., 3.)]);
+        let base_cfg = ContourConfig {
+            spacing: 1.0,
+            walls: 2,
+            inset: false,
+            ..first_layer_contour_cfg(FirstLayer::default())
+        };
+        let baseline = contour_paths(&job, base_cfg, &never).unwrap().0;
+        assert_eq!(layer_wall_count(&baseline, 0), 2);
+        let cfg = ContourConfig {
+            first: FirstLayer {
+                elephant: 0.8,
+                target: 0,
+                ..FirstLayer::default()
+            },
+            ..base_cfg
+        };
+        let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert!(!notes[0].error);
+        assert!(notes[0].text.contains("欠落"), "{}", notes[0].text);
+        assert!(notes[0].text.contains("取り消し"), "{}", notes[0].text);
+        assert_eq!(paths, baseline);
+    }
+
+    #[test]
+    fn wall_validation_rollback_rebuilds_brim_and_skirt_footprint() {
+        let job = contour_job_with_loops(vec![
+            rect_ring(70., 70., 90., 90.),
+            rect_ring(75., 74., 85., 84.),
+        ]);
+        let base_first = FirstLayer {
+            brim_width: 1.0,
+            brim_gap: 0.5,
+            skirt_gap: 1.5,
+            ..FirstLayer::default()
+        };
+        let base_cfg = ContourConfig {
+            spacing: 5.0,
+            inset: true,
+            ..first_layer_contour_cfg(base_first)
+        };
+        let baseline = contour_paths(&job, base_cfg, &never).unwrap().0;
+        assert!(layer_wall_count(&baseline, 0) > 2);
+        let cfg = ContourConfig {
+            first: FirstLayer {
+                elephant: 1.8,
+                target: 2,
+                ..base_first
+            },
+            ..base_cfg
+        };
+        let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert!(!notes[0].error);
+        assert!(notes[0].text.contains("壁"), "{}", notes[0].text);
+        assert!(notes[0].text.contains("取り消し"), "{}", notes[0].text);
+        assert_eq!(paths, baseline);
+    }
+
+    #[test]
+    fn wall_validation_rollback_preserves_island_brim_and_skirt_footprint() {
+        let job = contour_job_with_loops(vec![
+            rect_ring(70., 70., 90., 90.),
+            rect_ring(75., 74., 85., 84.),
+            rect_ring(77., 77., 83., 83.),
+        ]);
+        let base_first = FirstLayer {
+            brim_width: 1.0,
+            brim_gap: 0.5,
+            skirt_gap: 1.5,
+            ..FirstLayer::default()
+        };
+        let base_cfg = ContourConfig {
+            spacing: 5.0,
+            inset: true,
+            ..first_layer_contour_cfg(base_first)
+        };
+        let baseline = contour_paths(&job, base_cfg, &never).unwrap().0;
+        let w = job.profile.width;
+        let lines = (base_first.brim_width / w).ceil();
+        assert_eq!(layer_wall_count(&baseline, 0), 3 + 2 * (lines as usize + 1));
+        let island_skirt_x =
+            83.0 + base_first.brim_gap + lines * w + base_first.skirt_gap + 0.5 * w;
+        let has_island_skirt = |paths: &[PathSeg]| {
+            paths.iter().any(|path| {
+                path.layer == 0
+                    && path.closed
+                    && (path.pts.iter().map(|p| p[0]).fold(f64::MIN, f64::max) - island_skirt_x)
+                        .abs()
+                        < 1e-6
+            })
+        };
+        assert!(has_island_skirt(&baseline));
+        let cfg = ContourConfig {
+            first: FirstLayer {
+                elephant: 1.8,
+                target: 2,
+                ..base_first
+            },
+            ..base_cfg
+        };
+        let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert!(!notes[0].error);
+        assert!(notes[0].text.contains("壁"), "{}", notes[0].text);
+        assert!(notes[0].text.contains("取り消し"), "{}", notes[0].text);
+        assert!(has_island_skirt(&paths));
+        assert_eq!(paths, baseline);
+    }
+
+    #[test]
+    fn hole_expands_past_outer_and_reverts_to_baseline_with_warning() {
+        let job = contour_job_with_loops(vec![
+            rect_ring(0., 0., 20., 20.),
+            rect_ring(5., 5., 15., 15.),
+        ]);
+        let base_cfg = ContourConfig {
+            spacing: 1.0,
+            inset: true,
+            ..first_layer_contour_cfg(FirstLayer::default())
+        };
+        let baseline = contour_paths(&job, base_cfg, &never).unwrap().0;
+        let cfg = ContourConfig {
+            first: FirstLayer {
+                elephant: 3.0,
+                target: 2,
+                ..FirstLayer::default()
+            },
+            ..base_cfg
+        };
+        let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert!(!notes[0].error);
+        assert!(notes[0].text.contains("位置関係"), "{}", notes[0].text);
+        assert!(notes[0].text.contains("取り消し"), "{}", notes[0].text);
+        assert_eq!(paths, baseline);
+    }
+
+    #[test]
+    fn dumbbell_self_overlap_shift_reverts_to_baseline_with_warning() {
+        let dumbbell = vec![
+            [0., 0.],
+            [10., 0.],
+            [10., 4.5],
+            [20., 4.5],
+            [20., 0.],
+            [30., 0.],
+            [30., 10.],
+            [20., 10.],
+            [20., 5.5],
+            [10., 5.5],
+            [10., 10.],
+            [0., 10.],
+        ];
+        let job = contour_job_with_loops(vec![dumbbell]);
+        let base_cfg = ContourConfig {
+            spacing: 0.5,
+            ..first_layer_contour_cfg(FirstLayer::default())
+        };
+        let baseline = contour_paths(&job, base_cfg, &never).unwrap().0;
+        let cfg = ContourConfig {
+            first: FirstLayer {
+                elephant: 0.6,
+                target: 0,
+                ..FirstLayer::default()
+            },
+            ..base_cfg
+        };
+        let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert!(!notes[0].error);
+        assert!(notes[0].text.contains("広がり補正"), "{}", notes[0].text);
+        assert!(
+            notes[0].text.contains("補正せず") || notes[0].text.contains("取り消し"),
+            "{}",
+            notes[0].text
+        );
+        assert_eq!(paths, baseline);
+    }
+
+    #[test]
+    fn first_layer_shift_cancel_after_budget_exhaustion_is_err() {
+        let calls = std::cell::Cell::new(0usize);
+        let cancel = || {
+            calls.set(calls.get() + 1);
+            calls.get() >= 2
+        };
+        let mut budget = CheckBudget::with_limit(1, &cancel);
+        let error = match first_layer_shift(&rect_ring(0., 0., 10., 10.), false, 0.1, &mut budget) {
+            Err(error) => error,
+            Ok(_) => panic!("budget exhaustion must not hide a stop"),
+        };
+        assert!(error.contains("計算を停止しました"), "{error}");
+        assert!(calls.get() >= 2);
+    }
+
+    #[test]
+    fn first_layer_wall_validation_is_bounded_and_cancellable() {
+        let wall = Wall {
+            rank: 0,
+            order_key: 0,
+            loop_index: 0,
+            wall_index: 0,
+            kind: PathKind::Outer,
+            ring: rect_ring(0., 0., 10., 10.),
+        };
+        let cancel = || false;
+        let mut normal = CheckBudget::new(&cancel);
+        assert_eq!(
+            validate_first_layer_walls(
+                std::slice::from_ref(&wall),
+                std::slice::from_ref(&wall),
+                &mut normal,
+            )
+            .unwrap(),
+            CheckOutcome::Safe
+        );
+        let mut limited = CheckBudget::with_limit(0, &cancel);
+        assert_eq!(
+            validate_first_layer_walls(
+                std::slice::from_ref(&wall),
+                std::slice::from_ref(&wall),
+                &mut limited,
+            )
+            .unwrap(),
+            CheckOutcome::Unproven
+        );
+        let calls = std::cell::Cell::new(0usize);
+        let stop = || {
+            calls.set(calls.get() + 1);
+            calls.get() >= 1
+        };
+        let mut cancelled_budget = CheckBudget::new(&stop);
+        let error = validate_first_layer_walls(
+            std::slice::from_ref(&wall),
+            std::slice::from_ref(&wall),
+            &mut cancelled_budget,
+        )
+        .unwrap_err();
+        assert!(error.contains("計算を停止しました"), "{error}");
+    }
+
+    #[test]
+    fn transform_node_spec_ranges_match_validation_constants() {
+        let bounds = |kind: K, key: &str| {
+            let input = spec(kind)
+                .inputs
+                .iter()
+                .find(|input| input.key == key)
+                .unwrap_or_else(|| panic!("missing {kind:?}.{key}"));
+            (input.min, input.max)
+        };
+        assert_eq!(bounds(K::GcodeSplit, "max_len"), SPLIT_MAX_LEN_RANGE);
+        assert_eq!(bounds(K::GcodeSplit, "corner_deg"), SPLIT_CORNER_RANGE_DEG);
+        assert_eq!(
+            bounds(K::GcodeNonplanar, "mode"),
+            (0.0, f64::from(NONPLANAR_MODE_MAX))
+        );
+        assert_eq!(
+            bounds(K::GcodeNonplanar, "amplitude"),
+            NONPLANAR_AMPLITUDE_RANGE_MM
+        );
+        assert_eq!(
+            bounds(K::GcodeNonplanar, "wavelength"),
+            NONPLANAR_WAVELENGTH_RANGE_MM
+        );
+        assert_eq!(
+            bounds(K::GcodeNonplanar, "phase"),
+            NONPLANAR_PHASE_RANGE_DEG
+        );
+        assert_eq!(
+            bounds(K::GcodeNonplanar, "start_layer"),
+            (0.0, f64::from(NONPLANAR_LAYER_MAX))
+        );
+        assert_eq!(
+            bounds(K::GcodeNonplanar, "fade_layers"),
+            (1.0, f64::from(NONPLANAR_LAYER_MAX))
+        );
+        assert_eq!(
+            bounds(K::GcodeTexture, "mode"),
+            (0.0, f64::from(TEXTURE_MODE_MAX))
+        );
+        assert_eq!(
+            bounds(K::GcodeTexture, "amplitude"),
+            TEXTURE_AMPLITUDE_RANGE_MM
+        );
+        assert_eq!(
+            bounds(K::GcodeTexture, "wavelength"),
+            TEXTURE_WAVELENGTH_RANGE_MM
+        );
+        assert_eq!(
+            bounds(K::GcodeTexture, "z_wavelength"),
+            TEXTURE_Z_WAVELENGTH_RANGE_MM
+        );
+        assert_eq!(bounds(K::GcodeTexture, "twist"), TEXTURE_TWIST_RANGE_DEG);
+    }
+
+    #[test]
+    fn transform_nodes_reject_out_of_range_parameters_and_accept_boundaries() {
+        // `apply` is called directly here: through a graph, `node_inputs` already
+        // refuses numeric values outside the spec ranges (checked against the
+        // validation constants above) before the node runs. Non-finite values are
+        // refused by `Value::number()`, and direct job tests cover them as well.
+        let printer = Printer::from_preset(Preset::BambuA1MiniCorner);
+        let mut source = GcodeJob::new(printer);
+        let mesh = cube_mesh(20.0);
+        let tree = Tree::single(Value::Mesh(Arc::new(mesh.clone())));
+        let (slices, _) = slice_mesh(&tree, &mesh, &source, 10.0, true, &never).unwrap();
+        source.slices = slices;
+        source.profile.layer_h = 10.0;
+        let contour_values = [
+            1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        ];
+        let base = apply_node(K::GcodeContour, &source, &contour_values).unwrap();
+        assert!(!base.paths.is_empty());
+
+        type Case = (K, Vec<f64>, Vec<&'static str>);
+        // Values are [max_len, corner_deg] for split, [mode, amplitude,
+        // wavelength, phase, start_layer, fade_layers] for nonplanar and [mode,
+        // amplitude, wavelength, z_wavelength, twist] for texture.
+        let split = |max_len: f64, corner_deg: f64| vec![max_len, corner_deg];
+        let nonplanar =
+            |mode: f64, amplitude: f64, wavelength: f64, phase: f64, start: f64, fade: f64| {
+                vec![mode, amplitude, wavelength, phase, start, fade]
+            };
+        let texture =
+            |mode: f64, amplitude: f64, wavelength: f64, z_wavelength: f64, twist: f64| {
+                vec![mode, amplitude, wavelength, z_wavelength, twist]
+            };
+        let cases: Vec<Case> = vec![
+            (K::GcodeSplit, split(0.5, 0.0), vec!["最大長", "1〜1000"]),
+            (K::GcodeSplit, split(1001.0, 0.0), vec!["最大長", "1〜1000"]),
+            (
+                K::GcodeSplit,
+                split(50.0, -1.0),
+                vec!["角で分ける角度", "0〜179"],
+            ),
+            (
+                K::GcodeSplit,
+                split(50.0, 180.0),
+                vec!["角で分ける角度", "0〜179"],
+            ),
+            (
+                K::GcodeNonplanar,
+                nonplanar(4.0, 2.0, 30.0, 0.0, 3.0, 5.0),
+                vec!["モード", "0〜3"],
+            ),
+            (
+                K::GcodeNonplanar,
+                nonplanar(-1.0, 2.0, 30.0, 0.0, 3.0, 5.0),
+                vec!["モード", "0〜3"],
+            ),
+            (
+                K::GcodeNonplanar,
+                nonplanar(0.0, -0.1, 30.0, 0.0, 3.0, 5.0),
+                vec!["振幅", "0〜20"],
+            ),
+            (
+                K::GcodeNonplanar,
+                nonplanar(0.0, 20.5, 30.0, 0.0, 3.0, 5.0),
+                vec!["振幅", "0〜20"],
+            ),
+            (
+                K::GcodeNonplanar,
+                nonplanar(0.0, 2.0, 0.5, 0.0, 3.0, 5.0),
+                vec!["波長", "1〜1000"],
+            ),
+            (
+                K::GcodeNonplanar,
+                nonplanar(0.0, 2.0, 1000.5, 0.0, 3.0, 5.0),
+                vec!["波長", "1〜1000"],
+            ),
+            (
+                K::GcodeNonplanar,
+                nonplanar(0.0, 2.0, 30.0, 360.5, 3.0, 5.0),
+                vec!["位相", "-360〜360"],
+            ),
+            (
+                K::GcodeNonplanar,
+                nonplanar(0.0, 2.0, 30.0, 0.0, 3001.0, 5.0),
+                vec!["開始する層", "0〜3000"],
+            ),
+            (
+                K::GcodeNonplanar,
+                nonplanar(0.0, 2.0, 30.0, 0.0, 3.0, 0.0),
+                vec!["フェード層数", "1〜3000"],
+            ),
+            (
+                K::GcodeTexture,
+                texture(3.0, 0.6, 12.0, 0.0, 0.0),
+                vec!["モード", "0〜2"],
+            ),
+            (
+                K::GcodeTexture,
+                texture(0.0, -0.1, 12.0, 0.0, 0.0),
+                vec!["振幅", "0〜20"],
+            ),
+            (
+                K::GcodeTexture,
+                texture(0.0, 20.5, 12.0, 0.0, 0.0),
+                vec!["振幅", "0〜20"],
+            ),
+            (
+                K::GcodeTexture,
+                texture(0.0, 0.6, 0.5, 0.0, 0.0),
+                vec!["波長", "1〜200"],
+            ),
+            (
+                K::GcodeTexture,
+                texture(0.0, 0.6, 200.5, 0.0, 0.0),
+                vec!["波長", "1〜200"],
+            ),
+            (
+                K::GcodeTexture,
+                texture(0.0, 0.6, 12.0, -1.0, 0.0),
+                vec!["縦の波長", "0〜500"],
+            ),
+            (
+                K::GcodeTexture,
+                texture(0.0, 0.6, 12.0, 500.5, 0.0),
+                vec!["縦の波長", "0〜500"],
+            ),
+            (
+                K::GcodeTexture,
+                texture(0.0, 0.6, 12.0, 0.0, 361.0),
+                vec!["ねじり", "-360〜360"],
+            ),
+            (
+                K::GcodeTexture,
+                texture(0.0, 0.6, 12.0, 0.0, -361.0),
+                vec!["ねじり", "-360〜360"],
+            ),
+        ];
+        for (kind, values, needles) in cases {
+            let err = match apply_node(kind, &base, &values) {
+                Ok(_) => panic!("expected an error for {kind:?} {values:?}"),
+                Err(err) => err,
+            };
+            for needle in needles {
+                assert!(err.contains(needle), "{kind:?} {values:?}: {err}");
+            }
+        }
+        let (mut g, id) = graph_with_job_node(K::GcodeSplit);
+        set_params(&mut g, id, &[("max_len", 1000.0), ("corner_deg", 179.0)]);
+        assert!(eval(&g, id).is_ok());
+        let (mut g, id) = graph_with_job_node(K::GcodeNonplanar);
+        set_params(
+            &mut g,
+            id,
+            &[
+                ("mode", 3.0),
+                ("amplitude", 20.0),
+                ("wavelength", 1000.0),
+                ("phase", -360.0),
+                ("start_layer", 0.0),
+                ("fade_layers", 3000.0),
+            ],
+        );
+        assert!(eval(&g, id).is_ok());
+        let (mut g, id) = graph_with_job_node(K::GcodeTexture);
+        set_params(
+            &mut g,
+            id,
+            &[
+                ("mode", 2.0),
+                ("amplitude", 20.0),
+                ("wavelength", 200.0),
+                ("z_wavelength", 500.0),
+                ("twist", 360.0),
+            ],
+        );
+        assert!(eval(&g, id).is_ok());
+    }
+
+    #[test]
+    fn tiny_section_loops_are_warned_and_large_loops_are_kept() {
+        // The helper keeps loops at exactly 1.0 mm² and drops smaller ones.
+        let ring = |side: f64| vec![[0.0, 0.0], [side, 0.0], [side, side], [0.0, side]];
+        let (kept, dropped) = gcode::filter_tiny_loops(vec![ring(0.9), ring(1.0), ring(1.1)]);
+        assert_eq!((kept.len(), dropped), (2, 1));
+
+        let job = GcodeJob::new(Printer::from_preset(Preset::BambuA1MiniCorner));
+
+        // Only a loop below 1 mm²: the error explains the minimum area.
+        let tiny = cube_mesh(0.8);
+        let tiny_tree = Tree::single(Value::Mesh(Arc::new(tiny.clone())));
+        let err = slice_mesh(&tiny_tree, &tiny, &job, 0.5, false, &never).unwrap_err();
+        assert!(err.contains("断面が得られません"), "{err}");
+        assert!(err.contains("最小面積 1.0 mm²"), "{err}");
+        assert!(err.contains("1 個"), "{err}");
+
+        // Just below and at the 1.0 mm² boundary (no bed offset, so area is exact).
+        let below = cube_mesh(0.9999);
+        let below_tree = Tree::single(Value::Mesh(Arc::new(below.clone())));
+        let err = slice_mesh(&below_tree, &below, &job, 0.5, false, &never).unwrap_err();
+        assert!(err.contains("最小面積 1.0 mm²"), "{err}");
+        let at = cube_mesh(1.0);
+        let at_tree = Tree::single(Value::Mesh(Arc::new(at.clone())));
+        let (slices, notes) = slice_mesh(&at_tree, &at, &job, 0.5, false, &never).unwrap();
+        assert_eq!(slices.len(), 2);
+        assert!(slices.iter().all(|s| s.loops.len() == 1));
+        assert!(
+            slices
+                .iter()
+                .flat_map(|s| s.loops.iter())
+                .all(|l| (gcode::signed_area(l).abs() - 1.0).abs() < 1e-9)
+        );
+        assert!(notes.is_empty());
+        let above = cube_mesh(1.001);
+        let above_tree = Tree::single(Value::Mesh(Arc::new(above.clone())));
+        let (slices, notes) = slice_mesh(&above_tree, &above, &job, 0.5, false, &never).unwrap();
+        assert_eq!(slices.len(), 2);
+        assert!(notes.is_empty());
+
+        // Mixed: a 20 mm square plus a 0.8 mm square. Only the tiny loop is dropped,
+        // the large loop is untouched, and a non-fatal note explains the drop.
+        let mixed = combined_boxes(20.0, 0.8, 2.0);
+        let tree = Tree::single(Value::Mesh(Arc::new(mixed.clone())));
+        assert!(
+            crate::persistence::mesh_stats(std::slice::from_ref(&tree))
+                .unwrap()
+                .is_closed()
+        );
+        let (slices, notes) = slice_mesh(&tree, &mixed, &job, 1.0, false, &never).unwrap();
+        assert_eq!(slices.len(), 2);
+        for slice in &slices {
+            assert_eq!(slice.loops.len(), 1);
+            let area = gcode::signed_area(&slice.loops[0]).abs();
+            assert!((area - 400.0).abs() < 1e-6, "{area}");
+        }
+        assert_eq!(notes.len(), 1);
+        assert!(!notes[0].error);
+        assert!(
+            notes[0].text.contains("最小面積 1.0 mm²"),
+            "{}",
+            notes[0].text
+        );
+        assert!(notes[0].text.contains("2 個（2 層）"), "{}", notes[0].text);
+
+        // The warning survives the slice → contour / spiral → safety chain.
+        let inputs = [
+            tree.clone(),
+            Tree::single(Value::Gcode(Arc::new(job.clone()))),
+            Tree::single(Value::Number(1.0)),
+            Tree::single(Value::Number(0.0)),
+        ];
+        let sliced_tree = slice(&inputs, &never).unwrap();
+        let Some(Value::Gcode(sliced)) = sliced_tree.branches.values().flatten().next() else {
+            panic!("no job");
+        };
+        let sliced = (**sliced).clone();
+        assert!(
+            sliced
+                .notes
+                .iter()
+                .any(|n| n.text.starts_with(TINY_LOOP_NOTE_PREFIX))
+        );
+        let contour_values = [
+            2.0, 0.0, 2.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 100.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        ];
+        let contoured = apply_node(K::GcodeContour, &sliced, &contour_values).unwrap();
+        assert!(
+            contoured
+                .notes
+                .iter()
+                .any(|n| n.text.starts_with(TINY_LOOP_NOTE_PREFIX)),
+            "{:?}",
+            contoured.notes
+        );
+        let spiraled = apply_node(K::GcodeSpiral, &sliced, &[1.0, 1.0, 1.0]).unwrap();
+        assert!(
+            spiraled
+                .notes
+                .iter()
+                .any(|n| n.text.starts_with(TINY_LOOP_NOTE_PREFIX)),
+            "{:?}",
+            spiraled.notes
+        );
+        let checked = apply_node(K::GcodeSafety, &contoured, &[0.0]).unwrap();
+        assert!(
+            checked
+                .notes
+                .iter()
+                .any(|n| n.text.starts_with(TINY_LOOP_NOTE_PREFIX)),
+            "{:?}",
+            checked.notes
+        );
     }
 }

@@ -13,6 +13,11 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 const MAX_ROWS: usize = 128;
+// u64 can be written with up to 20 decimal digits, plus '#' and the
+// optional ASCII '+' accepted by the existing parser. Leave one extra
+// character in the widget to distinguish truncation from a complete ID.
+const MAX_FOCUS_QUERY_CHARS: usize = 22;
+
 const MAX_TARGETS: usize = 6;
 const PREVIEW: usize = 6;
 type Summaries = BTreeMap<PortRef, Preview>;
@@ -22,6 +27,24 @@ const BRANCHES: usize = 4;
 const DETAIL_CELLS: usize = 32_768;
 const DETAIL_PAGE: usize = 50;
 const CANCELLED: &str = "計算を停止しました。途中の結果は表示しません。";
+
+// Accept Japanese full-width ID notation without broad Unicode normalization
+// (which would also turn such things as circled digits into other node IDs).
+fn parse_focus_node_number(query: &str) -> Option<NodeId> {
+    let trimmed = query.trim();
+    let number = trimmed.strip_prefix(['#', '＃']).unwrap_or(trimmed);
+    if number.is_ascii() {
+        return number.parse().ok();
+    }
+    let folded: String = number
+        .chars()
+        .map(|ch| match ch {
+            '０'..='９' => char::from(b'0' + (ch as u32 - '０' as u32) as u8),
+            _ => ch,
+        })
+        .collect();
+    folded.parse().ok()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OutputState {
@@ -44,6 +67,22 @@ impl OutputState {
 struct DetailTree {
     cells: usize,
     branches: Vec<(String, Vec<String>)>,
+    // Full Path components are optional metadata charged after all visual
+    // details. Never retain evaluator trees or allocate a full formatted copy.
+    exact_paths: BTreeMap<(usize, usize), Box<[u32]>>,
+}
+
+impl DetailTree {
+    fn keep_exact_paths(&mut self, remaining: &mut usize) {
+        self.exact_paths.retain(|_, indices| {
+            let cost = indices.len().saturating_add(1);
+            if cost > *remaining {
+                return false;
+            }
+            *remaining -= cost;
+            true
+        });
+    }
 }
 
 struct Preview {
@@ -102,6 +141,11 @@ struct Trace {
     to: NodeId,
     input: String,
 }
+#[cfg(test)]
+fn receiver_widget_key(trace: &Trace) -> egui::Id {
+    egui::Id::new(("wired-receiver-test-id", trace.from, trace.to, &trace.input))
+}
+
 #[derive(Debug)]
 struct Receiver {
     trace: Trace,
@@ -168,9 +212,16 @@ struct Inspector {
     detail_endpoint: Option<PortRef>,
     detail_branch: usize,
     detail_page: usize,
+    detail_scroll_context: Option<(PortRef, usize, usize)>,
 }
 // Look up only the authored declaration at this exact endpoint. No result,
 // wire or evaluation state participates in the tooltip.
+// Borrows only the job field, so UI closures can still update other fields.
+fn job_is_pending(job: &Option<Job>, endpoint: PortRef) -> bool {
+    job.as_ref()
+        .is_some_and(|job| job.requested.contains(&endpoint))
+}
+
 fn output_declaration(document: Option<&PortProject>, endpoint: PortRef) -> Option<String> {
     let node = document?.project.graph.node(endpoint.node)?;
     Some(crate::output_port_metadata::tooltip(
@@ -201,6 +252,7 @@ impl Inspector {
             detail_endpoint: None,
             detail_branch: 0,
             detail_page: 0,
+            detail_scroll_context: None,
         }
     }
 
@@ -360,8 +412,22 @@ impl Inspector {
         {
             self.detail_endpoint = None;
         }
+        // A scope change can retain the selected source without retaining its row.
+        // Restore only the selected connection's page, not other rows' pagination.
+        let trace_page = self.trace.as_ref().and_then(|trace| {
+            self.rows
+                .iter()
+                .find(|row| row.endpoint == trace.from)
+                .map(|row| (row.endpoint, row.receiver_page))
+        });
+        self.rows = rows;
+        if let Some((endpoint, page)) = trace_page
+            && visible.contains(&endpoint)
+        {
+            self.set_receiver_page(endpoint, page);
+        }
         self.trace = self.trace.take().filter(|trace| {
-            rows.iter().any(|row| {
+            self.rows.iter().any(|row| {
                 row.endpoint == trace.from
                     && row
                         .receivers
@@ -369,7 +435,6 @@ impl Inspector {
                         .any(|receiver| receiver.trace == *trace)
             })
         });
-        self.rows = rows;
         self.total_rows = total;
         self.wired_rows = wired;
         self.results = None;
@@ -383,18 +448,24 @@ impl Inspector {
     }
 
     fn apply_focus_query(&mut self, query: &str) {
+        // Check the raw edit, not its trimmed form: a sentinel may be white space.
+        // Do not feed a truncated sentinel prefix to NodeId or clear the old scope.
+        if query.chars().take(MAX_FOCUS_QUERY_CHARS + 1).count() > MAX_FOCUS_QUERY_CHARS {
+            self.filter_error = Some("ノード番号が長すぎます。");
+            return;
+        }
         let t = query.trim();
         if t.is_empty() {
             self.filter_error = None;
             self.set_focus_filter(None);
             return;
         }
-        match t.strip_prefix('#').unwrap_or(t).parse::<NodeId>() {
-            Ok(id) => {
+        match parse_focus_node_number(t) {
+            Some(id) => {
                 self.filter_error = None;
                 self.set_focus_filter(Some(id));
             }
-            Err(_) => self.filter_error = Some("ノード番号を数字で入力してください。"),
+            None => self.filter_error = Some("ノード番号を数字で入力してください。"),
         }
     }
     fn wired_requests(&self) -> Vec<PortRef> {
@@ -418,9 +489,9 @@ impl Inspector {
         let ctx = ctx.clone();
         let (tx, rx) = mpsc::sync_channel(1);
         self.results = None;
-        for id in &ids {
-            self.published.remove(id);
-        }
+        // This inspector owns an immutable document. While evaluation is
+        // pending, painting hides its old values; retain those complete values
+        // if a refresh is cancelled or fails.
         let requested = ids.clone();
         let started = std::thread::Builder::new()
             .name("nodes-port-inspector".into())
@@ -448,6 +519,17 @@ impl Inspector {
                                 &mut remaining,
                             );
                             next.insert(id, summary);
+                        }
+                        for (id, preview) in &mut next {
+                            if cancel() {
+                                return Err(CANCELLED.into());
+                            }
+                            let (Some(detail), Some(Ok(tree))) =
+                                (preview.detail.as_mut(), e.outputs.get(id))
+                            else {
+                                continue;
+                            };
+                            keep_exact_path_values(detail, tree, &mut remaining);
                         }
                         if cancel() {
                             return Err(CANCELLED.into());
@@ -483,11 +565,14 @@ impl Inspector {
             }
             Err(mpsc::TryRecvError::Empty) => return,
         };
-        self.results = Some(result.map(|next| {
+        self.results = Some(result.map(|mut next| {
             // Prioritize new detail pages; old headline/type/timing stay visible
             // even if their optional detail text must be released.
             let mut remaining = DETAIL_CELLS.saturating_sub(detail_cost(&next));
-            for previous in self.published.values_mut() {
+            for (endpoint, previous) in &mut self.published {
+                if next.contains_key(endpoint) {
+                    continue;
+                }
                 if let Some(detail) = &previous.detail {
                     if detail.cells <= remaining {
                         remaining -= detail.cells;
@@ -496,15 +581,32 @@ impl Inspector {
                     }
                 }
             }
+            // All visual pages get their original priority. Spend only
+            // the remaining budget on clipboard metadata, newest batch first.
+            for detail in next.values_mut().filter_map(|v| v.detail.as_mut()) {
+                detail.keep_exact_paths(&mut remaining);
+            }
+            for (id, previous) in &mut self.published {
+                if !next.contains_key(id)
+                    && let Some(detail) = previous.detail.as_mut()
+                {
+                    detail.keep_exact_paths(&mut remaining);
+                }
+            }
             self.published.extend(next);
         }));
         self.job = None;
+    }
+
+    fn is_pending(&self, endpoint: PortRef) -> bool {
+        job_is_pending(&self.job, endpoint)
     }
 
     fn open_detail(&mut self, endpoint: PortRef) {
         self.detail_endpoint = Some(endpoint);
         self.detail_branch = 0;
         self.detail_page = 0;
+        self.detail_scroll_context = None;
     }
 
     fn show_detail(&mut self, ctx: &egui::Context) {
@@ -513,22 +615,20 @@ impl Inspector {
         };
         let Some(row) = self.rows.iter().find(|row| row.endpoint == endpoint) else {
             self.detail_endpoint = None;
+            self.detail_scroll_context = None;
             return;
         };
         let mut open = true;
         let mut branch = self.detail_branch;
         let mut page = self.detail_page;
+        let mut scroll_context = self.detail_scroll_context;
         egui::Window::new("出力の詳細")
             .id(egui::Id::new("port_observation_detail"))
             .open(&mut open)
             .default_width(380.)
             .show(ctx, |ui| {
                 ui.label(RichText::new(row.heading()).strong());
-                if self
-                    .job
-                    .as_ref()
-                    .is_some_and(|job| job.requested.contains(&endpoint))
-                {
+                if self.is_pending(endpoint) {
                     ui.label(format!("登録型: {}", row.declared_kind.label()));
                     ui.label("計算中");
                     return;
@@ -607,17 +707,35 @@ impl Inspector {
                             page += 1;
                         }
                     });
-                    egui::ScrollArea::vertical()
+                    let current_scroll = (endpoint, branch, page);
+                    let mut values_scroll = egui::ScrollArea::vertical()
                         .id_salt("port_observation_values")
-                        .max_height(260.)
-                        .show(ui, |ui| {
-                            if values.is_empty() {
-                                ui.label("空枝（0 個）");
-                            }
-                            for index in detail_range(values.len(), page) {
+                        .max_height(260.);
+                    if scroll_context != Some(current_scroll) {
+                        // A new branch/page starts at its first value; idle
+                        // frames and scrolling within that page keep their offset.
+                        values_scroll = values_scroll.vertical_scroll_offset(0.);
+                    }
+                    scroll_context = Some(current_scroll);
+                    values_scroll.show(ui, |ui| {
+                        if values.is_empty() {
+                            ui.label("空枝（0 個）");
+                        }
+                        for index in detail_range(values.len(), page) {
+                            if let Some(indices) = detail.exact_paths.get(&(branch, index)) {
+                                ui.push_id((endpoint.node, endpoint.port, branch, index), |ui| {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(format!("[{index}] {}", values[index]));
+                                        if ui.small_button("パスをコピー").clicked() {
+                                            ctx.copy_text(nodes::data_tree::path_text(indices));
+                                        }
+                                    });
+                                });
+                            } else {
                                 ui.label(format!("[{index}] {}", values[index]));
                             }
-                        });
+                        }
+                    });
                 } else if matches!(result.state, OutputState::Ready | OutputState::Empty) {
                     ui.label("詳細ページは保持上限のため省略。短いプレビューのみ表示します。");
                     for path in &result.paths {
@@ -627,8 +745,10 @@ impl Inspector {
             });
         self.detail_branch = branch;
         self.detail_page = page;
+        self.detail_scroll_context = scroll_context;
         if !open {
             self.detail_endpoint = None;
+            self.detail_scroll_context = None;
         }
     }
 }
@@ -645,6 +765,40 @@ fn detail_cost(summaries: &Summaries) -> usize {
         .fold(0usize, |total, detail| total.saturating_add(detail.cells))
 }
 
+fn keep_exact_path_values(detail: &mut DetailTree, tree: &Tree, remaining: &mut usize) {
+    for (branch, values) in tree.branches.values().enumerate() {
+        for (index, value) in values.iter().enumerate() {
+            let Value::Path(indices) = value else {
+                continue;
+            };
+            if indices.len() > PATH_PREVIEW_DEPTH && indices.len() <= nodes::data_tree::MAX_DEPTH {
+                let cost = indices.len() + 1;
+                if cost <= *remaining {
+                    *remaining -= cost;
+                    detail
+                        .exact_paths
+                        .insert((branch, index), indices.clone().into_boxed_slice());
+                }
+            }
+        }
+    }
+}
+
+const PATH_PREVIEW_DEPTH: usize = 12;
+
+fn bounded_path_text(path: &[u32]) -> String {
+    let mut text = nodes::data_tree::path_text(&path[..path.len().min(PATH_PREVIEW_DEPTH)]);
+    if path.len() > PATH_PREVIEW_DEPTH {
+        text.pop();
+        text.push_str(";…}");
+    }
+    text
+}
+
+fn preview_path_item(path: &[u32]) -> String {
+    format!("パス {}", bounded_path_text(path))
+}
+
 fn detail_value(value: &Value) -> String {
     match value {
         Value::Number(n) => preview_number(*n),
@@ -654,6 +808,7 @@ fn detail_value(value: &Value) -> String {
             preview_number(p[1]),
             preview_number(p[2])
         ),
+        Value::Path(path) => preview_path_item(path),
         _ => value.kind().label().into(),
     }
 }
@@ -676,6 +831,7 @@ fn summarize_port(
                 *remaining -= cells;
                 preview.detail = Some(DetailTree {
                     cells,
+                    exact_paths: BTreeMap::new(),
                     branches: tree
                         .branches
                         .iter()
@@ -714,17 +870,7 @@ fn preview_number(n: f64) -> String {
 fn describe(tree: &Tree) -> Preview {
     let mut paths = Vec::new();
     for (path, items) in tree.branches.iter().take(BRANCHES) {
-        let path_text = path
-            .iter()
-            .take(12)
-            .map(u32::to_string)
-            .collect::<Vec<_>>()
-            .join(";");
-        let header = format!(
-            "{{{}{}}}",
-            path_text,
-            if path.len() > 12 { ";…" } else { "" }
-        );
+        let header = bounded_path_text(path);
         if items.is_empty() {
             paths.push(format!("{header}  空"));
             continue;
@@ -734,6 +880,7 @@ fn describe(tree: &Tree) -> Preview {
             .take(PREVIEW)
             .map(|val| match val {
                 Value::Number(n) => preview_number(*n),
+                Value::Path(path) => preview_path_item(path),
                 _ => val.kind().label().to_owned(),
             })
             .collect::<Vec<_>>();
@@ -806,7 +953,7 @@ impl eframe::App for Inspector {
                         egui::Button::new("結果を計算"),
                     )
                     .on_hover_text(
-                        "表示中の接続済みの出力を計算します。未接続の出力は個別に計算できます。",
+                        "表示中の接続済みの出力をまとめて計算します。各出力は個別にも計算できます。",
                     )
                     .clicked()
                 {
@@ -852,7 +999,7 @@ impl eframe::App for Inspector {
                     let edit = ui.add(
                         egui::TextEdit::singleline(&mut self.filter_text)
                             .desired_width(96.)
-                            .char_limit(21)
+                            .char_limit(MAX_FOCUS_QUERY_CHARS + 1)
                             .hint_text("例: #42"),
                     );
                     if ui.button("ノード番号で絞る").clicked()
@@ -933,13 +1080,16 @@ impl eframe::App for Inspector {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 let errors = self
                     .published
-                    .values()
-                    .filter(|result| result.state == OutputState::Error)
+                    .iter()
+                    .filter(|(endpoint, result)| {
+                        !job_is_pending(&self.job, **endpoint) && result.state == OutputState::Error
+                    })
                     .count();
                 if errors > 0 {
                     ui.collapsing(format!("確認済み出力の問題 ({errors} 件)"), |ui| {
                         for (endpoint, result) in &self.published {
-                            if result.state == OutputState::Error
+                            if !job_is_pending(&self.job, *endpoint)
+                                && result.state == OutputState::Error
                                 && ui
                                     .button(format!(
                                         "#{} [{}] · {}",
@@ -956,29 +1106,30 @@ impl eframe::App for Inspector {
                 for row in &self.rows {
                     ui.push_id((row.endpoint.node, row.endpoint.port), |ui| {
                         ui.group(|ui| {
-                            let heading = ui.label(RichText::new(row.heading()).strong());
-                            if jump_to == Some(row.endpoint) {
-                                heading.scroll_to_me(Some(egui::Align::Center));
-                            }
-                            let _ = heading.on_hover_text(
-                                self.published.get(&row.endpoint).map_or_else(
-                                    || {
-                                        let state = if self.job.as_ref().is_some_and(|job| {
-                                            job.requested.contains(&row.endpoint)
-                                        }) {
-                                            "計算中"
-                                        } else {
-                                            "未計算"
-                                        };
-                                        format!(
-                                            "登録型: {} · 状態: {}",
-                                            row.declared_kind.label(),
-                                            state
-                                        )
-                                    },
-                                    |result| result.metadata(row.declared_kind),
-                                ),
-                            );
+                            let can_calculate = self.job.is_none() && self.focus_action.is_none();
+                            ui.horizontal_wrapped(|ui| {
+                                let heading = ui.label(RichText::new(row.heading()).strong());
+                                if jump_to == Some(row.endpoint) {
+                                    heading.scroll_to_me(Some(egui::Align::Center));
+                                }
+                                let _ = heading.on_hover_text(if job_is_pending(&self.job, row.endpoint) {
+                                    format!("登録型: {} · 状態: 計算中", row.declared_kind.label())
+                                } else if let Some(result) = self.published.get(&row.endpoint) {
+                                    result.metadata(row.declared_kind)
+                                } else {
+                                    format!(
+                                        "登録型: {} · 状態: 未計算",
+                                        row.declared_kind.label()
+                                    )
+                                });
+                                if row.total_receivers != 0
+                                    && ui
+                                        .add_enabled(can_calculate, egui::Button::new("この出力を計算"))
+                                        .clicked()
+                                {
+                                    requested = Some(row.endpoint);
+                                }
+                            });
                             ui.add(egui::Label::new(&row.title).truncate())
                                 .on_hover_ui(|ui| {
                                     ui.label(&row.title);
@@ -994,10 +1145,7 @@ impl eframe::App for Inspector {
                                 ui.horizontal(|ui| {
                                     ui.label("配線なし");
                                     if ui
-                                        .add_enabled(
-                                            self.job.is_none(),
-                                            egui::Button::new("この出力を計算"),
-                                        )
+                                        .add_enabled(can_calculate, egui::Button::new("この出力を計算"))
                                         .clicked()
                                     {
                                         requested = Some(row.endpoint);
@@ -1028,6 +1176,10 @@ impl eframe::App for Inspector {
                                                 .truncate(),
                                             )
                                             .on_hover_text("この配線を確認");
+                                        #[cfg(test)]
+                                        ui.ctx().data_mut(|data| {
+                                            data.insert_temp(receiver_widget_key(&r.trace), response.id);
+                                        });
                                         if focus_after_clear.as_ref() == Some(&r.trace) {
                                             response.request_focus();
                                         }
@@ -1066,11 +1218,8 @@ impl eframe::App for Inspector {
                                     }
                                 });
                             }
-                            let pending = requested == Some(row.endpoint)
-                                || self
-                                    .job
-                                    .as_ref()
-                                    .is_some_and(|job| job.requested.contains(&row.endpoint));
+                            let pending =
+                                requested == Some(row.endpoint) || job_is_pending(&self.job, row.endpoint);
                             if pending {
                                 ui.label("計算中");
                             } else if let Some(result) = self.published.get(&row.endpoint) {
@@ -1330,6 +1479,196 @@ mod inspector_tests {
     }
 
     #[test]
+    fn wired_row_calculates_only_the_clicked_endpoint_without_clearing_its_siblings() {
+        use nodes::multi_port::{X_PORT, Y_PORT, Z_PORT};
+
+        let mut graph = Graph::default();
+        let point = graph.add(NodeKind::Point, [0., 0.]).unwrap();
+        for (axis, value) in [("x", 2.), ("y", 7.), ("z", 19.)] {
+            graph
+                .node_mut(point)
+                .unwrap()
+                .params
+                .insert(axis.into(), value);
+        }
+        let destinations = [0., 100., 200.].map(|y| graph.add(NodeKind::Add, [200., y]).unwrap());
+        let [x, y, z] = [X_PORT, Y_PORT, Z_PORT].map(|port| PortRef { node: point, port });
+        let mut doc = PortProject::from_legacy(Project::new("Single wired output", graph)).unwrap();
+        for (endpoint, to) in [x, y, z].into_iter().zip(destinations) {
+            doc.connect(endpoint, to, "a").unwrap();
+        }
+        let bytes = doc.encode().unwrap();
+        let mut inspector = Inspector::new(Ok(doc));
+        assert_eq!(inspector.wired_requests(), [x, y, z]);
+        assert_eq!(inspector.rows.len(), 3);
+        assert!(inspector.rows.iter().all(|row| row.total_receivers == 1));
+        inspector.trace = Some(Trace {
+            from: z,
+            to: destinations[2],
+            input: "a".into(),
+        });
+        let established_trace = inspector.trace.clone();
+        for (endpoint, label) in [(x, "old X"), (y, "kept Y"), (z, "kept Z")] {
+            inspector
+                .published
+                .insert(endpoint, Preview::message(label.into()));
+        }
+
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut draw = |view: &mut Inspector, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900., 720.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| eframe::App::update(view, ctx, &mut frame),
+            )
+        };
+        let action = |view: &egui::FullOutput| {
+            view.shapes
+                .iter()
+                .filter_map(|s| {
+                    find(&s.shape, "この出力を計算").filter(|pos| s.clip_rect.contains(*pos))
+                })
+                .min_by(|a, b| a.y.total_cmp(&b.y))
+        };
+        let click = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = draw(&mut inspector, vec![]);
+        let rendered = draw(&mut inspector, vec![]);
+        assert!(
+            has_full_text(&rendered, &inspector.rows[0].heading()),
+            "wired X heading is not actually visible"
+        );
+        let button = action(&rendered).expect("wired X row has no individual calculation button");
+        let _ = draw(
+            &mut inspector,
+            vec![egui::Event::PointerMoved(button), click(button, true)],
+        );
+        let _ = draw(&mut inspector, vec![click(button, false)]);
+        assert_eq!(inspector.job.as_ref().unwrap().requested, [x]);
+        assert!(inspector.is_pending(x));
+        assert_eq!(inspector.published[&x].headline, "old X");
+        assert_eq!(inspector.published[&x].state, OutputState::Missing);
+        assert_eq!(inspector.published[&y].headline, "kept Y");
+        assert_eq!(inspector.published[&z].headline, "kept Z");
+        assert_eq!(inspector.trace, established_trace);
+
+        let wait_until = Instant::now() + Duration::from_secs(5);
+        while inspector.job.is_some() && Instant::now() < wait_until {
+            inspector.poll_job();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(inspector.job.is_none(), "real preview did not finish");
+        assert!(matches!(inspector.results, Some(Ok(()))));
+        assert!(!inspector.is_pending(x));
+        let preview = &inspector.published[&x];
+        assert_eq!(preview.state, OutputState::Ready);
+        assert_eq!(preview.detail.as_ref().unwrap().branches[0].1, ["2"]);
+        assert_eq!(inspector.published[&y].headline, "kept Y");
+        assert_eq!(inspector.published[&z].headline, "kept Z");
+        assert_eq!(inspector.trace, established_trace);
+
+        // While a real action would be blocked by another pending worker,
+        // a fresh pointer click must not cancel or supersede that worker nor
+        // clear the selected endpoint's now-visible result.
+        let (sender, result) = mpsc::sync_channel(1);
+        let stop = Arc::new(AtomicBool::new(false));
+        inspector.job = Some(Job {
+            requested: vec![z],
+            cancel: stop.clone(),
+            result,
+        });
+        let rendered = draw(&mut inspector, vec![]);
+        let button = action(&rendered).expect("busy row no longer renders its action");
+        let _ = draw(
+            &mut inspector,
+            vec![egui::Event::PointerMoved(button), click(button, true)],
+        );
+        let _ = draw(&mut inspector, vec![click(button, false)]);
+        assert_eq!(inspector.job.as_ref().unwrap().requested, [z]);
+        assert!(!stop.load(Ordering::Relaxed));
+        assert_eq!(inspector.published[&x].state, OutputState::Ready);
+        assert_eq!(inspector.trace, established_trace);
+        assert_eq!(
+            inspector.document.as_ref().unwrap().encode().unwrap(),
+            bytes
+        );
+        inspector.job = None;
+        drop(sender);
+
+        // A controlled refresh keeps old X stored for fallback, hides it
+        // while pending, and restores it after cancellation or failure.
+        inspector
+            .published
+            .insert(x, Preview::message("old X".into()));
+        let (sender, result) = mpsc::sync_channel(1);
+        let stop = Arc::new(AtomicBool::new(false));
+        inspector.job = Some(Job {
+            requested: vec![x],
+            cancel: stop.clone(),
+            result,
+        });
+        let pending = draw(&mut inspector, vec![]);
+        assert!(inspector.is_pending(x));
+        assert_eq!(inspector.published[&x].headline, "old X");
+        assert!(frame_text_contains(&pending, "計算中"));
+        assert!(!frame_text_contains(&pending, "old X"));
+        assert!(frame_text_contains(&pending, "kept Y"));
+        assert!(frame_text_contains(&pending, "kept Z"));
+        assert_eq!(inspector.trace, established_trace);
+
+        stop.store(true, Ordering::Relaxed);
+        sender.send(Ok(BTreeMap::new())).unwrap();
+        inspector.poll_job();
+        assert!(matches!(&inspector.results, Some(Err(e)) if e == CANCELLED));
+        assert!(inspector.job.is_none());
+        assert_eq!(inspector.published[&x].headline, "old X");
+        assert_eq!(inspector.published[&y].headline, "kept Y");
+        assert_eq!(inspector.published[&z].headline, "kept Z");
+        assert_eq!(inspector.trace, established_trace);
+        let restored = draw(&mut inspector, vec![]);
+        assert!(frame_text_contains(&restored, "old X"));
+        assert!(!frame_text_contains(&restored, "計算中"));
+
+        let (sender, result) = mpsc::sync_channel(1);
+        let stop = Arc::new(AtomicBool::new(false));
+        inspector.job = Some(Job {
+            requested: vec![x],
+            cancel: stop,
+            result,
+        });
+        let pending = draw(&mut inspector, vec![]);
+        assert!(!frame_text_contains(&pending, "old X"));
+        assert!(frame_text_contains(&pending, "計算中"));
+        sender.send(Err("再計算失敗".into())).unwrap();
+        inspector.poll_job();
+        assert!(matches!(&inspector.results, Some(Err(e)) if e == "再計算失敗"));
+        assert!(inspector.job.is_none());
+        assert_eq!(inspector.published[&x].headline, "old X");
+        assert_eq!(inspector.published[&y].headline, "kept Y");
+        assert_eq!(inspector.published[&z].headline, "kept Z");
+        assert_eq!(inspector.trace, established_trace);
+        let restored = draw(&mut inspector, vec![]);
+        assert!(frame_text_contains(&restored, "old X"));
+        assert!(!frame_text_contains(&restored, "計算中"));
+        assert_eq!(
+            inspector.document.as_ref().unwrap().encode().unwrap(),
+            bytes
+        );
+    }
+
+    #[test]
     fn pages_reach_every_receiver_without_editing_the_graph() {
         let mut graph = Graph::default();
         let point = graph.add(NodeKind::Point, [0., 0.]).unwrap();
@@ -1430,8 +1769,29 @@ mod inspector_tests {
         assert_eq!(page_receivers(&inspector), targets[12..]);
         click(&mut inspector, &mut fw, "前へ");
         assert_eq!(page_receivers(&inspector), targets[6..12]);
-        inspector.set_focus_filter(Some(point));
-        assert_eq!(page_receivers(&inspector), targets[..6]);
+        inspector.filter_text = format!("#{point}");
+        click(&mut inspector, &mut fw, "ノード番号で絞る");
+        let _ = render(&mut inspector, &mut fw, vec![]);
+        assert_eq!(inspector.focused_node, Some(point));
+        assert_eq!(page_receivers(&inspector), targets[..6]); // no selection: ordinary reset
+        click(&mut inspector, &mut fw, "次へ");
+        click(&mut inspector, &mut fw, &label);
+        assert_eq!(inspector.trace.as_ref(), Some(&wanted));
+        click(&mut inspector, &mut fw, "一覧に戻る");
+        let _ = render(&mut inspector, &mut fw, vec![]);
+        assert_eq!(inspector.focused_node, None);
+        assert_eq!(
+            inspector.trace.as_ref(),
+            Some(&wanted),
+            "filter rebuilt the selected receiver on page one"
+        );
+        assert_eq!(page_receivers(&inspector), targets[6..12]);
+        inspector.filter_text = format!("#{point}");
+        click(&mut inspector, &mut fw, "ノード番号で絞る");
+        let _ = render(&mut inspector, &mut fw, vec![]);
+        assert_eq!(inspector.focused_node, Some(point));
+        assert_eq!(inspector.trace.as_ref(), Some(&wanted));
+        assert_eq!(page_receivers(&inspector), targets[6..12]);
         assert_eq!(inspector.document.unwrap().encode().unwrap(), saved);
     }
 
@@ -1536,6 +1896,38 @@ mod inspector_tests {
         paint(&mut inspector);
         assert!(inspector.focused_node.is_none() && inspector.focus_action.is_none());
         assert!(inspector.filter_text.is_empty() && inspector.results.is_none());
+    }
+
+    #[test]
+    fn focus_node_number_accepts_only_compatible_width_notation() {
+        for input in [
+            "129",
+            "#129",
+            "＃１２９",
+            "#１２９",
+            "＃1２9",
+            "　＃１２９　",
+        ] {
+            assert_eq!(parse_focus_node_number(input), Some(129), "{input}");
+        }
+        let max = NodeId::MAX.to_string();
+        let full: String = max
+            .chars()
+            .map(|ch| char::from_u32('０' as u32 + ch.to_digit(10).unwrap()).unwrap())
+            .collect();
+        assert_eq!(
+            parse_focus_node_number(&format!("＃{full}")),
+            Some(NodeId::MAX)
+        );
+        assert_eq!(parse_focus_node_number(&format!("＃{full}１")), None);
+        for input in ["＃", "＃１29a", "＃１ ２９", "＃⑫", "＃−１", "＃＋１"] {
+            assert_eq!(parse_focus_node_number(input), None, "{input}");
+        }
+        assert_eq!(
+            parse_focus_node_number("#+1"),
+            Some(1),
+            "legacy ASCII syntax"
+        );
     }
 
     #[test]
@@ -1652,6 +2044,316 @@ mod inspector_tests {
         assert!(text(&cleared, &format!("ノード #{last}")).is_none());
         assert!(view.focused_node.is_none() && view.published.is_empty());
         assert_eq!(view.rows.len(), 128);
+        assert_eq!(view.document.as_ref().unwrap().encode().unwrap(), bytes);
+    }
+
+    #[test]
+    fn fullwidth_node_id_paste_finds_the_exact_wired_source_in_legacy_inspector() {
+        use egui::{Event, FullOutput, Modifiers, PointerButton};
+
+        let mut graph = Graph::default();
+        let points: Vec<_> = (0..MAX_ROWS)
+            .map(|_| graph.add(NodeKind::Point, [0., 0.]).unwrap())
+            .collect();
+        let hidden = graph.add(NodeKind::SetDispatch, [0., 0.]).unwrap();
+        let targets: Vec<_> = (0..=MAX_ROWS)
+            .map(|_| graph.add(NodeKind::Add, [100., 0.]).unwrap())
+            .collect();
+        let expected = PortRef {
+            node: hidden,
+            port: DISPATCH_B_PORT,
+        };
+        let expected_target = targets[MAX_ROWS];
+        let mut doc = PortProject::from_legacy(Project::new("全角の番号", graph)).unwrap();
+        for (&node, &target) in points.iter().zip(&targets) {
+            doc.connect(PortRef { node, port: 3 }, target, "a").unwrap();
+        }
+        doc.connect(expected, expected_target, "a").unwrap();
+        let source = doc.encode().unwrap();
+        let mut view = Inspector::new(PortProject::decode(&source));
+        assert_eq!(view.rows.len(), MAX_ROWS);
+        assert_eq!(view.wired_rows, MAX_ROWS + 1);
+        assert!(!view.rows.iter().any(|r| r.endpoint.node == hidden));
+
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut time = 1.;
+        let mut draw = |view: &mut Inspector, events| {
+            time += 1. / 60.;
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1024., 720.),
+                    )),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| eframe::App::update(view, ctx, &mut frame),
+            )
+        };
+        let text = |output: &FullOutput, label: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|s| find(&s.shape, label).filter(|pos| s.clip_rect.contains(*pos)))
+        };
+        let click = |pos, pressed| Event::PointerButton {
+            pos,
+            pressed,
+            button: PointerButton::Primary,
+            modifiers: Modifiers::NONE,
+        };
+
+        // First prove the existing ASCII lookup can reach this exact hidden
+        // source with the same widget and an ordinary pasted query.
+        let ascii = format!("#{hidden}");
+        let fullwidth = format!(
+            "＃{}",
+            hidden
+                .to_string()
+                .chars()
+                .map(|digit| char::from_u32(u32::from('０') + digit.to_digit(10).unwrap()).unwrap())
+                .collect::<String>()
+        );
+        for (is_fullwidth, query) in [(false, &ascii), (true, &fullwidth)] {
+            let _ = draw(&mut view, vec![]);
+            let ready = draw(&mut view, vec![]);
+            let entry = text(&ready, "例: #42").expect("visible actual node number entry");
+            let _ = draw(
+                &mut view,
+                vec![Event::PointerMoved(entry), click(entry, true)],
+            );
+            let _ = draw(&mut view, vec![click(entry, false)]);
+            let typed = draw(&mut view, vec![Event::Paste(query.clone())]);
+            assert_eq!(
+                &view.filter_text, query,
+                "paste reached the actual TextEdit"
+            );
+            let button = text(&typed, "ノード番号で絞る").expect("actual apply button");
+            let _ = draw(
+                &mut view,
+                vec![Event::PointerMoved(button), click(button, true)],
+            );
+            let _ = draw(&mut view, vec![click(button, false)]);
+            assert!(matches!(
+                view.focus_action.as_ref(),
+                Some(FocusAction::Apply(applied)) if applied == query
+            ));
+            let filtered = draw(&mut view, vec![]);
+            assert!(view.job.is_none() && view.published.is_empty());
+            assert_eq!(view.document.as_ref().unwrap().encode().unwrap(), source);
+            assert_eq!(
+                view.focused_node,
+                Some(hidden),
+                "{}",
+                if is_fullwidth {
+                    "legacy inspector rejected the fullwidth spelling of an existing wired node ID"
+                } else {
+                    "unqualified fixture: ASCII could not find this exact wired node"
+                }
+            );
+            assert!(view.filter_error.is_none());
+            assert!(text(&filtered, &format!("ノード #{hidden}")).is_some());
+            assert!(text(&filtered, &format!("出力 B [2] · #{hidden}")).is_some());
+            assert!(view.rows.iter().all(|row| row.endpoint.node == hidden));
+            let row = view
+                .rows
+                .iter()
+                .find(|row| row.endpoint == expected)
+                .unwrap();
+            assert_eq!(row.receivers.len(), 1);
+            assert_eq!(row.receivers[0].trace.from, expected);
+            assert_eq!(row.receivers[0].trace.to, expected_target);
+            assert_eq!(row.receivers[0].trace.input, "a");
+            if !is_fullwidth {
+                let reset = text(&filtered, "一覧に戻る").expect("actual filter reset");
+                let _ = draw(
+                    &mut view,
+                    vec![Event::PointerMoved(reset), click(reset, true)],
+                );
+                let _ = draw(&mut view, vec![click(reset, false)]);
+                let _ = draw(&mut view, vec![]);
+                assert!(view.focused_node.is_none() && view.filter_text.is_empty());
+                assert_eq!(view.rows.len(), MAX_ROWS);
+                assert!(!view.rows.iter().any(|row| row.endpoint.node == hidden));
+            }
+        }
+    }
+
+    #[test]
+    fn overlong_pasted_node_id_does_not_select_its_valid_prefix_or_lose_trace() {
+        use egui::{Event, FullOutput, Key, Modifiers, PointerButton, Pos2};
+
+        let mut graph = Graph::default();
+        let kept = graph.add(NodeKind::Point, [0., 0.]).unwrap();
+        let wrong = graph.add(NodeKind::Point, [0., 80.]).unwrap();
+        let destination = graph.add(NodeKind::Add, [130., 0.]).unwrap();
+        graph.node_mut(destination).unwrap().name = "入力確認".into();
+        let kept_port = PortRef {
+            node: kept,
+            port: 3,
+        };
+        let wrong_port = PortRef {
+            node: wrong,
+            port: 3,
+        };
+        let mut doc = PortProject::from_legacy(Project::new("番号を省略しない", graph)).unwrap();
+        doc.connect(kept_port, destination, "a").unwrap();
+        doc.connect(wrong_port, destination, "b").unwrap();
+        let bytes = doc.encode().unwrap();
+        let mut view = Inspector::new(PortProject::decode(&bytes));
+        assert!(view.rows.iter().any(|row| row.endpoint == wrong_port));
+
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut time = 1.;
+        let mut draw = |view: &mut Inspector, events| {
+            time += 1. / 60.;
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        Pos2::ZERO,
+                        egui::vec2(1024., 720.),
+                    )),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| eframe::App::update(view, ctx, &mut frame),
+            )
+        };
+        type Draw<'a> = dyn FnMut(&mut Inspector, Vec<Event>) -> FullOutput + 'a;
+        fn position(output: &FullOutput, label: &str) -> Option<Pos2> {
+            output
+                .shapes
+                .iter()
+                .find_map(|s| find(&s.shape, label).filter(|pos| s.clip_rect.contains(*pos)))
+        }
+        fn click(draw: &mut Draw<'_>, view: &mut Inspector, label: &str) {
+            let pos = position(&draw(view, vec![]), label)
+                .unwrap_or_else(|| panic!("unqualified fixture: visible control {label:?} absent"));
+            let _ = draw(view, vec![Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                let _ = draw(
+                    view,
+                    vec![Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    }],
+                );
+            }
+        }
+        fn apply(draw: &mut Draw<'_>, view: &mut Inspector, presented: &str) -> FullOutput {
+            click(draw, view, "ノード番号で絞る");
+            assert!(matches!(
+                view.focus_action.as_ref(),
+                Some(FocusAction::Apply(query)) if query == presented
+            ));
+            draw(view, vec![])
+        }
+
+        let _ = draw(&mut view, vec![]);
+        let _ = draw(&mut view, vec![]);
+        let prefix = format!("#{wrong:020}");
+        assert_eq!(prefix.chars().count(), 21);
+        click(&mut draw, &mut view, "例: #42");
+        let _ = draw(&mut view, vec![Event::Paste(prefix.clone())]);
+        assert_eq!(view.filter_text, prefix);
+        let valid = apply(&mut draw, &mut view, &prefix);
+        assert_eq!(view.focused_node, Some(wrong));
+        assert!(position(&valid, &format!("出力 Z [3] · #{wrong}")).is_some());
+        click(&mut draw, &mut view, "一覧に戻る");
+        let _ = draw(&mut view, vec![]);
+        assert!(view.focused_node.is_none() && view.filter_text.is_empty());
+
+        let old_query = format!("#{kept}");
+        click(&mut draw, &mut view, "例: #42");
+        let _ = draw(&mut view, vec![Event::Paste(old_query.clone())]);
+        assert_eq!(view.filter_text, old_query);
+        let _ = apply(&mut draw, &mut view, &old_query);
+        assert_eq!(view.focused_node, Some(kept));
+        click(
+            &mut draw,
+            &mut view,
+            &format!("接続先 #{destination} / a: 入力確認"),
+        );
+        let trace = Trace {
+            from: kept_port,
+            to: destination,
+            input: "a".into(),
+        };
+        assert_eq!(view.trace.as_ref(), Some(&trace));
+
+        click(&mut draw, &mut view, &old_query);
+        for pressed in [true, false] {
+            let _ = draw(
+                &mut view,
+                vec![Event::Key {
+                    key: Key::A,
+                    physical_key: Some(Key::A),
+                    pressed,
+                    repeat: false,
+                    modifiers: Modifiers::COMMAND,
+                }],
+            );
+        }
+        let invalid = format!("{prefix}x");
+        let _ = draw(&mut view, vec![Event::Paste(invalid.clone())]);
+        let presented = view.filter_text.clone();
+        assert!(
+            presented == invalid || presented == prefix,
+            "unqualified fixture: actual paste did not replace the old query: {presented:?}"
+        );
+        assert_eq!(view.focused_node, Some(kept));
+        assert_eq!(view.trace.as_ref(), Some(&trace));
+        let filtered = apply(&mut draw, &mut view, &presented);
+        assert!(view.job.is_none() && view.results.is_none() && view.published.is_empty());
+        assert_eq!(view.document.as_ref().unwrap().encode().unwrap(), bytes);
+        assert_eq!(
+            (view.focused_node, view.trace.as_ref()),
+            (Some(kept), Some(&trace)),
+            "legacy inspector accepted a truncated valid prefix of an invalid pasted node ID"
+        );
+        assert!(view.filter_error.is_some());
+        assert!(position(&filtered, &format!("ノード #{kept}")).is_some());
+        assert!(position(&filtered, &format!("ノード #{wrong}")).is_none());
+
+        // More than the entire widget's capacity: the sentinel itself may still
+        // be numeric, so parsing rather than checking the length would retarget.
+        click(&mut draw, &mut view, &presented);
+        for pressed in [true, false] {
+            let _ = draw(
+                &mut view,
+                vec![Event::Key {
+                    key: Key::A,
+                    physical_key: Some(Key::A),
+                    pressed,
+                    repeat: false,
+                    modifiers: Modifiers::COMMAND,
+                }],
+            );
+        }
+        let valid_looking_sentinel_prefix = format!("#{wrong:022}");
+        assert_eq!(
+            valid_looking_sentinel_prefix.chars().count(),
+            MAX_FOCUS_QUERY_CHARS + 1
+        );
+        let too_long = format!("{valid_looking_sentinel_prefix}x");
+        let _ = draw(&mut view, vec![Event::Paste(too_long)]);
+        assert_eq!(view.filter_text, valid_looking_sentinel_prefix);
+        let _ = apply(&mut draw, &mut view, &valid_looking_sentinel_prefix);
+        assert_eq!(view.filter_error, Some("ノード番号が長すぎます。"));
+        assert_eq!(
+            (view.focused_node, view.trace.as_ref()),
+            (Some(kept), Some(&trace))
+        );
+        assert!(view.job.is_none() && view.results.is_none() && view.published.is_empty());
         assert_eq!(view.document.as_ref().unwrap().encode().unwrap(), bytes);
     }
 
@@ -2097,6 +2799,877 @@ mod inspector_tests {
     }
 
     #[test]
+    fn cancelling_an_actual_refresh_restores_the_last_good_detail() {
+        let mut graph = Graph::default();
+        let node = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let doc = PortProject::from_legacy(Project::new("refresh", graph)).unwrap();
+        let bytes = doc.encode().unwrap();
+        let endpoint = PortRef { node, port: 1 };
+        let mut view = Inspector::new(Ok(doc));
+        let ctx = egui::Context::default();
+        let paint = |v: &mut Inspector| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(960., 720.),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| v.show_detail(ctx),
+            );
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(960., 720.),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| v.show_detail(ctx),
+            )
+        };
+        let settle = |v: &mut Inspector| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while v.job.is_some() {
+                assert!(
+                    Instant::now() < deadline,
+                    "the real preview worker did not settle"
+                );
+                v.poll_job();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let has = |frame: &egui::FullOutput, label: &str| {
+            frame.shapes.iter().any(|s| find(&s.shape, label).is_some())
+        };
+        view.open_detail(endpoint);
+        view.start(&ctx, vec![endpoint]);
+        assert!(view.job.is_some());
+        settle(&mut view);
+        assert!(matches!(view.results, Some(Ok(()))));
+        let old = &view.published[&endpoint];
+        let (path, values) = &old.detail.as_ref().unwrap().branches[0];
+        let path_label = format!("{path} · {} 個", values.len());
+        assert!(has(&paint(&mut view), &path_label));
+
+        view.start(&ctx, vec![endpoint]);
+        let worker = view.job.as_ref().expect("real refresh started");
+        worker.cancel.store(true, Ordering::Relaxed);
+        let pending = paint(&mut view);
+        assert!(has(&pending, "計算中") && !has(&pending, &path_label));
+        settle(&mut view);
+        assert!(matches!(&view.results, Some(Err(e)) if e==CANCELLED));
+        let after = paint(&mut view);
+        assert!(
+            has(&after, &path_label),
+            "cancelled refresh lost the last published detail"
+        );
+        assert!(!has(&after, "未計算"));
+        assert_eq!(view.document.as_ref().unwrap().encode().unwrap(), bytes);
+    }
+
+    #[test]
+    fn pending_error_recompute_hides_old_summary_and_hover_until_success() {
+        let mut graph = Graph::default();
+        let point = graph.add(NodeKind::Point, [0., 0.]).unwrap();
+        let target = graph.add(NodeKind::Add, [100., 0.]).unwrap();
+        let endpoint = PortRef {
+            node: point,
+            port: 1,
+        };
+        let mut doc = PortProject::from_legacy(Project::new("error refresh", graph)).unwrap();
+        doc.connect(endpoint, target, "a").unwrap();
+        let bytes = doc.encode().unwrap();
+        let mut view = Inspector::new(Ok(doc));
+        let mut remaining = DETAIL_CELLS;
+        let old = summarize_port(
+            Some(&Err("以前のエラー".into())),
+            Some(NodeTiming {
+                elapsed_ms: 12.5,
+                cached: true,
+            }),
+            &mut remaining,
+        );
+        assert_eq!(old.state, OutputState::Error);
+        let old_headline = old.headline.clone();
+        view.published.insert(endpoint, old);
+
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+        ctx.style_mut(|style| style.interaction.tooltip_delay = 0.);
+        let mut fw = eframe::Frame::_new_kittest();
+        let mut time = 0.;
+        let mut render = |view: &mut Inspector, events: Vec<egui::Event>| {
+            time += 0.15;
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000., 740.),
+                    )),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| eframe::App::update(view, ctx, &mut fw),
+            )
+        };
+
+        let baseline = render(&mut view, vec![]);
+        let summary = "確認済み出力の問題 (1 件)";
+        assert!(frame_text_contains(&baseline, summary));
+        let summary_pos = baseline
+            .shapes
+            .iter()
+            .find_map(|s| {
+                shape_text_pos(&s.shape, "確認済み出力の問題").filter(|p| s.clip_rect.contains(*p))
+            })
+            .unwrap();
+        let _ = render(&mut view, vec![egui::Event::PointerMoved(summary_pos)]);
+        for pressed in [true, false] {
+            let _ = render(
+                &mut view,
+                vec![egui::Event::PointerButton {
+                    pos: summary_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+        let list_label = format!("#{} [{}] · {}", endpoint.node, endpoint.port, old_headline);
+        let expanded = render(&mut view, vec![]);
+        assert!(frame_text_contains(&expanded, &list_label));
+
+        let (tx, result) = mpsc::sync_channel(1);
+        view.job = Some(Job {
+            requested: vec![endpoint],
+            cancel: Arc::new(AtomicBool::new(false)),
+            result,
+        });
+        let pending = render(&mut view, vec![]);
+        assert!(frame_text_contains(&pending, "計算中"));
+        assert!(!frame_text_contains(&pending, "確認済み出力の問題"));
+        assert!(!frame_text_contains(&pending, &old_headline));
+        assert!(!frame_text_contains(&pending, &list_label));
+        assert_eq!(view.published[&endpoint].state, OutputState::Error);
+        assert_eq!(view.published[&endpoint].headline, old_headline);
+
+        let heading = view
+            .rows
+            .iter()
+            .find(|row| row.endpoint == endpoint)
+            .unwrap()
+            .heading();
+        let heading_pos = pending
+            .shapes
+            .iter()
+            .find_map(|s| shape_text_pos(&s.shape, &heading).filter(|p| s.clip_rect.contains(*p)))
+            .unwrap();
+        let hover = hover_frame(&mut view, &mut render, heading_pos);
+        assert!(frame_text_contains(&hover, "状態: 計算中"));
+        assert!(!frame_text_contains(&hover, "状態: エラー"));
+        assert!(!frame_text_contains(&hover, "12.500 ms"));
+
+        let mut remaining = DETAIL_CELLS;
+        let fresh = summarize_port(
+            Some(&Ok(Tree::single(Value::Number(42.)))),
+            Some(NodeTiming {
+                elapsed_ms: 1.5,
+                cached: false,
+            }),
+            &mut remaining,
+        );
+        let fresh_headline = fresh.headline.clone();
+        tx.send(Ok(BTreeMap::from([(endpoint, fresh)]))).unwrap();
+        view.poll_job();
+        assert!(view.job.is_none());
+        assert!(matches!(view.results, Some(Ok(()))));
+        assert_eq!(view.published[&endpoint].state, OutputState::Ready);
+        assert_eq!(view.published[&endpoint].headline, fresh_headline);
+        let done = render(&mut view, vec![]);
+        assert!(frame_text_contains(&done, &fresh_headline));
+        assert!(!frame_text_contains(&done, &old_headline));
+        assert!(!frame_text_contains(&done, "確認済み出力の問題"));
+        assert!(!frame_text_contains(&done, "状態: エラー"));
+        assert_eq!(view.document.as_ref().unwrap().encode().unwrap(), bytes);
+    }
+
+    #[test]
+    fn cancelled_or_failed_error_recompute_restores_old_summary_and_hover() {
+        let mut graph = Graph::default();
+        let point = graph.add(NodeKind::Point, [0., 0.]).unwrap();
+        let target = graph.add(NodeKind::Add, [100., 0.]).unwrap();
+        let endpoint = PortRef {
+            node: point,
+            port: 1,
+        };
+        let mut doc = PortProject::from_legacy(Project::new("error restore", graph)).unwrap();
+        doc.connect(endpoint, target, "a").unwrap();
+        let bytes = doc.encode().unwrap();
+        let mut view = Inspector::new(Ok(doc));
+        let mut remaining = DETAIL_CELLS;
+        let old = summarize_port(
+            Some(&Err("以前のエラー".into())),
+            Some(NodeTiming {
+                elapsed_ms: 12.5,
+                cached: true,
+            }),
+            &mut remaining,
+        );
+        assert_eq!(old.state, OutputState::Error);
+        let old_headline = old.headline.clone();
+        view.published.insert(endpoint, old);
+
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+        ctx.style_mut(|style| style.interaction.tooltip_delay = 0.);
+        let mut fw = eframe::Frame::_new_kittest();
+        let mut time = 0.;
+        let mut render = |view: &mut Inspector, events: Vec<egui::Event>| {
+            time += 0.15;
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000., 740.),
+                    )),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| eframe::App::update(view, ctx, &mut fw),
+            )
+        };
+
+        let baseline = render(&mut view, vec![]);
+        assert!(frame_text_contains(&baseline, "確認済み出力の問題 (1 件)"));
+        let summary_pos = baseline
+            .shapes
+            .iter()
+            .find_map(|s| {
+                shape_text_pos(&s.shape, "確認済み出力の問題").filter(|p| s.clip_rect.contains(*p))
+            })
+            .unwrap();
+        let _ = render(&mut view, vec![egui::Event::PointerMoved(summary_pos)]);
+        for pressed in [true, false] {
+            let _ = render(
+                &mut view,
+                vec![egui::Event::PointerButton {
+                    pos: summary_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+        let list_label = format!("#{} [{}] · {}", endpoint.node, endpoint.port, old_headline);
+        let expanded = render(&mut view, vec![]);
+        assert!(frame_text_contains(&expanded, &list_label));
+
+        let (tx, result) = mpsc::sync_channel(1);
+        view.job = Some(Job {
+            requested: vec![endpoint],
+            cancel: Arc::new(AtomicBool::new(false)),
+            result,
+        });
+        let pending = render(&mut view, vec![]);
+        assert!(frame_text_contains(&pending, "計算中"));
+        assert!(!frame_text_contains(&pending, "確認済み出力の問題"));
+        assert!(!frame_text_contains(&pending, &old_headline));
+        assert!(!frame_text_contains(&pending, &list_label));
+        assert_eq!(view.published[&endpoint].state, OutputState::Error);
+
+        let heading = view
+            .rows
+            .iter()
+            .find(|row| row.endpoint == endpoint)
+            .unwrap()
+            .heading();
+        let heading_pos = pending
+            .shapes
+            .iter()
+            .find_map(|s| shape_text_pos(&s.shape, &heading).filter(|p| s.clip_rect.contains(*p)))
+            .unwrap();
+        let hover = hover_frame(&mut view, &mut render, heading_pos);
+        assert!(frame_text_contains(&hover, "状態: 計算中"));
+        assert!(!frame_text_contains(&hover, "状態: エラー"));
+        assert!(!frame_text_contains(&hover, "12.500 ms"));
+
+        view.job
+            .as_ref()
+            .unwrap()
+            .cancel
+            .store(true, Ordering::Relaxed);
+        tx.send(Err("再計算失敗".into())).unwrap();
+        view.poll_job();
+        assert!(matches!(&view.results, Some(Err(e)) if e == CANCELLED));
+        assert!(view.job.is_none());
+        assert_eq!(view.published[&endpoint].state, OutputState::Error);
+        assert_eq!(view.published[&endpoint].headline, old_headline);
+        let restored = render(&mut view, vec![]);
+        assert!(frame_text_contains(&restored, "確認済み出力の問題 (1 件)"));
+        assert!(frame_text_contains(&restored, &old_headline));
+        if !frame_text_contains(&restored, &list_label) {
+            let summary_pos = restored
+                .shapes
+                .iter()
+                .find_map(|s| {
+                    shape_text_pos(&s.shape, "確認済み出力の問題")
+                        .filter(|p| s.clip_rect.contains(*p))
+                })
+                .unwrap();
+            let _ = render(&mut view, vec![egui::Event::PointerMoved(summary_pos)]);
+            for pressed in [true, false] {
+                let _ = render(
+                    &mut view,
+                    vec![egui::Event::PointerButton {
+                        pos: summary_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            }
+            let reopened = render(&mut view, vec![]);
+            assert!(frame_text_contains(&reopened, &list_label));
+        }
+        let heading_pos = restored
+            .shapes
+            .iter()
+            .find_map(|s| shape_text_pos(&s.shape, &heading).filter(|p| s.clip_rect.contains(*p)))
+            .unwrap();
+        let restored_hover = hover_frame(&mut view, &mut render, heading_pos);
+        assert!(frame_text_contains(&restored_hover, "状態: エラー"));
+        assert!(frame_text_contains(&restored_hover, "12.500 ms"));
+        assert!(!frame_text_contains(&restored_hover, "状態: 計算中"));
+
+        let (tx, result) = mpsc::sync_channel(1);
+        view.job = Some(Job {
+            requested: vec![endpoint],
+            cancel: Arc::new(AtomicBool::new(false)),
+            result,
+        });
+        let pending_again = render(&mut view, vec![]);
+        assert!(!frame_text_contains(&pending_again, "確認済み出力の問題"));
+        assert!(!frame_text_contains(&pending_again, &old_headline));
+        assert_eq!(view.published[&endpoint].state, OutputState::Error);
+        tx.send(Err("別の失敗".into())).unwrap();
+        view.poll_job();
+        assert!(matches!(&view.results, Some(Err(e)) if e == "別の失敗"));
+        assert!(view.job.is_none());
+        assert_eq!(view.published[&endpoint].state, OutputState::Error);
+        assert_eq!(view.published[&endpoint].headline, old_headline);
+        let failed = render(&mut view, vec![]);
+        assert!(frame_text_contains(&failed, "確認済み出力の問題 (1 件)"));
+        assert!(frame_text_contains(&failed, &old_headline));
+        assert!(!frame_text_contains(&failed, "エラー: 別の失敗"));
+        assert_eq!(view.document.as_ref().unwrap().encode().unwrap(), bytes);
+    }
+
+    #[test]
+    fn scrolling_old_values_does_not_hide_the_start_of_a_new_page_or_branch() {
+        use egui::{Event, Modifiers, MouseWheelUnit, PointerButton, Pos2, RawInput, Rect, Shape};
+
+        let mut graph = Graph::default();
+        let input = graph.add(NodeKind::Number, [0.; 2]).unwrap();
+        let pattern = graph.add(NodeKind::Number, [0.; 2]).unwrap();
+        let source = graph.add(NodeKind::SetDispatch, [0.; 2]).unwrap();
+        let tree = |rows: [(u32, Vec<f64>); 2]| Tree {
+            branches: rows
+                .into_iter()
+                .map(|(branch, values)| {
+                    (
+                        vec![branch],
+                        values.into_iter().map(Value::Number).collect(),
+                    )
+                })
+                .collect(),
+        };
+        graph
+            .bake_node(
+                input,
+                &tree([
+                    (3, (0..120).map(f64::from).collect()),
+                    (9, (1000..1120).map(f64::from).collect()),
+                ]),
+            )
+            .unwrap();
+        graph
+            .bake_node(pattern, &tree([(3, vec![1.; 120]), (9, vec![1.; 120])]))
+            .unwrap();
+        let mut doc = PortProject::from_legacy(Project::new("詳細ページの先頭", graph)).unwrap();
+        doc.connect(PortRef::primary(input), source, "list")
+            .unwrap();
+        doc.connect(PortRef::primary(pattern), source, "pattern")
+            .unwrap();
+        let bytes = doc.encode().unwrap();
+        let endpoint = PortRef {
+            node: source,
+            port: nodes::multi_port::DISPATCH_A_PORT,
+        };
+        let mut view = Inspector::new(Ok(doc));
+        let ctx = egui::Context::default();
+        view.start(&ctx, vec![endpoint]);
+        let limit = Instant::now() + Duration::from_secs(5);
+        while view.job.is_some() {
+            assert!(
+                Instant::now() < limit,
+                "actual preview worker did not finish"
+            );
+            view.poll_job();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(matches!(view.results, Some(Ok(()))));
+        assert_eq!(
+            view.published[&endpoint].detail.as_ref().unwrap().branches[0]
+                .1
+                .len(),
+            120
+        );
+        view.open_detail(endpoint);
+
+        fn locate(s: &Shape, clip: Rect, label: &str) -> Option<Pos2> {
+            match s {
+                Shape::Text(text) if text.galley.text() == label => {
+                    let p = text.visual_bounding_rect().center();
+                    clip.contains(p).then_some(p)
+                }
+                Shape::Vec(items) => items.iter().find_map(|s| locate(s, clip, label)),
+                _ => None,
+            }
+        }
+        let visible = |f: &egui::FullOutput, label: &str| {
+            f.shapes
+                .iter()
+                .find_map(|s| locate(&s.shape, s.clip_rect, label))
+        };
+        let run = |v: &mut Inspector, events| {
+            ctx.run(
+                RawInput {
+                    focused: true,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1000., 740.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| v.show_detail(ctx),
+            )
+        };
+        let click = |v: &mut Inspector, label: &str| {
+            let f = run(v, vec![]);
+            let p = visible(&f, label).expect("real detail navigation control");
+            let _ = run(v, vec![Event::PointerMoved(p)]);
+            for pressed in [true, false] {
+                let _ = run(
+                    v,
+                    vec![Event::PointerButton {
+                        pos: p,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    }],
+                );
+            }
+        };
+        let scroll_to_bottom = |v: &mut Inspector, first: &str, last: &str| {
+            let f = run(v, vec![]);
+            let p = visible(&f, first).expect("value before scrolling");
+            let _ = run(v, vec![Event::PointerMoved(p)]);
+            for _ in 0..6 {
+                let _ = run(
+                    v,
+                    vec![Event::MouseWheel {
+                        unit: MouseWheelUnit::Point,
+                        delta: egui::vec2(0., -650.),
+                        modifiers: Modifiers::NONE,
+                    }],
+                );
+            }
+            let f = (0..32).fold(f, |_, _| run(v, vec![]));
+            assert!(
+                visible(&f, last).is_some(),
+                "values scrolled to actual last line"
+            );
+            assert!(visible(&f, first).is_none(), "viewport clipped first line");
+        };
+        let _ = run(&mut view, vec![]);
+        scroll_to_bottom(&mut view, "[0] 0", "[49] 49");
+        click(&mut view, "次の値");
+        let first = run(&mut view, vec![]);
+        assert_eq!(view.detail_page, 1);
+        assert!(
+            visible(&first, "[50] 50").is_some(),
+            "next page retained the old scroll offset"
+        );
+        assert!(visible(&first, "[0] 0").is_none());
+
+        scroll_to_bottom(&mut view, "[50] 50", "[99] 99");
+        click(&mut view, "次の枝");
+        let other = run(&mut view, vec![]);
+        assert_eq!((view.detail_branch, view.detail_page), (1, 0));
+        assert!(
+            visible(&other, "[0] 1000").is_some(),
+            "next branch retained the old scroll offset"
+        );
+        assert_eq!(view.document.as_ref().unwrap().encode().unwrap(), bytes);
+    }
+
+    #[test]
+    fn legacy_typed_detail_shows_path_item_indices_separately_from_branch_paths() {
+        use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape};
+
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let temp = Scratch(std::env::temp_dir().join(format!(
+            "nodes-port-path-preview-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        )));
+        fs::create_dir(&temp.0).unwrap();
+        let source_file = temp.0.join("パスの値.morph");
+
+        let mut graph = Graph::default();
+        let index_source = graph.add(NodeKind::Number, [0.; 2]).unwrap();
+        let mask = graph.add(NodeKind::Number, [0.; 2]).unwrap();
+        let make_path = graph.add(NodeKind::ConstructPath, [0.; 2]).unwrap();
+        let dispatch = graph.add(NodeKind::SetDispatch, [0.; 2]).unwrap();
+        let target = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
+        let authored = [
+            (1, vec![2, 10]),
+            (2, vec![10, 2]),
+            (10, (1..=32).collect::<Vec<_>>()),
+            (11, (1..=12).chain(std::iter::once(99)).collect::<Vec<_>>()),
+        ];
+        graph
+            .bake_node(
+                index_source,
+                &Tree {
+                    branches: authored
+                        .iter()
+                        .map(|(branch, path)| {
+                            (
+                                vec![*branch],
+                                path.iter().map(|&i| Value::Number(f64::from(i))).collect(),
+                            )
+                        })
+                        .collect(),
+                },
+            )
+            .unwrap();
+        graph
+            .bake_node(
+                mask,
+                &Tree {
+                    branches: authored
+                        .iter()
+                        .map(|(branch, _)| (vec![*branch], vec![Value::Number(1.)]))
+                        .collect(),
+                },
+            )
+            .unwrap();
+        graph.connect(index_source, make_path, "tree").unwrap();
+        graph.connect(make_path, dispatch, "list").unwrap();
+        graph.connect(mask, dispatch, "pattern").unwrap();
+        let mut doc = PortProject::from_legacy(Project::new("パスの値と枝の番号", graph)).unwrap();
+        let endpoint = PortRef {
+            node: dispatch,
+            port: DISPATCH_A_PORT,
+        };
+        doc.connect(endpoint, target, "value").unwrap();
+        let original = doc.encode().unwrap();
+        fs::write(&source_file, &original).unwrap();
+        let doc = PortProject::load_tagged(&source_file).unwrap();
+
+        // The same safe evaluator feeding the native worker really returns Path
+        // items, not text labels or the branch's name.
+        let evaluation = PortEvaluator::default()
+            .evaluate_safe(&doc, &[endpoint], &|| false)
+            .unwrap();
+        let evaluated = evaluation.outputs[&endpoint].as_ref().unwrap();
+        assert_eq!(evaluated.branches.len(), authored.len());
+        for (branch, path) in &authored {
+            assert!(matches!(
+                &evaluated.branches[&vec![*branch]][..],
+                [Value::Path(indices)] if indices == path
+            ));
+        }
+
+        let mut inspector = Inspector::new(Ok(doc));
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+        let mut frame = eframe::Frame::_new_kittest();
+        let paint = |view: &mut Inspector, frame: &mut eframe::Frame, events| {
+            ctx.run(
+                RawInput {
+                    focused: true,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1000., 740.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| eframe::App::update(view, ctx, frame),
+            )
+        };
+        fn locate(shape: &Shape, clip: Rect, label: &str) -> Option<Pos2> {
+            match shape {
+                Shape::Text(text) if text.galley.text() == label && !text.galley.elided => {
+                    let point = text.visual_bounding_rect().center();
+                    clip.contains(point).then_some(point)
+                }
+                Shape::Vec(shapes) => shapes.iter().find_map(|s| locate(s, clip, label)),
+                _ => None,
+            }
+        }
+        let visible = |output: &egui::FullOutput, label: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|s| locate(&s.shape, s.clip_rect, label))
+        };
+        let click = |view: &mut Inspector, frame: &mut eframe::Frame, label: &str| {
+            let output = paint(view, frame, vec![]);
+            let p = visible(&output, label).unwrap_or_else(|| panic!("no visible {label}"));
+            let _ = paint(view, frame, vec![Event::PointerMoved(p)]);
+            let _ = paint(
+                view,
+                frame,
+                vec![Event::PointerButton {
+                    pos: p,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                }],
+            );
+            paint(
+                view,
+                frame,
+                vec![Event::PointerButton {
+                    pos: p,
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                }],
+            )
+        };
+        let _ = paint(&mut inspector, &mut frame, vec![]);
+        let _ = click(&mut inspector, &mut frame, "結果を計算");
+        let timeout = Instant::now() + Duration::from_secs(5);
+        let result_frame = loop {
+            let output = paint(&mut inspector, &mut frame, vec![]);
+            if inspector.results.is_some() {
+                break output;
+            }
+            assert!(
+                Instant::now() < timeout,
+                "actual path preview worker did not finish"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        assert!(matches!(inspector.results, Some(Ok(()))));
+        assert_eq!(inspector.published[&endpoint].state, OutputState::Ready);
+        assert_eq!(inspector.published[&endpoint].kinds, [DataType::Path]);
+        let inline_shows_item = visible(&result_frame, "{1}  1 個  |  [パス {2;10}]").is_some();
+
+        let _ = click(&mut inspector, &mut frame, "詳細");
+        let _ = paint(&mut inspector, &mut frame, vec![]);
+        let details = paint(&mut inspector, &mut frame, vec![]);
+        assert_eq!(inspector.detail_endpoint, Some(endpoint));
+        assert!(visible(&details, "{1} · 1 個").is_some());
+        assert!(
+            visible(&details, "[0] パス {2;10}").is_some(),
+            "typed path item preview hides its indices"
+        );
+        assert!(inline_shows_item, "inline path preview hides its indices");
+
+        let _ = click(&mut inspector, &mut frame, "次の枝");
+        let second = paint(&mut inspector, &mut frame, vec![]);
+        assert!(visible(&second, "{2} · 1 個").is_some());
+        assert!(visible(&second, "[0] パス {10;2}").is_some());
+
+        let _ = click(&mut inspector, &mut frame, "次の枝");
+        let third = paint(&mut inspector, &mut frame, vec![]);
+        assert!(visible(&third, "{10} · 1 個").is_some());
+        assert!(visible(&third, "[0] パス {1;2;3;4;5;6;7;8;9;10;11;12;…}").is_some());
+        let copied = |output: &egui::FullOutput| {
+            output
+                .platform_output
+                .commands
+                .iter()
+                .filter_map(|command| {
+                    if let egui::OutputCommand::CopyText(text) = command {
+                        Some(text.clone())
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(copied(&third).is_empty(), "preview copied without consent");
+        assert!(
+            visible(&third, "パスをコピー").is_some(),
+            "long typed Path has no explicit full copy control"
+        );
+        let pressed = click(&mut inspector, &mut frame, "パスをコピー");
+        assert_eq!(
+            copied(&pressed),
+            [nodes::data_tree::path_text(&authored[2].1)]
+        );
+        let changed = click(&mut inspector, &mut frame, "次の枝");
+        assert!(
+            copied(&changed).is_empty(),
+            "changing the branch copied a value"
+        );
+        let fourth = paint(&mut inspector, &mut frame, vec![]);
+        assert!(visible(&fourth, "{11} · 1 個").is_some());
+        assert!(visible(&fourth, "[0] パス {1;2;3;4;5;6;7;8;9;10;11;12;…}").is_some());
+        let pressed = click(&mut inspector, &mut frame, "パスをコピー");
+        assert_eq!(
+            copied(&pressed),
+            [nodes::data_tree::path_text(&authored[3].1)]
+        );
+        assert!(
+            inspector.job.is_none(),
+            "clipboard command did extra evaluation"
+        );
+        assert_eq!(
+            inspector.document.as_ref().unwrap().encode().unwrap(),
+            original
+        );
+        assert_eq!(fs::read(&source_file).unwrap(), original);
+        assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn copy_metadata_has_lower_priority_than_visual_pages() {
+        let tree = Ok(Tree {
+            branches: BTreeMap::from([(
+                vec![5],
+                vec![
+                    Value::Path(vec![1; nodes::data_tree::MAX_DEPTH + 1]),
+                    Value::Path(vec![3; 13]),
+                    Value::Path(vec![7; nodes::data_tree::MAX_DEPTH]),
+                ],
+            )]),
+        });
+        let mut available = 19;
+        let mut summary = summarize_port(Some(&tree), None, &mut available);
+        let detail = summary.detail.as_mut().unwrap();
+        assert_eq!(detail.cells, 5);
+        assert_eq!(available, 14);
+        let normal = detail.branches.clone();
+        let Ok(value) = &tree else { unreachable!() };
+        keep_exact_path_values(detail, value, &mut available);
+        assert_eq!(available, 0);
+        assert_eq!(detail.exact_paths.len(), 1);
+        assert_eq!(&*detail.exact_paths[&(0, 1)], &[3; 13]);
+        assert!(!detail.exact_paths.contains_key(&(0, 0)));
+        detail.keep_exact_paths(&mut available);
+        assert!(detail.exact_paths.is_empty());
+        assert_eq!(detail.branches, normal);
+
+        // A newly calculated copy option must not force an older visual
+        // detail page out of the shared session budget.
+        let [old_id, new_id] = [1, 2].map(|port| PortRef { node: 1, port });
+        let old_tree = Ok(Tree {
+            branches: BTreeMap::from([(vec![1], vec![Value::Number(1.); DETAIL_CELLS - 7])]),
+        });
+        let new_tree = Ok(Tree {
+            branches: BTreeMap::from([(vec![2], vec![Value::Path(vec![6; 13])])]),
+        });
+        let mut remaining = DETAIL_CELLS;
+        let old = summarize_port(Some(&old_tree), None, &mut remaining);
+        let mut remaining = DETAIL_CELLS;
+        let mut new = summarize_port(Some(&new_tree), None, &mut remaining);
+        let Ok(new_values) = &new_tree else {
+            unreachable!()
+        };
+        keep_exact_path_values(new.detail.as_mut().unwrap(), new_values, &mut remaining);
+        assert!(!new.detail.as_ref().unwrap().exact_paths.is_empty());
+
+        let mut inspector = Inspector::new(Err("publication budget only".into()));
+        inspector.published.insert(old_id, old);
+        let (tx, result) = mpsc::sync_channel(1);
+        inspector.job = Some(Job {
+            requested: vec![new_id],
+            cancel: Arc::new(AtomicBool::new(false)),
+            result,
+        });
+        tx.send(Ok(BTreeMap::from([(new_id, new)]))).unwrap();
+        inspector.poll_job();
+        let old = inspector.published[&old_id]
+            .detail
+            .as_ref()
+            .expect("old visual page retained");
+        let new = inspector.published[&new_id]
+            .detail
+            .as_ref()
+            .expect("new visual page retained");
+        assert!(new.exact_paths.is_empty());
+        assert!(old.exact_paths.is_empty());
+        assert_eq!(old.cells + new.cells, DETAIL_CELLS - 2);
+    }
+
+    #[test]
+    fn replacement_counts_only_surviving_detail_pages() {
+        let make_summary = |value| {
+            let tree = Ok(Tree {
+                branches: BTreeMap::from([
+                    (vec![1], vec![Value::Number(value); 12_000]),
+                    (vec![2], vec![]),
+                    (vec![10], vec![Value::Number(10.)]),
+                ]),
+            });
+            let mut available = DETAIL_CELLS;
+            summarize_port(Some(&tree), None, &mut available)
+        };
+        let [x, y, z] = [1, 2, 3].map(|port| PortRef { node: 1, port });
+        let mut inspector = Inspector::new(Err("cache only".into()));
+        let send = |v: &mut Inspector, endpoint, value| {
+            let (tx, result) = mpsc::sync_channel(1);
+            v.job = Some(Job {
+                requested: vec![endpoint],
+                cancel: Arc::new(AtomicBool::new(false)),
+                result,
+            });
+            tx.send(Ok(BTreeMap::from([(endpoint, make_summary(value))])))
+                .unwrap();
+            v.poll_job();
+        };
+        inspector
+            .published
+            .extend([(x, make_summary(1.)), (y, make_summary(2.))]);
+        let original = detail_cost(&inspector.published);
+        send(&mut inspector, x, 3.);
+        assert_eq!(
+            detail_cost(&inspector.published),
+            original,
+            "replacement evicted detail that fits in the final budget"
+        );
+        let x_data = inspector.published[&x].detail.as_ref().unwrap();
+        let y_data = inspector.published[&y].detail.as_ref().unwrap();
+        assert_eq!(x_data.branches[0].1[0], "3");
+        assert_eq!(y_data.branches[0].1[0], "2");
+        assert_eq!(y_data.branches[1], ("{2}".into(), vec![]));
+        assert_eq!(y_data.branches[2], ("{10}".into(), vec!["10".into()]));
+
+        send(&mut inspector, z, 4.);
+        assert!(detail_cost(&inspector.published) <= DETAIL_CELLS);
+        assert!(inspector.published[&z].detail.is_some());
+        assert_eq!(inspector.published.len(), 3);
+        assert!(
+            inspector.published[&y].detail.is_none(),
+            "genuine overflow must still evict optional detail"
+        );
+    }
+
+    #[test]
     fn detail_window_keeps_endpoint_identity_and_does_not_start_a_job() {
         let mut graph = Graph::default();
         let node = graph.add(NodeKind::Point, [0.; 2]).unwrap();
@@ -2210,6 +3783,36 @@ mod inspector_tests {
             egui::Shape::Vec(v) => v.iter().find_map(|s| find(s, text)),
             _ => None,
         }
+    }
+    fn frame_text_contains(frame: &egui::FullOutput, needle: &str) -> bool {
+        fn contains(shape: &egui::Shape, needle: &str) -> bool {
+            match shape {
+                egui::Shape::Text(t) => t.galley.text().contains(needle),
+                egui::Shape::Vec(parts) => parts.iter().any(|s| contains(s, needle)),
+                _ => false,
+            }
+        }
+        frame.shapes.iter().any(|s| contains(&s.shape, needle))
+    }
+    fn shape_text_pos(shape: &egui::Shape, needle: &str) -> Option<egui::Pos2> {
+        match shape {
+            egui::Shape::Text(t) if t.galley.text().contains(needle) => {
+                Some(t.visual_bounding_rect().center())
+            }
+            egui::Shape::Vec(parts) => parts.iter().find_map(|s| shape_text_pos(s, needle)),
+            _ => None,
+        }
+    }
+    fn hover_frame(
+        view: &mut Inspector,
+        render: &mut impl FnMut(&mut Inspector, Vec<egui::Event>) -> egui::FullOutput,
+        pos: egui::Pos2,
+    ) -> egui::FullOutput {
+        let mut frame = render(view, vec![egui::Event::PointerMoved(pos)]);
+        for _ in 0..4 {
+            frame = render(view, vec![egui::Event::PointerMoved(pos)]);
+        }
+        frame
     }
     #[test]
     fn cancelled_job_cannot_publish_an_already_queued_result() {
@@ -2369,6 +3972,12 @@ mod inspector_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let now = format!(
+            "{now}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let dir = std::env::temp_dir().join(format!("nodes-port-ui-{}-{now}", std::process::id()));
         fs::create_dir(&dir).unwrap();
         struct Scratch(PathBuf);
@@ -2519,17 +4128,33 @@ mod inspector_tests {
             };
             let a_text = format!("出力 A [1] · #{dispatch} → 入力 values · #{a}");
             let b_text = format!("出力 B [2] · #{dispatch} → 入力 values · #{b}");
-            let first = if keyboard {
-                // Calculate, node-ID entry and its apply button precede
-                // the first selectable wire in ordinary tab order.
-                for _ in 0..4 {
-                    keytap(
-                        &mut inspector,
-                        &mut fw,
-                        egui::Key::Tab,
-                        egui::Modifiers::NONE,
-                    );
+            let focus_receiver = |app: &mut Inspector, fw: &mut eframe::Frame, trace: Trace| {
+                let marker = receiver_widget_key(&trace);
+                let expected = ctx
+                    .data(|data| data.get_temp::<egui::Id>(marker))
+                    .expect("receiver widget did not render");
+                for _ in 0..16 {
+                    if ctx.memory(|memo| memo.focused()) == Some(expected) {
+                        return;
+                    }
+                    keytap(app, fw, egui::Key::Tab, egui::Modifiers::NONE);
                 }
+                assert_eq!(
+                    ctx.memory(|memo| memo.focused()),
+                    Some(expected),
+                    "Tab could not focus the exact receiver {trace:?}"
+                );
+            };
+            let first = if keyboard {
+                focus_receiver(
+                    &mut inspector,
+                    &mut fw,
+                    Trace {
+                        from: a_output,
+                        to: a,
+                        input: "values".into(),
+                    },
+                );
                 keytap(
                     &mut inspector,
                     &mut fw,
@@ -2554,11 +4179,14 @@ mod inspector_tests {
             );
             assert!(has_full_text(&first, &a_text) && lookup(&first, &b_text).is_none());
             let second = if keyboard {
-                keytap(
+                focus_receiver(
                     &mut inspector,
                     &mut fw,
-                    egui::Key::Tab,
-                    egui::Modifiers::NONE,
+                    Trace {
+                        from: b_output,
+                        to: b,
+                        input: "values".into(),
+                    },
                 );
                 keytap(
                     &mut inspector,

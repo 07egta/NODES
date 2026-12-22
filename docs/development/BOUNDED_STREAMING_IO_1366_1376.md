@@ -6,11 +6,13 @@ backup, renderer, GPU compute, or automatic recovery contract is replaced.
 
 ## Contract
 
-* Ordinary v1 .morph load: bounded BufReader, existing Project type and
-  normalization/validation; same future-schema fallback. Full validated
-  graph only. Existing 8 MiB cap, no partial Project. Reader decode may be
-  slower than slice decode; do not route existing load through it until
-  parity and actual timings are confirmed.
+* Ordinary v1 .morph load: one bounded source read (at most the existing
+  8 MiB cap), existing Project type and normalization/validation; same
+  duplicate-member guard and future-schema fallback. Full validated
+  graph only, no partial Project. The source buffer avoids a second read for
+  duplicate-key validation; no extra copy of the JSON bytes is retained. Reader
+  decode may be slower than slice decode; do not route existing load through it
+  until parity and actual timings are confirmed.
 * Ordinary v1 save: existing ProjectWriter and atomic_write_after_staging;
   identical pretty JSON and newline. Byte cap, cooperative progress and cancel
   through serialization and immediately before publication. This is the
@@ -31,7 +33,8 @@ backup, renderer, GPU compute, or automatic recovery contract is replaced.
 
 Default logical input chunk 64 KiB; configurable 50 B..1 MiB. XYZ uses two
 payload buffers (2*chunk+1), STL uses one whole-record buffer <=chunk plus a
-fixed header; project reader uses one chunk. Existing atomic writer adds
+fixed header; project reader uses one source buffer up to the existing 8 MiB
+v1 cap (reads in chunk-sized steps). Existing atomic writer adds
 128 KiB; allocator overhead, decoded graph, serde scratch, OS file cache and
 filesystem allocations are not included. Default explicit source cap 8 GiB;
 v1 stays at 8 MiB. This is NOT a hard RSS guarantee. File size and mtime of

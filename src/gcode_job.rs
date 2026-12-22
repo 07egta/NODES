@@ -503,6 +503,28 @@ pub struct GcodeJob {
     pub color_changes: Vec<u32>,
 }
 
+/// Shared error for adding or checking too many filament changes.
+fn color_change_limit_error() -> String {
+    format!("色替えは {MAX_COLOR_CHANGES} 回までです。回数を減らしてください。")
+}
+
+fn origin_label(origin: Origin) -> &'static str {
+    match origin {
+        Origin::Corner => "角原点",
+        Origin::Center => "中心原点",
+    }
+}
+
+fn firmware_label(firmware: Firmware) -> &'static str {
+    match firmware {
+        Firmware::Marlin => "Marlin",
+        Firmware::Klipper => "Klipper",
+        Firmware::Prusa => "Prusa",
+        Firmware::Bambu => "Bambu Lab",
+        Firmware::RepRapFirmware => "RepRapFirmware",
+    }
+}
+
 /// Most filament changes one job may hold.
 pub const MAX_COLOR_CHANGES: usize = 256;
 
@@ -523,15 +545,180 @@ impl GcodeJob {
     }
 
     /// Adds filament changes at the start of the given layers. Layer 0 is ignored
-    /// (a change before anything is printed is just a loading step).
+    /// (a change before anything is printed is just a loading step). On error the
+    /// existing changes are left untouched.
     pub fn add_color_changes(&mut self, layers: &[u32]) -> Result<(), String> {
-        self.color_changes
-            .extend(layers.iter().copied().filter(|&l| l > 0));
-        self.color_changes.sort_unstable();
-        self.color_changes.dedup();
-        if self.color_changes.len() > MAX_COLOR_CHANGES {
+        let mut merged = self.color_changes.clone();
+        merged.extend(layers.iter().copied().filter(|&l| l > 0));
+        merged.sort_unstable();
+        merged.dedup();
+        if merged.len() > MAX_COLOR_CHANGES {
+            return Err(color_change_limit_error());
+        }
+        self.color_changes = merged;
+        Ok(())
+    }
+
+    /// Checks that `other` can be joined after `self` without changing the
+    /// meaning of its coordinates, printer commands or extrusion. Settings and
+    /// start G-code are taken from the first job, so anything that affects those
+    /// must match; purely stylistic settings may differ and are ignored.
+    pub fn ensure_join_compatible(&self, other: &GcodeJob) -> Result<(), String> {
+        let end = (other.end.mode != ScriptMode::Auto).then_some(&other.end);
+        self.ensure_join_compatible_with_end(other, end)
+    }
+
+    /// Same as `ensure_join_compatible`, with `other_end` being the end script
+    /// that actually replaces the first job's end after joining (`None` when
+    /// `other`'s end is Auto or a later job's end wins).
+    pub(crate) fn ensure_join_compatible_with_end(
+        &self,
+        other: &GcodeJob,
+        other_end: Option<&Script>,
+    ) -> Result<(), String> {
+        const EPS: f64 = 1e-9;
+        let close = |a: f64, b: f64| (a - b).abs() <= EPS;
+        let pa = &self.printer;
+        let pb = &other.printer;
+        if pa.spec.firmware != pb.spec.firmware {
             return Err(format!(
-                "色替えは {MAX_COLOR_CHANGES} 回までです。回数を減らしてください。"
+                "結合する Gコードのファームウェアが一致しません（先: {} / 後: {}）。同じファームウェアのプリンタで作った Gコードだけを結合してください。",
+                firmware_label(pa.spec.firmware),
+                firmware_label(pb.spec.firmware)
+            ));
+        }
+        if pa.origin != pb.origin {
+            let (oa, ob) = (pa.offset(), pb.offset());
+            return Err(format!(
+                "結合する Gコードの原点オフセットが一致しません（先: {}（{:.1}, {:.1}）/ 後: {}（{:.1}, {:.1}））。座標がずれるため結合できません。同じ原点設定の Gコードだけを結合してください。",
+                origin_label(pa.origin),
+                oa[0],
+                oa[1],
+                origin_label(pb.origin),
+                ob[0],
+                ob[1]
+            ));
+        }
+        if pa.spec.id != pb.spec.id {
+            return Err(format!(
+                "結合する Gコードの機種が一致しません（先: {} / 後: {}）。同じプリンタ設定で作った Gコードだけを結合してください。",
+                pa.spec.name_ja, pb.spec.name_ja
+            ));
+        }
+        if !pa.bed.iter().zip(pb.bed.iter()).all(|(a, b)| close(*a, *b)) {
+            return Err(format!(
+                "結合する Gコードのベッドの大きさが一致しません（先: {:.1}×{:.1}×{:.1} mm / 後: {:.1}×{:.1}×{:.1} mm）。同じベッド設定の Gコードだけを結合してください。",
+                pa.bed[0], pa.bed[1], pa.bed[2], pb.bed[0], pb.bed[1], pb.bed[2]
+            ));
+        }
+        if pa.heated != pb.heated {
+            return Err(
+                "結合する Gコードの加熱設定（加熱あり／なし）が一致しません。同じプリンタ設定で作った Gコードだけを結合してください。"
+                    .into(),
+            );
+        }
+        if pa.m600_confirmed != pb.m600_confirmed {
+            let needs_m600 = other.color_changes.iter().any(|&l| l < other.layer_count())
+                || other_end.is_some_and(|script| contains_m600(&script.text));
+            if needs_m600 && !pa.can_emit_m600() {
+                return Err(format!(
+                    "結合する Gコードの M600 対応確認が一致しません（先: {} / 後: {}）。後の Gコードは M600 を必要としますが、先のプリンタ設定では M600 を出力できません。同じプリンタ設定で作った Gコードだけを結合してください。",
+                    if pa.m600_confirmed {
+                        "確認済み"
+                    } else {
+                        "未確認"
+                    },
+                    if pb.m600_confirmed {
+                        "確認済み"
+                    } else {
+                        "未確認"
+                    },
+                ));
+            }
+        }
+        if pa.use_klipper_macros != pb.use_klipper_macros {
+            let a_macros = pa.use_klipper_macros && pa.spec.firmware == Firmware::Klipper;
+            let b_macros = pb.use_klipper_macros && pb.spec.firmware == Firmware::Klipper;
+            let uses_macros = other_end.is_some_and(|script| {
+                b_macros
+                    && (script.mode == ScriptMode::AutoPlus || contains_klipper_macro(&script.text))
+            });
+            if uses_macros && !a_macros {
+                return Err(
+                    "結合する Gコードの Klipper マクロ設定が一致しません（先: マクロなし / 後: マクロあり）。後の終了Gコードは PRINT_END などの Klipper マクロを使いますが、先の設定ではマクロを使いません。同じプリンタ設定で作った Gコードだけを結合してください。"
+                        .into(),
+                );
+            }
+        }
+        if !close(pa.filament_d, pb.filament_d) {
+            return Err(format!(
+                "結合する Gコードのフィラメント径が一致しません（先: {} mm / 後: {} mm）。押出量が変わるため結合できません。",
+                pa.filament_d, pb.filament_d
+            ));
+        }
+        if !close(pa.nozzle_d, pb.nozzle_d) {
+            return Err(format!(
+                "結合する Gコードのノズル径が一致しません（先: {} mm / 後: {} mm）。同じノズル設定の Gコードだけを結合してください。",
+                pa.nozzle_d, pb.nozzle_d
+            ));
+        }
+        let fa = &self.profile;
+        let fb = &other.profile;
+        if !close(fa.layer_h, fb.layer_h) {
+            return Err(format!(
+                "結合する Gコードの層の高さが一致しません（先: {} mm / 後: {} mm）。層の番号と押出量がずれるため結合できません。",
+                fa.layer_h, fb.layer_h
+            ));
+        }
+        if !close(fa.width, fb.width) {
+            return Err(format!(
+                "結合する Gコードの線幅が一致しません（先: {} mm / 後: {} mm）。押出量が変わるため結合できません。",
+                fa.width, fb.width
+            ));
+        }
+        if !close(fa.flow_pct, fb.flow_pct) {
+            return Err(format!(
+                "結合する Gコードの流量が一致しません（先: {} % / 後: {} %）。押出量が変わるため結合できません。",
+                fa.flow_pct, fb.flow_pct
+            ));
+        }
+        if !close(fa.nozzle_c, fb.nozzle_c) {
+            return Err(format!(
+                "結合する Gコードのノズル温度が一致しません（先: {} ℃ / 後: {} ℃）。加熱設定が変わるため結合できません。",
+                fa.nozzle_c, fb.nozzle_c
+            ));
+        }
+        if !close(fa.bed_c, fb.bed_c) {
+            return Err(format!(
+                "結合する Gコードのベッド温度が一致しません（先: {} ℃ / 後: {} ℃）。加熱設定が変わるため結合できません。",
+                fa.bed_c, fb.bed_c
+            ));
+        }
+        if !close(fa.max_flow_mm3_s, fb.max_flow_mm3_s) {
+            return Err(format!(
+                "結合する Gコードの最大押出流量が一致しません（先: {} mm³/s / 後: {} mm³/s）。押出量の上限が変わるため結合できません。",
+                fa.max_flow_mm3_s, fb.max_flow_mm3_s
+            ));
+        }
+        if !close(fa.fan_pct, fb.fan_pct) {
+            return Err(format!(
+                "結合する Gコードのファン設定が一致しません（先: {} % / 後: {} %）。冷却設定が変わるため結合できません。",
+                fa.fan_pct, fb.fan_pct
+            ));
+        }
+        if fa.relative_e != fb.relative_e {
+            return Err(format!(
+                "結合する Gコードの押出モード（相対 E／絶対 E）が一致しません（先: {} / 後: {}）。E の意味が変わるため結合できません。",
+                if fa.relative_e {
+                    "相対 (M83)"
+                } else {
+                    "絶対 (M82)"
+                },
+                if fb.relative_e {
+                    "相対 (M83)"
+                } else {
+                    "絶対 (M82)"
+                }
             ));
         }
         Ok(())
@@ -687,9 +874,13 @@ impl GcodeJob {
             }
             match cur {
                 None => {
-                    let above = [first[0], first[1], first[2] + 2.0];
-                    visit(&mk(Op::Travel, above, above, p.speed_travel, 0.0, true))?;
-                    visit(&mk(Op::Travel, above, first, p.speed_travel, 0.0, false))?;
+                    if p.hop_mm > 0.0 {
+                        let above = [first[0], first[1], first[2] + p.hop_mm];
+                        visit(&mk(Op::Travel, above, above, p.speed_travel, 0.0, true))?;
+                        visit(&mk(Op::Travel, above, first, p.speed_travel, 0.0, false))?;
+                    } else {
+                        visit(&mk(Op::Travel, first, first, p.speed_travel, 0.0, false))?;
+                    }
                 }
                 Some(c) => {
                     let d = dist3(c, first);
@@ -878,18 +1069,7 @@ impl GcodeJob {
                 let (Some(&a), Some(&b)) = (path.pts.get(i), path.pts.get((i + 1) % n)) else {
                     continue;
                 };
-                let steps = ((dist3(a, b) / WALL_SAMPLE_MM).ceil() as usize).max(1);
-                for s in 0..=steps {
-                    let t = s as f64 / steps as f64;
-                    let x = a[0] + (b[0] - a[0]) * t;
-                    let y = a[1] + (b[1] - a[1]) * t;
-                    let z = a[2] + (b[2] - a[2]) * t;
-                    let entry = grid.entry(cell(x, y)).or_insert(f64::NEG_INFINITY);
-                    if z > *entry {
-                        *entry = z;
-                    }
-                }
-                if grid.len() > MAX_GRID_CELLS {
+                if !mark_segment(&mut grid, a, b) {
                     return Ok(None);
                 }
             }
@@ -898,23 +1078,172 @@ impl GcodeJob {
     }
 }
 
-/// True when a straight travel passes over a printed wall at about its own height.
-/// Samples near both ends are ignored, as in the safety check.
-fn crosses_wall(grid: &WallGrid, from: [f64; 3], to: [f64; 3]) -> bool {
-    let len = dist3(from, to);
-    let steps = ((len / TRAVEL_SAMPLE_MM).ceil().min(MAX_TRAVEL_SAMPLES) as usize).max(1);
-    for i in 1..steps {
-        let t = i as f64 / steps as f64;
-        let x = from[0] + (to[0] - from[0]) * t;
-        let y = from[1] + (to[1] - from[1]) * t;
-        let z = from[2] + (to[2] - from[2]) * t;
-        let near_end = (x - to[0]).hypot(y - to[1]) < 1.5 * GRID_CELL_MM
-            || (x - from[0]).hypot(y - from[1]) < 1.5 * GRID_CELL_MM;
-        if !near_end && grid.get(&cell(x, y)).is_some_and(|top| *top >= z - 0.05) {
+/// Visit every grid cell the XY segment passes through, with the parameter range
+/// `[t0, t1]` spent in that cell. Cells are found by grid traversal, not sampling, so a
+/// short diagonal crossing cannot skip a cell. Returns false if `limit` cells are exceeded.
+fn for_segment_cells(
+    from: [f64; 2],
+    to: [f64; 2],
+    limit: usize,
+    mut visit: impl FnMut((i32, i32), f64, f64) -> bool,
+) -> bool {
+    if !from
+        .iter()
+        .chain(to.iter())
+        .all(|v| v.is_finite() && v.abs() < 1e7)
+    {
+        return true;
+    }
+    let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
+    let mut cx = cell_axis(from[0]);
+    let mut cy = cell_axis(from[1]);
+    let (mut sx, mut sy) = (0, 0);
+    let (mut tx, mut ty) = (f64::INFINITY, f64::INFINITY);
+    if dx > 0.0 {
+        sx = 1;
+        tx = ((f64::from(cx) + 1.0) * GRID_CELL_MM - from[0]) / dx;
+    } else if dx < 0.0 {
+        sx = -1;
+        tx = (f64::from(cx) * GRID_CELL_MM - from[0]) / dx;
+    }
+    if dy > 0.0 {
+        sy = 1;
+        ty = ((f64::from(cy) + 1.0) * GRID_CELL_MM - from[1]) / dy;
+    } else if dy < 0.0 {
+        sy = -1;
+        ty = (f64::from(cy) * GRID_CELL_MM - from[1]) / dy;
+    }
+    let mut t0 = 0.0;
+    let mut visited = 0usize;
+    loop {
+        let next = tx.min(ty);
+        let t1 = next.clamp(t0, 1.0);
+        visited += 1;
+        if visited > limit {
+            return false;
+        }
+        if !visit((cx, cy), t0, t1) {
+            return true;
+        }
+        if next >= 1.0 {
+            break;
+        }
+        let corner = tx.is_finite()
+            && ty.is_finite()
+            && (tx - ty).abs() <= GRID_CORNER_T_EPS * tx.abs().max(ty.abs()).max(1.0);
+        if corner {
+            // The segment passes through a grid corner, up to accumulation rounding.
+            // Include both side cells so a wall and a travel crossing the same corner
+            // share a cell, even when their exact paths differ by rounding error.
+            let (lo, hi) = if tx <= ty { (tx, ty) } else { (ty, tx) };
+            for key in [(cx.saturating_add(sx), cy), (cx, cy.saturating_add(sy))] {
+                visited += 1;
+                if visited > limit {
+                    return false;
+                }
+                if !visit(key, lo, hi) {
+                    return true;
+                }
+            }
+            t0 = hi;
+            cx = cx.saturating_add(sx);
+            cy = cy.saturating_add(sy);
+            tx += GRID_CELL_MM / dx.abs();
+            ty += GRID_CELL_MM / dy.abs();
+        } else if tx < ty {
+            t0 = next;
+            cx = cx.saturating_add(sx);
+            tx += GRID_CELL_MM / dx.abs();
+        } else {
+            t0 = next;
+            cy = cy.saturating_add(sy);
+            ty += GRID_CELL_MM / dy.abs();
+        }
+    }
+    let end = cell(to[0], to[1]);
+    if (cx, cy) != end {
+        visited += 1;
+        if visited > limit {
+            return false;
+        }
+        if !visit(end, 1.0, 1.0) {
             return true;
         }
     }
-    false
+    true
+}
+
+/// Register every cell a printed segment passes through with its highest Z there.
+/// Returns false when the grid grows past `MAX_GRID_CELLS`.
+fn mark_segment(grid: &mut WallGrid, from: [f64; 3], to: [f64; 3]) -> bool {
+    if !from
+        .iter()
+        .chain(to.iter())
+        .all(|v| v.is_finite() && v.abs() < 1e7)
+    {
+        return true;
+    }
+    let dz = to[2] - from[2];
+    let mut full = false;
+    let walked = for_segment_cells(
+        [from[0], from[1]],
+        [to[0], to[1]],
+        MAX_GRID_CELLS,
+        |key, t0, t1| {
+            let z = (from[2] + dz * t0).max(from[2] + dz * t1);
+            let entry = grid.entry(key).or_insert(f64::NEG_INFINITY);
+            if z > *entry {
+                *entry = z;
+            }
+            if grid.len() > MAX_GRID_CELLS {
+                full = true;
+            }
+            !full
+        },
+    );
+    walked && !full
+}
+
+/// True when a straight travel passes over a printed wall at about its own height.
+/// The start and end 3 mm of the travel are ignored, in both the walk and the check.
+fn crosses_wall(grid: &WallGrid, from: [f64; 3], to: [f64; 3]) -> bool {
+    if grid.is_empty()
+        || !from
+            .iter()
+            .chain(to.iter())
+            .all(|v| v.is_finite() && v.abs() < 1e7)
+    {
+        return false;
+    }
+    let xy = (to[0] - from[0]).hypot(to[1] - from[1]);
+    let margin = 1.5 * GRID_CELL_MM;
+    if xy < 2.0 * margin {
+        return false;
+    }
+    let t_in = margin / xy;
+    let t_out = 1.0 - t_in;
+    let dz = to[2] - from[2];
+    let mut hit = false;
+    let complete = for_segment_cells(
+        [from[0], from[1]],
+        [to[0], to[1]],
+        MAX_TRAVEL_CELLS,
+        |key, t0, t1| {
+            let a = t0.max(t_in);
+            let b = t1.min(t_out);
+            if a > b {
+                return true;
+            }
+            let z = (from[2] + dz * a).min(from[2] + dz * b);
+            if grid.get(&key).is_some_and(|top| *top >= z - 0.05) {
+                hit = true;
+                return false;
+            }
+            true
+        },
+    );
+    // A travel too long to walk exhaustively is treated conservatively as crossing.
+    hit || !complete
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1078,19 +1407,19 @@ pub fn gradient_layers(from: u32, to: u32, count: u32) -> Result<Vec<u32>, Strin
 
 const GRID_CELL_MM: f64 = 2.0;
 const MAX_GRID_CELLS: usize = 2_000_000;
-/// Samples per travel move when testing whether it crosses printed material.
-const MAX_TRAVEL_SAMPLES: f64 = 4096.0;
-/// Spacing of the wall samples and of the travel samples, mm.
-const WALL_SAMPLE_MM: f64 = 0.5;
-const TRAVEL_SAMPLE_MM: f64 = 0.25;
+/// Maximum grid cells one travel check may visit.
+const MAX_TRAVEL_CELLS: usize = 4096;
+/// Crossing-time tolerance for treating two axis crossings as one grid corner.
+const GRID_CORNER_T_EPS: f64 = 1e-9;
 /// Highest printed outer or inner wall height per grid cell.
 type WallGrid = HashMap<(i32, i32), f64>;
 
+fn cell_axis(v: f64) -> i32 {
+    (v / GRID_CELL_MM).floor().clamp(-1e9, 1e9) as i32
+}
+
 fn cell(x: f64, y: f64) -> (i32, i32) {
-    (
-        (x / GRID_CELL_MM).floor().clamp(-1e9, 1e9) as i32,
-        (y / GRID_CELL_MM).floor().clamp(-1e9, 1e9) as i32,
-    )
+    (cell_axis(x), cell_axis(y))
 }
 
 impl GcodeJob {
@@ -1104,6 +1433,9 @@ impl GcodeJob {
             return Err(STOPPED.into());
         }
         self.check_limits()?;
+        if self.color_changes.len() > MAX_COLOR_CHANGES {
+            push(true, color_change_limit_error());
+        }
         if self.paths.is_empty() {
             push(
                 true,
@@ -1288,7 +1620,7 @@ impl GcodeJob {
         }
 
         // Travel through printed area, and steep slopes.
-        let mut printed: HashMap<(i32, i32), f64> = HashMap::new();
+        let mut printed: WallGrid = HashMap::new();
         let mut cells_full = false;
         let mut crossings: HashMap<u32, usize> = HashMap::new();
         let mut steep = 0usize;
@@ -1317,50 +1649,12 @@ impl GcodeJob {
                         steep += 1;
                         first_steep.get_or_insert((m.layer, m.to));
                     }
-                    if !cells_full {
-                        for t in [0.0, 0.5, 1.0] {
-                            let x = m.from[0] + (m.to[0] - m.from[0]) * t;
-                            let y = m.from[1] + (m.to[1] - m.from[1]) * t;
-                            let z = m.from[2] + (m.to[2] - m.from[2]) * t;
-                            let entry = printed.entry(cell(x, y)).or_insert(f64::NEG_INFINITY);
-                            if z > *entry {
-                                *entry = z;
-                            }
-                        }
-                        if printed.len() > MAX_GRID_CELLS {
-                            cells_full = true;
-                        }
+                    if !cells_full && !mark_segment(&mut printed, m.from, m.to) {
+                        cells_full = true;
                     }
                 }
-                Op::Travel if !m.hop => {
-                    let len = dist3(m.from, m.to);
-                    if len > 2.0 * GRID_CELL_MM {
-                        // Cap the sample count so a very long or non-finite travel
-                        // cannot run unbounded, and poll cancel while sampling.
-                        let steps = len.ceil().min(MAX_TRAVEL_SAMPLES) as usize;
-                        let mut hit = false;
-                        for i in 1..steps {
-                            if i.is_multiple_of(CANCEL_EVERY) && cancel() {
-                                return Err(STOPPED.into());
-                            }
-                            let t = i as f64 / steps as f64;
-                            let x = m.from[0] + (m.to[0] - m.from[0]) * t;
-                            let y = m.from[1] + (m.to[1] - m.from[1]) * t;
-                            let z = m.from[2] + (m.to[2] - m.from[2]) * t;
-                            let near_end = (x - m.to[0]).hypot(y - m.to[1]) < 1.5 * GRID_CELL_MM
-                                || (x - m.from[0]).hypot(y - m.from[1]) < 1.5 * GRID_CELL_MM;
-                            if near_end {
-                                continue;
-                            }
-                            if printed.get(&cell(x, y)).is_some_and(|top| *top >= z - 0.05) {
-                                hit = true;
-                                break;
-                            }
-                        }
-                        if hit {
-                            *crossings.entry(m.layer).or_insert(0) += 1;
-                        }
-                    }
+                Op::Travel if !m.hop && crosses_wall(&printed, m.from, m.to) => {
+                    *crossings.entry(m.layer).or_insert(0) += 1;
                 }
                 _ => {}
             }
@@ -1540,6 +1834,46 @@ pub(crate) fn contains_m600(text: &str) -> bool {
     })
 }
 
+/// Detect explicit Klipper PRINT_START / PRINT_END macro commands, ignoring comments.
+pub(crate) fn contains_klipper_macro(text: &str) -> bool {
+    text.split(['\r', '\n']).any(|line| {
+        let mut comment_depth = 0usize;
+        let bytes = line.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if b == b';' && comment_depth == 0 {
+                break;
+            }
+            if b == b'(' {
+                comment_depth = comment_depth.saturating_add(1);
+                i += 1;
+                continue;
+            }
+            if b == b')' {
+                comment_depth = comment_depth.saturating_sub(1);
+                i += 1;
+                continue;
+            }
+            if comment_depth == 0 && (b.is_ascii_alphanumeric() || b == b'_') {
+                let start = i;
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                let word = &line[start..i];
+                if word.eq_ignore_ascii_case("PRINT_START")
+                    || word.eq_ignore_ascii_case("PRINT_END")
+                {
+                    return true;
+                }
+                continue;
+            }
+            i += 1;
+        }
+        false
+    })
+}
+
 pub fn validate_script(text: &str) -> Result<(), String> {
     if text.len() > MAX_SCRIPT_BYTES {
         return Err(format!(
@@ -1683,10 +2017,9 @@ impl Body<'_> {
             }
             return Ok(());
         }
-        let mut pts: Vec<[f64; 3]> = Vec::with_capacity(run.len() + 1);
-        pts.push(run[0].from);
-        pts.extend(run.iter().map(|m| m.to));
-        for piece in fit_arcs(&pts, tol) {
+        let pieces = run_pieces(&run, tol);
+        let pts = run_points(&run);
+        for piece in pieces {
             match piece {
                 Piece::Line(k) => {
                     if let Some(m) = run.get(k) {
@@ -1734,11 +2067,24 @@ impl Body<'_> {
         let (Some(first), Some(end)) = (segs.first(), segs.last()) else {
             return Ok(());
         };
+        let (radius, sweep) =
+            arc_geometry([start[0], start[1]], [end.to[0], end.to[1]], center, ccw)
+                .ok_or_else(|| "円弧の形状を計算できません。".to_string())?;
+        let chord_sum: f64 = segs.iter().map(|m| dist3(m.from, m.to)).sum();
+        let planned_e: f64 = segs.iter().map(|m| m.e).sum();
+        let rate = if chord_sum > 1e-12 {
+            planned_e / chord_sum
+        } else {
+            self.job.e_per_mm()
+        };
+        let e_arc = radius * sweep * rate;
+        if !e_arc.is_finite() {
+            return Err("円弧の押出量が有限ではありません。".into());
+        }
         let relative = self.job.profile.relative_e;
-        let e_sum: f64 = segs.iter().map(|m| m.e).sum();
         self.top_z = self.top_z.max(end.to[2]);
-        self.e_abs += e_sum;
-        let e = if relative { e_sum } else { self.e_abs };
+        self.e_abs += e_arc;
+        let e = if relative { e_arc } else { self.e_abs };
         let mut words = vec![if ccw { "G3" } else { "G2" }.to_string()];
         words.extend(self.axis_words(end.to));
         words.push(format!(
@@ -2144,6 +2490,35 @@ pub fn subdivide(
     Ok(out)
 }
 
+/// Valid parameter ranges for the path transforms below. The node input clamps in
+/// `gcode_nodes.rs` use the same constants, so the UI and the checks stay in sync.
+pub const SPLIT_MAX_LEN_RANGE: (f64, f64) = (1.0, 1000.0);
+pub const SPLIT_CORNER_RANGE_DEG: (f64, f64) = (0.0, 179.0);
+pub const NONPLANAR_MODE_MAX: u8 = 3;
+pub const NONPLANAR_AMPLITUDE_RANGE_MM: (f64, f64) = (0.0, 20.0);
+pub const NONPLANAR_WAVELENGTH_RANGE_MM: (f64, f64) = (1.0, 1000.0);
+pub const NONPLANAR_PHASE_RANGE_DEG: (f64, f64) = (-360.0, 360.0);
+pub const NONPLANAR_LAYER_MAX: u32 = 3000;
+pub const TEXTURE_MODE_MAX: u8 = 2;
+pub const TEXTURE_AMPLITUDE_RANGE_MM: (f64, f64) = (0.0, 20.0);
+pub const TEXTURE_WAVELENGTH_RANGE_MM: (f64, f64) = (1.0, 200.0);
+pub const TEXTURE_Z_WAVELENGTH_RANGE_MM: (f64, f64) = (0.0, 500.0);
+pub const TEXTURE_TWIST_RANGE_DEG: (f64, f64) = (-360.0, 360.0);
+
+fn check_range(label: &str, value: f64, (lo, hi): (f64, f64), unit: &str) -> Result<(), String> {
+    if !value.is_finite() {
+        return Err(format!(
+            "{label}は有限の数値で指定してください（{lo}〜{hi} {unit} の範囲）。"
+        ));
+    }
+    if !in_range(value, lo, hi) {
+        return Err(format!(
+            "{label}は {lo}〜{hi} {unit} の範囲で指定してください。"
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Nonplanar {
     /// 0 = wave along X, 1 = along Y, 2 = concentric, 3 = egg crate.
@@ -2153,6 +2528,46 @@ pub struct Nonplanar {
     pub phase_deg: f64,
     pub start_layer: u32,
     pub fade_layers: u32,
+}
+
+impl Nonplanar {
+    /// Reject values outside the documented ranges before any path is changed.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.mode > NONPLANAR_MODE_MAX {
+            return Err(format!(
+                "ノンプラナーのモードは 0〜{NONPLANAR_MODE_MAX} で指定してください。"
+            ));
+        }
+        check_range(
+            "ノンプラナーの振幅",
+            self.amplitude,
+            NONPLANAR_AMPLITUDE_RANGE_MM,
+            "mm",
+        )?;
+        check_range(
+            "ノンプラナーの波長",
+            self.wavelength,
+            NONPLANAR_WAVELENGTH_RANGE_MM,
+            "mm",
+        )?;
+        check_range(
+            "ノンプラナーの位相",
+            self.phase_deg,
+            NONPLANAR_PHASE_RANGE_DEG,
+            "度",
+        )?;
+        if self.start_layer > NONPLANAR_LAYER_MAX {
+            return Err(format!(
+                "ノンプラナーの開始する層は 0〜{NONPLANAR_LAYER_MAX} で指定してください。"
+            ));
+        }
+        if !(1..=NONPLANAR_LAYER_MAX).contains(&self.fade_layers) {
+            return Err(format!(
+                "ノンプラナーのフェード層数は 1〜{NONPLANAR_LAYER_MAX} で指定してください。"
+            ));
+        }
+        Ok(())
+    }
 }
 
 fn wave_value(mode: u8, x: f64, y: f64, c: [f64; 2], wl: f64, phase: f64) -> f64 {
@@ -2183,9 +2598,7 @@ impl GcodeJob {
         np: Nonplanar,
         cancel: &dyn Fn() -> bool,
     ) -> Result<(), String> {
-        if !(np.amplitude.is_finite() && np.wavelength.is_finite() && np.wavelength > 0.5) {
-            return Err("ノンプラナーの振幅または波長が無効です。".into());
-        }
+        np.validate()?;
         let (low, high) = bounds_xy(&self.paths).ok_or("経路がありません。")?;
         let centre = [(low[0] + high[0]) / 2.0, (low[1] + high[1]) / 2.0];
         let step = (np.wavelength / 8.0).clamp(0.2, 1.0);
@@ -2217,9 +2630,8 @@ impl GcodeJob {
         corner_deg: f64,
         cancel: &dyn Fn() -> bool,
     ) -> Result<(), String> {
-        if !(max_len.is_finite() && max_len >= 1.0) {
-            return Err("分割の長さは 1 mm 以上にしてください。".into());
-        }
+        check_range("分割の最大長", max_len, SPLIT_MAX_LEN_RANGE, "mm")?;
+        check_range("角で分ける角度", corner_deg, SPLIT_CORNER_RANGE_DEG, "度")?;
         let cos_limit = corner_deg.to_radians().cos();
         let mut out: Vec<PathSeg> = Vec::with_capacity(self.paths.len());
         let mut total = 0usize;
@@ -2421,6 +2833,42 @@ pub struct Texture {
     pub twist_deg: f64,
 }
 
+impl Texture {
+    /// Reject values outside the documented ranges before any path is changed.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.mode > TEXTURE_MODE_MAX {
+            return Err(format!(
+                "テクスチャのモードは 0〜{TEXTURE_MODE_MAX} で指定してください。"
+            ));
+        }
+        check_range(
+            "テクスチャの振幅",
+            self.amplitude,
+            TEXTURE_AMPLITUDE_RANGE_MM,
+            "mm",
+        )?;
+        check_range(
+            "テクスチャの波長",
+            self.wavelength,
+            TEXTURE_WAVELENGTH_RANGE_MM,
+            "mm",
+        )?;
+        check_range(
+            "テクスチャの縦の波長",
+            self.z_wavelength,
+            TEXTURE_Z_WAVELENGTH_RANGE_MM,
+            "mm",
+        )?;
+        check_range(
+            "テクスチャの層ごとのねじり",
+            self.twist_deg,
+            TEXTURE_TWIST_RANGE_DEG,
+            "度",
+        )?;
+        Ok(())
+    }
+}
+
 fn shape(mode: u8, phase: f64) -> f64 {
     let t = phase / (2.0 * PI);
     let frac = t - t.floor();
@@ -2436,9 +2884,7 @@ impl GcodeJob {
     /// Works on outer, inner and spiral paths. Contour paths must be oriented
     /// counter-clockwise for outer loops (the contour node does that).
     pub fn apply_texture(&mut self, tx: Texture, cancel: &dyn Fn() -> bool) -> Result<(), String> {
-        if !(tx.amplitude.is_finite() && tx.wavelength.is_finite() && tx.wavelength >= 0.5) {
-            return Err("テクスチャの振幅または波長が無効です。".into());
-        }
+        tx.validate()?;
         let step = (tx.wavelength / 10.0).clamp(0.2, 1.0);
         let mut budget = MAX_POINTS.saturating_sub(self.point_count());
         for (i, path) in self.paths.iter_mut().enumerate() {
@@ -2561,7 +3007,7 @@ fn in_range(v: f64, lo: f64, hi: f64) -> bool {
 // ---------------------------------------------------------------------------
 
 /// Fewest segments that may become one arc. Shorter runs stay lines.
-const MIN_ARC_SEGMENTS: usize = 3;
+pub(crate) const MIN_ARC_SEGMENTS: usize = 3;
 /// Most segments one arc may cover.
 const MAX_ARC_SEGMENTS: usize = 64;
 /// Larger radii are nearly straight; lines are kept there.
@@ -2583,9 +3029,56 @@ pub(crate) enum Piece {
     },
 }
 
+/// Radius and positive sweep angle (radians) from `start` to `end` around `center`
+/// in the given direction. Equal start and end points mean a full circle (2π), as in
+/// G-code. Returns `None` for a zero or non-finite radius.
+pub(crate) fn arc_geometry(
+    start: [f64; 2],
+    end: [f64; 2],
+    center: [f64; 2],
+    ccw: bool,
+) -> Option<(f64, f64)> {
+    let radius = (start[0] - center[0]).hypot(start[1] - center[1]);
+    let end_radius = (end[0] - center[0]).hypot(end[1] - center[1]);
+    if !radius.is_finite() || !end_radius.is_finite() || radius <= 1e-9 || end_radius <= 1e-9 {
+        return None;
+    }
+    let sweep = if (end[0] - start[0]).hypot(end[1] - start[1]) <= 1e-12 {
+        2.0 * PI
+    } else {
+        let t0 = (start[1] - center[1]).atan2(start[0] - center[0]);
+        let t1 = (end[1] - center[1]).atan2(end[0] - center[0]);
+        if ccw {
+            (t1 - t0).rem_euclid(2.0 * PI)
+        } else {
+            (t0 - t1).rem_euclid(2.0 * PI)
+        }
+    };
+    (sweep.is_finite() && sweep > 0.0).then_some((radius, sweep))
+}
+
+/// Points of a held print run: its start followed by every move's end.
+pub(crate) fn run_points(run: &[Move]) -> Vec<[f64; 3]> {
+    let mut pts = Vec::with_capacity(run.len() + 1);
+    if let Some(first) = run.first() {
+        pts.push(first.from);
+        pts.extend(run.iter().map(|m| m.to));
+    }
+    pts
+}
+
+/// Pieces emitted for a held print run. With arcs off, or for too short a run,
+/// every move stays one line.
+pub(crate) fn run_pieces(run: &[Move], tol: f64) -> Vec<Piece> {
+    if tol <= 0.0 || run.len() < MIN_ARC_SEGMENTS {
+        return (0..run.len()).map(Piece::Line).collect();
+    }
+    fit_arcs(&run_points(run), tol)
+}
+
 /// Greedy arc fitting over a polyline `pts` (segment k runs from `pts[k]` to `pts[k+1]`).
-/// Every point an arc covers lies within `tol` of its circle, and the arc keeps the
-/// polyline's direction of travel.
+/// Every point an arc covers lies within `tol` of its circle, every chord stays within
+/// `tol` of the arc, and the arc keeps the polyline's direction of travel.
 pub(crate) fn fit_arcs(pts: &[[f64; 3]], tol: f64) -> Vec<Piece> {
     let segments = pts.len().saturating_sub(1);
     let mut out = Vec::new();
@@ -2642,7 +3135,7 @@ fn arc_through(window: &[[f64; 3]], tol: f64) -> Option<(bool, [f64; 2])> {
     let ux = (a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / d;
     let uy = (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / d;
     let r = (ax - ux).hypot(ay - uy);
-    if !r.is_finite() || r > MAX_ARC_RADIUS_MM {
+    if !r.is_finite() || r <= 1e-9 || r > MAX_ARC_RADIUS_MM {
         return None;
     }
     let ccw = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax) > 0.0;
@@ -2666,6 +3159,38 @@ fn arc_through(window: &[[f64; 3]], tol: f64) -> Option<(bool, [f64; 2])> {
     }
     if prev <= 0.0 || prev >= 2.0 * PI - 1e-6 {
         return None;
+    }
+    // Being on the circle is not enough: a straight chord between two vertices
+    // cuts across the circle. For a chord sweeping at most half a turn, the
+    // largest gap to the swept arc is the sagitta `r - closest`. For a chord
+    // sweeping more than half a turn the chord stays on the minor side while the
+    // arc goes the long way round, so the largest gap is `r + closest`.
+    for pair in window.windows(2) {
+        let (Some(p), Some(q)) = (pair.first(), pair.get(1)) else {
+            return None;
+        };
+        let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
+        let (tp, tq) = (angle(p), angle(q));
+        let sweep = if ccw {
+            (tq - tp).rem_euclid(2.0 * PI)
+        } else {
+            (tp - tq).rem_euclid(2.0 * PI)
+        };
+        let len2 = dx * dx + dy * dy;
+        let closest = if len2 > 1e-24 {
+            let t = (((ux - p[0]) * dx + (uy - p[1]) * dy) / len2).clamp(0.0, 1.0);
+            (p[0] + t * dx - ux).hypot(p[1] + t * dy - uy)
+        } else {
+            (p[0] - ux).hypot(p[1] - uy)
+        };
+        let gap = if sweep > PI {
+            r + closest
+        } else {
+            (r - closest).abs()
+        };
+        if gap > tol + 1e-9 {
+            return None;
+        }
     }
     Some((ccw, [ux, uy]))
 }
@@ -2801,6 +3326,16 @@ mod tests {
         job
     }
 
+    fn line_seg(x0: f64, y0: f64, x1: f64, y1: f64, z: f64) -> PathSeg {
+        PathSeg {
+            pts: vec![[x0, y0, z], [x1, y1, z]],
+            kind: PathKind::Outer,
+            layer: 0,
+            rank: 0,
+            closed: false,
+        }
+    }
+
     #[test]
     fn gradient_layers_are_even_and_include_both_ends() {
         assert_eq!(
@@ -2881,6 +3416,59 @@ mod tests {
                 .iter()
                 .any(|n| !n.error && n.text.contains("色替え"))
         );
+    }
+
+    #[test]
+    fn add_color_changes_is_transactional_when_over_the_limit() {
+        let mut job = job_with(vec![square(0.2, 0, PathKind::Outer)]);
+        job.add_color_changes(&[2, 4]).unwrap();
+        let before = job.color_changes.clone();
+        let too_many: Vec<u32> = (10..(10 + MAX_COLOR_CHANGES as u32 + 1)).collect();
+        let err = job.add_color_changes(&too_many).unwrap_err();
+        assert!(err.contains("256") && err.contains("色替え"), "{err}");
+        assert_eq!(job.color_changes, before);
+        // A reversed batch that sorts and dedups to the same oversized result also
+        // leaves the existing changes untouched.
+        let mut descending = too_many;
+        descending.reverse();
+        assert!(job.add_color_changes(&descending).is_err());
+        assert_eq!(job.color_changes, before);
+    }
+
+    #[test]
+    fn add_color_changes_accepts_exactly_the_limit_and_rejects_one_more() {
+        let mut job = job_with(vec![square(0.2, 0, PathKind::Outer)]);
+        let mut layers: Vec<u32> = vec![0, 1, 1];
+        layers.extend(2..=(MAX_COLOR_CHANGES as u32));
+        // Layer 0 is ignored and duplicate 1 collapses: exactly MAX_COLOR_CHANGES remain.
+        job.add_color_changes(&layers).unwrap();
+        assert_eq!(job.color_changes.len(), MAX_COLOR_CHANGES);
+        assert_eq!(job.color_changes.first().copied(), Some(1));
+        assert_eq!(
+            job.color_changes.last().copied(),
+            Some(MAX_COLOR_CHANGES as u32)
+        );
+        let before = job.color_changes.clone();
+        let err = job
+            .add_color_changes(&[MAX_COLOR_CHANGES as u32 + 1])
+            .unwrap_err();
+        assert!(err.contains("256") && err.contains("色替え"), "{err}");
+        assert_eq!(job.color_changes, before);
+    }
+
+    #[test]
+    fn check_and_render_report_color_changes_over_the_limit() {
+        let mut job = job_with(vec![square(0.2, 0, PathKind::Outer)]);
+        job.color_changes = (1..=(MAX_COLOR_CHANGES as u32 + 1)).collect();
+        let issues = job.check(&never).unwrap();
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.error && i.text.contains("色替え") && i.text.contains("256")),
+            "{issues:?}"
+        );
+        let err = job.render(&never).unwrap_err();
+        assert!(err.contains("色替え") && err.contains("256"), "{err}");
     }
 
     #[test]
@@ -3075,6 +3663,164 @@ mod tests {
     }
 
     #[test]
+    fn safety_flags_travel_across_wall_away_from_midpoint() {
+        // The wall passes through x = 50, which the old three-point registration missed.
+        let mut job = job_with(vec![
+            line_seg(20.0, 40.0, 60.0, 40.0, 0.2),
+            line_seg(50.0, 10.0, 50.0, 20.0, 0.2),
+            line_seg(50.0, 60.0, 50.0, 70.0, 0.2),
+        ]);
+        let issues = job.check(&never).unwrap();
+        assert!(
+            issues.iter().any(|i| i.text.contains("横切る")),
+            "{issues:?}"
+        );
+        job.profile.hop_mm = 1.0;
+        let issues = job.check(&never).unwrap();
+        assert!(
+            !issues.iter().any(|i| i.text.contains("横切る")),
+            "{issues:?}"
+        );
+    }
+
+    #[test]
+    fn safety_flags_travel_across_long_oblique_wall() {
+        let wall = line_seg(12.0, 14.0, 154.0, 86.0, 0.2);
+        let below = line_seg(101.0, 10.0, 101.0, 20.0, 0.2);
+        let above = line_seg(101.0, 120.0, 101.0, 130.0, 0.2);
+        let job = job_with(vec![wall.clone(), below, above]);
+        let issues = job.check(&never).unwrap();
+        assert!(
+            issues.iter().any(|i| i.text.contains("横切る")),
+            "{issues:?}"
+        );
+
+        let job = job_with(vec![wall]);
+        let grid = job.wall_grid(&never).unwrap().unwrap();
+        // x = 73 and x = 101 cross the wall away from its midpoint and grid corners.
+        assert!(crosses_wall(&grid, [73.0, 20.0, 0.2], [73.0, 80.0, 0.2]));
+        assert!(crosses_wall(&grid, [101.0, 20.0, 0.2], [101.0, 120.0, 0.2]));
+        // Above the wall, before the wall ends in x, or stopping short does not cross.
+        assert!(!crosses_wall(&grid, [73.0, 20.0, 0.4], [73.0, 80.0, 0.4]));
+        assert!(!crosses_wall(&grid, [5.0, 20.0, 0.2], [5.0, 80.0, 0.2]));
+        assert!(!crosses_wall(&grid, [50.0, 10.0, 0.2], [50.0, 30.0, 0.2]));
+    }
+
+    #[test]
+    fn safety_flags_travel_crossing_wall_at_grid_corner() {
+        // Two diagonals meeting at (40, 40), a corner of the 2 mm grid.
+        let job = job_with(vec![
+            line_seg(30.0, 30.0, 50.0, 50.0, 0.2),
+            line_seg(20.0, 50.0, 30.0, 50.0, 0.2),
+            line_seg(50.0, 30.0, 60.0, 30.0, 0.2),
+        ]);
+        let issues = job.check(&never).unwrap();
+        assert!(
+            issues.iter().any(|i| i.text.contains("横切る")),
+            "{issues:?}"
+        );
+    }
+
+    #[test]
+    fn safety_flags_audit_travel_through_grid_corner_wall_end() {
+        // Audit repro: the wall ends at (100, 100), a 2 mm grid corner, and the
+        // travel crosses that corner outside the 3 mm end margin.
+        let job = job_with(vec![line_seg(100.0, 100.0, 160.0, 160.0, 0.2)]);
+        let grid = job.wall_grid(&never).unwrap().unwrap();
+        assert!(grid.contains_key(&(50, 50)));
+        assert!(crosses_wall(&grid, [90.0, 120.0, 0.2], [110.0, 80.0, 0.2]));
+        assert!(crosses_wall(&grid, [110.0, 80.0, 0.2], [90.0, 120.0, 0.2]));
+        // Perpendicular crossing through the same corner from both directions.
+        assert!(crosses_wall(&grid, [110.0, 90.0, 0.2], [90.0, 110.0, 0.2]));
+        assert!(crosses_wall(&grid, [90.0, 110.0, 0.2], [110.0, 90.0, 0.2]));
+        // Passing above the wall still does not count as a crossing.
+        assert!(!crosses_wall(&grid, [90.0, 120.0, 0.4], [110.0, 80.0, 0.4]));
+    }
+
+    #[test]
+    fn safety_flags_wall_endpoint_grid_corner_crossings_consistently() {
+        let travels = [
+            ([90.0, 120.0, 0.2], [110.0, 80.0, 0.2]),
+            ([110.0, 80.0, 0.2], [90.0, 120.0, 0.2]),
+            ([90.0, 80.0, 0.2], [110.0, 120.0, 0.2]),
+            ([110.0, 120.0, 0.2], [90.0, 80.0, 0.2]),
+            ([110.0, 90.0, 0.2], [90.0, 110.0, 0.2]),
+            ([90.0, 110.0, 0.2], [110.0, 90.0, 0.2]),
+            ([110.0, 100.0, 0.2], [90.0, 100.0, 0.2]),
+            ([90.0, 100.0, 0.2], [110.0, 100.0, 0.2]),
+            ([100.0, 110.0, 0.2], [100.0, 90.0, 0.2]),
+            ([100.0, 90.0, 0.2], [100.0, 110.0, 0.2]),
+        ];
+        let walls = [
+            line_seg(100.0, 100.0, 160.0, 160.0, 0.2),
+            line_seg(160.0, 160.0, 100.0, 100.0, 0.2),
+            line_seg(100.0, 100.0, 160.0, 100.0, 0.2),
+            line_seg(160.0, 100.0, 100.0, 100.0, 0.2),
+            line_seg(100.0, 100.0, 100.0, 160.0, 0.2),
+            line_seg(100.0, 160.0, 100.0, 100.0, 0.2),
+            line_seg(100.0, 100.0, 40.0, 40.0, 0.2),
+            line_seg(40.0, 40.0, 100.0, 100.0, 0.2),
+        ];
+        for wall in walls {
+            let job = job_with(vec![wall]);
+            let grid = job.wall_grid(&never).unwrap().unwrap();
+            assert!(grid.contains_key(&(50, 50)));
+            for &(from, to) in &travels {
+                assert!(
+                    crosses_wall(&grid, from, to),
+                    "wall grid missed grid-corner crossing {from:?} -> {to:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn safety_flags_audit_grid_corner_travel_with_check_and_hop() {
+        let mut job = job_with(vec![
+            line_seg(100.0, 100.0, 160.0, 160.0, 0.2),
+            line_seg(160.0, 150.0, 90.0, 120.0, 0.2),
+            line_seg(110.0, 80.0, 110.0, 70.0, 0.2),
+        ]);
+        let issues = job.check(&never).unwrap();
+        assert!(
+            issues.iter().any(|i| i.text.contains("横切る")),
+            "{issues:?}"
+        );
+        job.profile.hop_mm = 1.0;
+        let issues = job.check(&never).unwrap();
+        assert!(
+            !issues.iter().any(|i| i.text.contains("横切る")),
+            "{issues:?}"
+        );
+    }
+
+    #[test]
+    fn safety_ignores_travel_parallel_to_or_above_wall() {
+        let wall = || line_seg(20.0, 40.0, 60.0, 40.0, 0.2);
+        let parallel = job_with(vec![
+            wall(),
+            line_seg(20.0, 20.0, 30.0, 20.0, 0.2),
+            line_seg(50.0, 20.0, 60.0, 20.0, 0.2),
+        ]);
+        let issues = parallel.check(&never).unwrap();
+        assert!(
+            !issues.iter().any(|i| i.text.contains("横切る")),
+            "{issues:?}"
+        );
+
+        let above = job_with(vec![
+            wall(),
+            line_seg(50.0, 10.0, 50.0, 20.0, 0.4),
+            line_seg(50.0, 60.0, 50.0, 70.0, 0.4),
+        ]);
+        let issues = above.check(&never).unwrap();
+        assert!(
+            !issues.iter().any(|i| i.text.contains("横切る")),
+            "{issues:?}"
+        );
+    }
+
+    #[test]
     fn retract_and_hop_are_written_for_long_travel() {
         let mut job = job_with(vec![
             square(0.2, 0, PathKind::Outer),
@@ -3205,6 +3951,307 @@ mod tests {
             assert!(p[0] > 20.0 - 2.5 && p[0] < 40.0 + 2.5);
         }
         assert!(path.pts.iter().all(|p| p.iter().all(|v| v.is_finite())));
+    }
+
+    fn nonplanar(amplitude: f64, wavelength: f64, phase_deg: f64) -> Nonplanar {
+        Nonplanar {
+            mode: 0,
+            amplitude,
+            wavelength,
+            phase_deg,
+            start_layer: 0,
+            fade_layers: 1,
+        }
+    }
+
+    fn texture(amplitude: f64, wavelength: f64, z_wavelength: f64, twist_deg: f64) -> Texture {
+        Texture {
+            mode: 0,
+            amplitude,
+            wavelength,
+            z_wavelength,
+            twist_deg,
+        }
+    }
+
+    #[test]
+    fn split_rejects_invalid_parameters_before_changing_paths() {
+        for bad in [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            0.0,
+            -1.0,
+            1000.5,
+        ] {
+            let mut job = job_with(vec![square(0.2, 0, PathKind::Outer)]);
+            let before = job.paths.clone();
+            let err = job.apply_split(bad, 0.0, &never).unwrap_err();
+            assert!(err.contains("最大長"), "{bad}: {err}");
+            assert!(err.contains("1〜1000"), "{bad}: {err}");
+            assert_eq!(job.paths, before, "{bad}");
+        }
+        for bad in [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            -0.5,
+            179.5,
+            180.0,
+            360.0,
+        ] {
+            let mut job = job_with(vec![square(0.2, 0, PathKind::Outer)]);
+            let before = job.paths.clone();
+            let err = job.apply_split(10.0, bad, &never).unwrap_err();
+            assert!(err.contains("角で分ける角度"), "{bad}: {err}");
+            assert!(err.contains("0〜179"), "{bad}: {err}");
+            assert_eq!(job.paths, before, "{bad}");
+        }
+        for (max_len, corner_deg) in [(1.0, 0.0), (1000.0, 179.0)] {
+            let mut job = job_with(vec![square(0.2, 0, PathKind::Outer)]);
+            job.apply_split(max_len, corner_deg, &never)
+                .unwrap_or_else(|e| panic!("{max_len} {corner_deg}: {e}"));
+        }
+    }
+
+    #[test]
+    fn nonplanar_rejects_invalid_parameters_before_changing_paths() {
+        let base = nonplanar(2.0, 20.0, 0.0);
+        let mut cases: Vec<(Nonplanar, &str, &str)> = Vec::new();
+        for mode in [NONPLANAR_MODE_MAX + 1, u8::MAX] {
+            cases.push((Nonplanar { mode, ..base }, "モード", "0〜3"));
+        }
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.1, 20.5] {
+            cases.push((
+                Nonplanar {
+                    amplitude: bad,
+                    ..base
+                },
+                "振幅",
+                "0〜20",
+            ));
+        }
+        for bad in [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            0.0,
+            -3.0,
+            0.99,
+            1000.5,
+        ] {
+            cases.push((
+                Nonplanar {
+                    wavelength: bad,
+                    ..base
+                },
+                "波長",
+                "1〜1000",
+            ));
+        }
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -360.5, 360.5] {
+            cases.push((
+                Nonplanar {
+                    phase_deg: bad,
+                    ..base
+                },
+                "位相",
+                "-360〜360",
+            ));
+        }
+        cases.push((
+            Nonplanar {
+                start_layer: NONPLANAR_LAYER_MAX + 1,
+                ..base
+            },
+            "開始する層",
+            "0〜3000",
+        ));
+        cases.push((
+            Nonplanar {
+                fade_layers: 0,
+                ..base
+            },
+            "フェード層数",
+            "1〜3000",
+        ));
+        cases.push((
+            Nonplanar {
+                fade_layers: NONPLANAR_LAYER_MAX + 1,
+                ..base
+            },
+            "フェード層数",
+            "1〜3000",
+        ));
+        for (np, label, range) in cases {
+            let mut job = job_with(vec![
+                square(0.2, 0, PathKind::Outer),
+                square(0.4, 1, PathKind::Outer),
+            ]);
+            let before = job.paths.clone();
+            let err = job.apply_nonplanar(np, &never).unwrap_err();
+            assert!(err.contains(label), "{np:?}: {err}");
+            assert!(err.contains(range), "{np:?}: {err}");
+            assert_eq!(job.paths, before, "{np:?}");
+        }
+        // Valid boundaries are accepted and keep every coordinate finite.
+        let valid = [
+            Nonplanar {
+                mode: 0,
+                amplitude: 0.0,
+                wavelength: 1.0,
+                phase_deg: -360.0,
+                start_layer: 0,
+                fade_layers: 1,
+            },
+            Nonplanar {
+                mode: 1,
+                amplitude: 20.0,
+                wavelength: 1.0,
+                phase_deg: 360.0,
+                start_layer: 0,
+                fade_layers: NONPLANAR_LAYER_MAX,
+            },
+            Nonplanar {
+                mode: 2,
+                amplitude: 0.0,
+                wavelength: 1000.0,
+                phase_deg: -360.0,
+                start_layer: 0,
+                fade_layers: 1,
+            },
+            Nonplanar {
+                mode: NONPLANAR_MODE_MAX,
+                amplitude: 20.0,
+                wavelength: 1000.0,
+                phase_deg: 360.0,
+                start_layer: NONPLANAR_LAYER_MAX,
+                fade_layers: NONPLANAR_LAYER_MAX,
+            },
+        ];
+        for np in valid {
+            let mut job = job_with(vec![
+                square(0.2, 0, PathKind::Outer),
+                square(0.4, 1, PathKind::Outer),
+            ]);
+            job.apply_nonplanar(np, &never)
+                .unwrap_or_else(|e| panic!("{np:?}: {e}"));
+            assert!(
+                job.paths
+                    .iter()
+                    .flat_map(|p| p.pts.iter())
+                    .all(|p| p.iter().all(|v| v.is_finite())),
+                "{np:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn texture_rejects_invalid_parameters_before_changing_paths() {
+        let base = texture(1.0, 10.0, 0.0, 0.0);
+        let mut cases: Vec<(Texture, &str, &str)> = Vec::new();
+        for mode in [TEXTURE_MODE_MAX + 1, u8::MAX] {
+            cases.push((Texture { mode, ..base }, "モード", "0〜2"));
+        }
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.1, 20.5] {
+            cases.push((
+                Texture {
+                    amplitude: bad,
+                    ..base
+                },
+                "振幅",
+                "0〜20",
+            ));
+        }
+        for bad in [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            0.0,
+            -1.0,
+            0.5,
+            200.5,
+        ] {
+            cases.push((
+                Texture {
+                    wavelength: bad,
+                    ..base
+                },
+                "波長",
+                "1〜200",
+            ));
+        }
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.1, 500.5] {
+            cases.push((
+                Texture {
+                    z_wavelength: bad,
+                    ..base
+                },
+                "縦の波長",
+                "0〜500",
+            ));
+        }
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -360.5, 360.5] {
+            cases.push((
+                Texture {
+                    twist_deg: bad,
+                    ..base
+                },
+                "ねじり",
+                "-360〜360",
+            ));
+        }
+        for (tx, label, range) in cases {
+            let mut job = job_with(vec![square(0.2, 0, PathKind::Outer)]);
+            let before = job.paths.clone();
+            let err = job.apply_texture(tx, &never).unwrap_err();
+            assert!(err.contains(label), "{tx:?}: {err}");
+            assert!(err.contains(range), "{tx:?}: {err}");
+            assert_eq!(job.paths, before, "{tx:?}");
+        }
+        // Valid boundaries are accepted and keep every coordinate finite.
+        let valid = [
+            Texture {
+                mode: 0,
+                amplitude: 0.0,
+                wavelength: 1.0,
+                z_wavelength: 0.0,
+                twist_deg: -360.0,
+            },
+            Texture {
+                mode: 1,
+                amplitude: 20.0,
+                wavelength: 1.0,
+                z_wavelength: 500.0,
+                twist_deg: 0.0,
+            },
+            Texture {
+                mode: 0,
+                amplitude: 0.0,
+                wavelength: 200.0,
+                z_wavelength: 0.0,
+                twist_deg: 360.0,
+            },
+            Texture {
+                mode: TEXTURE_MODE_MAX,
+                amplitude: 20.0,
+                wavelength: 200.0,
+                z_wavelength: 500.0,
+                twist_deg: 360.0,
+            },
+        ];
+        for tx in valid {
+            let mut job = job_with(vec![square(0.2, 0, PathKind::Outer)]);
+            job.apply_texture(tx, &never)
+                .unwrap_or_else(|e| panic!("{tx:?}: {e}"));
+            assert!(
+                job.paths
+                    .iter()
+                    .flat_map(|p| p.pts.iter())
+                    .all(|p| p.iter().all(|v| v.is_finite())),
+                "{tx:?}"
+            );
+        }
     }
 
     #[test]
@@ -3376,8 +4423,10 @@ mod tests {
 
     #[test]
     fn preflight_rejects_generated_out_of_bounds_travel() {
+        // With no hop, the first move stays at the path height and fits the 180 mm bed.
         let job = job_with(vec![square(179.0, 0, PathKind::Outer)]);
-        assert!(job.render(&never).is_err());
+        assert!(!job.check(&never).unwrap().iter().any(|i| i.error));
+        assert!(job.render(&never).is_ok());
 
         let mut job = job_with(vec![
             square(0.2, 0, PathKind::Outer),
@@ -3387,6 +4436,30 @@ mod tests {
         assert!(job.render(&never).is_err());
         job.profile.hop_mm = 0.0;
         assert!(!job.check(&never).unwrap().iter().any(|i| i.error));
+    }
+
+    #[test]
+    fn first_travel_uses_hop_height_and_respects_the_bed_limit() {
+        let mut job = job_with(vec![square(179.0, 0, PathKind::Outer)]);
+        let (text, stats) = job.render(&never).unwrap();
+        let body = text.split(";BODY-START").nth(1).unwrap();
+        let first_g0 = body.lines().find(|l| l.starts_with("G0 ")).unwrap();
+        assert!(first_g0.contains("Z179.0000"), "{first_g0}");
+        assert_eq!(stats.travel_mm, 0.0);
+
+        // Z = 179 + 1.0 reaches exactly the top of the bed.
+        job.profile.hop_mm = 1.0;
+        let (text, _) = job.render(&never).unwrap();
+        assert!(text.contains("Z180.0000"), "{text}");
+
+        job.profile.hop_mm = 1.01;
+        assert!(job.render(&never).is_err());
+        assert!(
+            job.check(&never)
+                .unwrap()
+                .iter()
+                .any(|i| i.error && i.text.contains("ベッド範囲外"))
+        );
     }
 
     #[test]
@@ -3557,6 +4630,197 @@ mod tests {
     }
 
     #[test]
+    fn arc_fitting_rejects_coarse_and_asymmetric_chords() {
+        let pts = |degrees: &[f64]| -> Vec<[f64; 3]> {
+            degrees
+                .iter()
+                .map(|&d| {
+                    let t = d.to_radians();
+                    [30.0 + 10.0 * t.cos(), 30.0 + 10.0 * t.sin(), 0.2]
+                })
+                .collect()
+        };
+        for degrees in [[0.0, 10.0, 20.0, 180.0], [0.0, 60.0, 120.0, 180.0]] {
+            let pieces = fit_arcs(&pts(&degrees), 0.001);
+            assert_eq!(pieces.len(), 3, "{pieces:?}");
+            assert!(
+                pieces.iter().all(|p| matches!(*p, Piece::Line(_))),
+                "{degrees:?}: {pieces:?}"
+            );
+        }
+        // A 60 degree chord of radius 10 has a 1.34 mm sagitta. It only fits
+        // when the tolerance is at least that gap.
+        let coarse = pts(&[0.0, 60.0, 120.0, 180.0]);
+        assert!(
+            fit_arcs(&coarse, 1.0)
+                .iter()
+                .all(|p| matches!(*p, Piece::Line(_)))
+        );
+        let pieces = fit_arcs(&coarse, 1.4);
+        assert_eq!(pieces.len(), 1, "{pieces:?}");
+        assert!(
+            matches!(
+                pieces[0],
+                Piece::Arc {
+                    first: 0,
+                    last: 3,
+                    ..
+                }
+            ),
+            "{pieces:?}"
+        );
+
+        // The rendered job uses lines, not an arc that would round the corners.
+        let mut job = job_with(vec![PathSeg {
+            pts: pts(&[0.0, 10.0, 20.0, 180.0]),
+            kind: PathKind::Outer,
+            layer: 0,
+            rank: 0,
+            closed: false,
+        }]);
+        job.profile.arc_tol_mm = 0.001;
+        let (text, _) = job.render(&never).unwrap();
+        assert!(
+            !text
+                .lines()
+                .any(|l| l.starts_with("G2 ") || l.starts_with("G3 ")),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn arc_fitting_rejects_chords_sweeping_more_than_half_a_turn() {
+        let pts = |radius: f64, degrees: &[f64]| -> Vec<[f64; 3]> {
+            degrees
+                .iter()
+                .map(|&d| {
+                    let t = d.to_radians();
+                    [30.0 + radius * t.cos(), 30.0 + radius * t.sin(), 0.2]
+                })
+                .collect()
+        };
+        // Radius 10, tolerance 0.02: the minor-side gap of a 6 degree chord is
+        // only 0.014 mm, but the swept 354 degree arc goes almost 20 mm away from
+        // that chord. Leading and trailing major chords in both directions must
+        // stay straight lines.
+        for degrees in [
+            &[0.0, 354.0, 356.0, 358.0][..],
+            &[0.0, 2.0, 4.0, 358.0][..],
+            &[0.0, -354.0, -356.0, -358.0][..],
+            &[0.0, -2.0, -4.0, -358.0][..],
+        ] {
+            let window = pts(10.0, degrees);
+            assert!(arc_through(&window, 0.02).is_none(), "{degrees:?}");
+            let pieces = fit_arcs(&window, 0.02);
+            assert_eq!(pieces.len(), degrees.len() - 1, "{degrees:?}: {pieces:?}");
+            assert!(
+                pieces.iter().all(|p| matches!(*p, Piece::Line(_))),
+                "{degrees:?}: {pieces:?}"
+            );
+        }
+        let mut job = job_with(vec![PathSeg {
+            pts: pts(10.0, &[0.0, 354.0, 356.0, 358.0]),
+            kind: PathKind::Outer,
+            layer: 0,
+            rank: 0,
+            closed: false,
+        }]);
+        job.profile.arc_tol_mm = 0.02;
+        let (text, _) = job.render(&never).unwrap();
+        assert!(
+            !text
+                .lines()
+                .any(|l| l.starts_with("G2 ") || l.starts_with("G3 ")),
+            "{text}"
+        );
+
+        // A major arc whose individual chords each sweep no more than half a turn
+        // is still valid: 240 degrees in 60 degree chords.
+        let major = pts(2.0, &[0.0, 60.0, 120.0, 180.0, 240.0]);
+        let pieces = fit_arcs(&major, 0.4);
+        assert_eq!(pieces.len(), 1, "{pieces:?}");
+        assert!(
+            matches!(
+                pieces[0],
+                Piece::Arc {
+                    first: 0,
+                    last: 4,
+                    ccw: true,
+                    ..
+                }
+            ),
+            "{pieces:?}"
+        );
+        let mut job = job_with(vec![PathSeg {
+            pts: major,
+            kind: PathKind::Outer,
+            layer: 0,
+            rank: 0,
+            closed: false,
+        }]);
+        job.profile.arc_tol_mm = 0.4;
+        let (text, _) = job.render(&never).unwrap();
+        assert!(text.lines().any(|l| l.starts_with("G3 ")), "{text}");
+    }
+
+    #[test]
+    fn arc_extrusion_uses_arc_length_not_chord_sum() {
+        let pts: Vec<[f64; 3]> = (0..=6)
+            .map(|k| {
+                let t = PI * k as f64 / 6.0;
+                [50.0 + 10.0 * t.cos(), 50.0 + 10.0 * t.sin(), 0.2]
+            })
+            .collect();
+        let arc_len = PI * 10.0;
+        let chord_len = 6.0 * 2.0 * 10.0 * (PI / 12.0).sin();
+        assert!(
+            (arc_len - chord_len).abs() > 0.1,
+            "{arc_len} vs {chord_len}"
+        );
+        for relative in [false, true] {
+            let mut job = job_with(vec![PathSeg {
+                pts: pts.clone(),
+                kind: PathKind::Outer,
+                layer: 0,
+                rank: 0,
+                closed: false,
+            }]);
+            job.profile.relative_e = relative;
+            job.profile.arc_tol_mm = 0.5;
+            let e_per_mm = extrusion_e(
+                1.0,
+                job.profile.width,
+                job.profile.layer_h,
+                job.printer.filament_d,
+            ) * job.profile.flow_pct
+                / 100.0;
+            let (text, _) = job.render(&never).unwrap();
+            let arcs: Vec<&str> = text
+                .lines()
+                .filter(|l| l.starts_with("G2 ") || l.starts_with("G3 "))
+                .collect();
+            assert_eq!(arcs.len(), 1, "{text}");
+            assert!(arcs[0].starts_with("G3 "), "{}", arcs[0]);
+            let e: f64 = arcs[0]
+                .split_ascii_whitespace()
+                .find_map(|w| w.strip_prefix('E'))
+                .unwrap()
+                .parse()
+                .unwrap();
+            let expected = arc_len * e_per_mm;
+            assert!(
+                (e - expected).abs() < 0.002,
+                "relative={relative}: arc E {e}, expected {expected}"
+            );
+            assert!(
+                (e - chord_len * e_per_mm).abs() > 0.005,
+                "relative={relative}: arc E {e} still matches chord sum {}",
+                chord_len * e_per_mm
+            );
+        }
+    }
+
+    #[test]
     fn compact_output_drops_repeated_words_and_keeps_stats() {
         let mut job = job_with(vec![square(0.2, 0, PathKind::Outer)]);
         let (plain, plain_stats) = job.render(&never).unwrap();
@@ -3581,6 +4845,16 @@ mod explicit_m600_guard_tests {
         assert!(contains_m600("; comment\r\nM600\r\n"));
         assert!(!contains_m600("; M600\rG90\r"));
         assert!(!contains_m600("; M600\n(M600) G90\nM6000"));
+    }
+
+    #[test]
+    fn klipper_macro_commands_ignore_comments_and_longer_names() {
+        assert!(contains_klipper_macro("PRINT_END"));
+        assert!(contains_klipper_macro("  print_start X0"));
+        assert!(contains_klipper_macro("(PRINT_END) PRINT_END ; comment"));
+        assert!(!contains_klipper_macro("; PRINT_END\nM84"));
+        assert!(!contains_klipper_macro("(PRINT_END) G90\nM84"));
+        assert!(!contains_klipper_macro("PRINT_END_X\nM84"));
     }
 
     #[test]

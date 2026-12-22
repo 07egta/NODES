@@ -5,17 +5,21 @@ The published revision, exact-output comparison, eviction order/weight, graph va
 level scheduling, cancellation and all PortId/PortRef and saved-format contracts are unchanged.
 
 Previously each run built a separate BTreeSet of live node IDs and a BTreeMap of
-published revisions. This change unifies them. Dense IDs use a bounded vector
-indexed by checked conversion; high IDs use a BTreeMap, without allocating up to
-the maximum serialized ID. Live unpublished/disabled IDs read revision zero, while
-absent IDs remain distinguishable for cache removal. Scratch is rebuilt per evaluation.
+published revisions. The original Dec 8 change unified them in `RevisionTable`;
+current main keeps the table for dependency revisions only. Dense IDs use a bounded
+vector indexed by checked conversion; high IDs use a BTreeMap, without allocating
+up to the maximum serialized ID. Live unpublished/disabled IDs and absent IDs read
+revision zero; cache entries for removed IDs are pruned separately by traversing
+`graph.nodes` (ordered-key range/merge, with a BTreeSet fallback for empty or
+reordered graphs), not from `RevisionTable` membership. Scratch is rebuilt per
+evaluation.
 
-For dense graphs this removes the separate live-ID tree and ordered-tree revision
-lookups/inserts (O(log V) to O(1) direct slot access for those operations). Sparse
-IDs retain ordered-map lookups and add up to V Option<u64> slots, bounded by
-MAX_NODES. Full topology validation, per-node cache checks, dependency edges and
-full output publication still run; no claim of O(dirty) overall runtime or fewer
-kernel calls than the existing correct incremental baseline.
+For dense graphs this replaces ordered-tree revision lookups/inserts with O(1)
+direct slot access. Sparse IDs retain ordered-map lookups and add up to V
+Option<u64> slots, bounded by MAX_NODES. Full topology validation, per-node cache
+checks, dependency edges and full output publication still run; no claim of
+O(dirty) overall runtime or fewer kernel calls than the existing correct
+incremental baseline.
 
 ## Reproduce
 

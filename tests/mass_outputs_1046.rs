@@ -292,3 +292,35 @@ fn legacy_box_and_affine_plane_use_existing_measurements() {
     let input = Value::Surface(Arc::new(SurfaceValue::new(surface, &no).unwrap()));
     check(K::SurfaceArea, input, 24., [0., 0., 0.], 1e-10);
 }
+
+#[test]
+fn cylindrical_strip_crossing_signed_angle_cut_keeps_positive_moment_under_reversal() {
+    use solidcraft_geom::Seg2;
+    use std::f64::consts::{FRAC_1_SQRT_2, SQRT_2};
+
+    let delta = 3. * FRAC_1_SQRT_2;
+    let a = Vec2::new(-delta, delta);
+    let b = Vec2::new(-delta, -delta);
+    for (start, end) in [(a, b), (b, a)] {
+        let arc = Seg2::Conic {
+            a: start,
+            apex: Vec2::new(-3. * SQRT_2, 0.),
+            b: end,
+            w: FRAC_1_SQRT_2,
+        };
+        let body = solidcraft_kernel::extrude_sheet(&Plane::XY, &[vec![arc]], -2., 5.).unwrap();
+        let expected_area = 21. * PI / 2.;
+        near(body.certified_area(&no).unwrap(), expected_area, 2e-8);
+        assert!(
+            body.certified_cylindrical_strip_area_centroid(&|| true)
+                .is_none()
+        );
+        check(
+            K::ExactArea,
+            brep(body),
+            expected_area,
+            [-6. * SQRT_2 / PI, 0., 1.5],
+            2e-8,
+        );
+    }
+}

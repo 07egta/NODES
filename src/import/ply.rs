@@ -80,13 +80,17 @@ struct Header {
 }
 
 fn header(bytes: &[u8], cancel: &dyn Fn() -> bool) -> Result<Header, String> {
-    let prefix = &bytes[..bytes.len().min(MAX_HEADER_BYTES)];
+    let mut prefix = &bytes[..bytes.len().min(MAX_HEADER_BYTES)];
+    let mut offset = 0;
+    if let Some(rest) = prefix.strip_prefix(b"\xef\xbb\xbf") {
+        prefix = rest;
+        offset = 3;
+    }
     let mut encoding = None;
     let mut vertices = None;
     let mut faces = None;
     let mut index = None;
     let mut properties = Vec::new();
-    let mut offset = 0;
     for (line_no, line) in prefix.split_inclusive(|&b| b == b'\n').enumerate() {
         if line_no % CHECK_INTERVAL == 0 {
             cancelled(cancel)?;
