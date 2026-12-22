@@ -287,7 +287,27 @@ impl ClusterEditor {
             && self.canvas.connecting.is_none()
             && ctx.input(|i| i.raw.focused && !i.pointer.any_down());
         if escape_allowed
-            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+            && ctx.input_mut(|input| {
+                let mut fresh_escape = false;
+                input.events.retain(|event| {
+                    if let egui::Event::Key {
+                        key: egui::Key::Escape,
+                        modifiers,
+                        pressed: true,
+                        repeat,
+                        ..
+                    } = event
+                        && modifiers.matches_logically(egui::Modifiers::NONE)
+                    {
+                        // A held key may cancel a wire first; only a fresh
+                        // press should navigate to the parent after that.
+                        fresh_escape |= !*repeat;
+                        return false;
+                    }
+                    true
+                });
+                fresh_escape
+            })
         {
             back = Some(path.len() - 1);
         }
@@ -655,6 +675,47 @@ mod tests {
         escape_frame(&ctx, &mut root, &mut editor, false);
         escape_frame(&ctx, &mut root, &mut editor, true);
         assert!(!editor.is_open());
+    }
+
+    #[test]
+    fn held_escape_does_not_skip_cluster_breadcrumb_levels() {
+        let (mut root, instance, _) = fixture();
+        let original = root.clone();
+        let mut editor = ClusterEditor::default();
+        editor.enter(&root, instance).unwrap();
+        editor.enter(&root, 0).unwrap();
+        let ctx = egui::Context::default();
+
+        escape_frame(&ctx, &mut root, &mut editor, true);
+        assert_eq!(editor.path.len(), 1);
+        // egui recognizes the still-down Escape as a repeat.
+        escape_frame(&ctx, &mut root, &mut editor, true);
+        assert_eq!(editor.path.len(), 1);
+        escape_frame(&ctx, &mut root, &mut editor, false);
+        escape_frame(&ctx, &mut root, &mut editor, true);
+        assert!(!editor.is_open());
+        assert_eq!(root, original);
+    }
+
+    #[test]
+    fn held_escape_cancels_cluster_wire_without_ascending_on_repeat() {
+        let (mut root, instance, _) = fixture();
+        let original = root.clone();
+        let mut editor = ClusterEditor::default();
+        editor.enter(&root, instance).unwrap();
+        editor.enter(&root, 0).unwrap();
+        let ctx = egui::Context::default();
+        editor.canvas.connecting = Some(0);
+
+        escape_frame(&ctx, &mut root, &mut editor, true);
+        assert!(editor.canvas.connecting.is_none());
+        assert_eq!(editor.path.len(), 2);
+        escape_frame(&ctx, &mut root, &mut editor, true);
+        assert_eq!(editor.path.len(), 2);
+        escape_frame(&ctx, &mut root, &mut editor, false);
+        escape_frame(&ctx, &mut root, &mut editor, true);
+        assert_eq!(editor.path.len(), 1);
+        assert_eq!(root, original);
     }
 
     #[test]
