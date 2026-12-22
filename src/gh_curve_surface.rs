@@ -16,6 +16,7 @@ use crate::surface_kernel::{ExactSurface, NurbsSurface, Surface, SurfaceValue};
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
+mod closed_split;
 mod compat;
 pub mod pcx_output;
 mod planar_containment;
@@ -942,8 +943,15 @@ fn curve_plane_sample_path(c: &Curve, stop: &dyn Fn() -> bool) -> R<Vec<P>> {
     let (mut path, closed) = if let Some(gm) = curved {
         (gm.preview(DENSE, stop)?, gm.closed()?)
     } else {
+        // Degree-one geometry is handled from the stored vertices, but its
+        // actual closure is authoritative: a closed flag on open degree-one
+        // geometry must not synthesize a phantom closing edge.
+        let closed = match c.geometry.as_ref() {
+            Some(gm) => gm.closed()?,
+            None => c.closed,
+        };
         let mut count = c.points.len();
-        if c.closed && count > 1 && c.points.first() == c.points.last() {
+        if closed && count > 1 && c.points.first() == c.points.last() {
             count -= 1;
         }
         if count < 2 {
@@ -952,7 +960,7 @@ fn curve_plane_sample_path(c: &Curve, stop: &dyn Fn() -> bool) -> R<Vec<P>> {
         if count > MAX_POINTS * 2 {
             return Err("曲線の点が多すぎます。点を間引いてから使ってください。".into());
         }
-        (c.points[..count].to_vec(), c.closed)
+        (c.points[..count].to_vec(), closed)
     };
     if closed && let Some(&first) = path.first() {
         path.push(first);
@@ -2462,6 +2470,9 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
             let axis = axis_of(a, 1)?;
             let position = num(a, 2)?;
             let c = curve_at(a, 0)?;
+            if c.closed {
+                return closed_split::run(a, c, axis, position, stop);
+            }
             let path = dense_path(c, stop)?;
             let hits = plane_hits(&path, axis, position);
             if hits.is_empty() {
