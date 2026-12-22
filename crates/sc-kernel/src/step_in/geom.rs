@@ -1260,6 +1260,28 @@ pub(crate) fn revolved_oriented(curve: mt::Curve, o: mt::Point3, axis: mt::Vecto
     revolved(curve, o, -axis)
 }
 
+/// NURBS is projective: every homogeneous pole can share one scale.
+/// Normalize only uniformly tiny STEP surface weights. Truck's rational
+/// derivative uses w squared and cubed, even when the represented shape has
+/// ordinary model-space coordinates. Preserve ordinary and broad-ratio nets.
+fn stabilize_extreme_surface_weights(weights: &mut [Vec<f64>]) {
+    const EXPONENT: u64 = 0x7ff << 52;
+    const SAFE_LOW: f64 = f64::from_bits((1023 - 128) << 52);
+    let (least, largest) = weights.iter().flatten().fold((f64::INFINITY, 0.0_f64), |(lo, hi), &w| (lo.min(w), hi.max(w)));
+    if largest == 0.0 || largest >= SAFE_LOW {
+        return;
+    }
+    // Use a finite power of two, including MIN_POSITIVE if the largest
+    // input is subnormal. Scaling is exact when the results stay normal.
+    let scale = f64::from_bits((largest.to_bits() & EXPONENT).max(f64::MIN_POSITIVE.to_bits()));
+    if least / scale < SAFE_LOW {
+        return; // Do not collapse tiny relative weights in a broad-ratio net.
+    }
+    for weight in weights.iter_mut().flatten() {
+        *weight /= scale;
+    }
+}
+
 pub(crate) fn bspline_surface(cx: &Ctx, e: &Entity) -> R<mt::Surface> {
     let (base, knots, kind): (Vec<Param>, Option<[Option<&Param>; 4]>, &str) = if e.is_complex() {
         let b = e.record("B_SPLINE_SURFACE").ok_or("complex surface without B_SPLINE_SURFACE")?;
@@ -1312,7 +1334,7 @@ pub(crate) fn bspline_surface(cx: &Ctx, e: &Entity) -> R<mt::Surface> {
     let bsp = mt::BSplineSurface::try_new((ku, kv), ctrl).map_err(|e| format!("B-spline surface: {e}"))?;
     match e.record("RATIONAL_B_SPLINE_SURFACE") {
         Some(r) => {
-            let w: Vec<Vec<f64>> = r
+            let mut w: Vec<Vec<f64>> = r
                 .first()
                 .and_then(Param::as_list)
                 .ok_or("rational surface without weights")?
@@ -1322,10 +1344,148 @@ pub(crate) fn bspline_surface(cx: &Ctx, e: &Entity) -> R<mt::Surface> {
             if w.len() != nu || w.iter().any(|r| r.len() != nv) {
                 return Err("weights do not match the control net".into());
             }
+            stabilize_extreme_surface_weights(&mut w);
             let n = mt::NurbsSurface::<mt::Vector4>::try_from_bspline_and_weights(bsp, w).map_err(|e| format!("rational surface: {e}"))?;
             Ok(mt::Surface::NurbsSurface(mt::NurbsSurface::new(clamped_surface(n.into_non_rationalized()))))
         }
         None => Ok(mt::Surface::BSplineSurface(clamped_surface(bsp))),
+    }
+}
+
+#[cfg(test)]
+mod nurbs_weight_scale_tests {
+    use super::*;
+    use mt::ParametricSurface;
+    use solidcraft_geom::Vec3;
+
+    #[test]
+    fn common_weight_scale_preserves_a_rational_step_quarter_cylinder() {
+        // A single quadratic rational quarter circle of radius 2 swept
+        // over 3 mm. Only the common weight multiplier changes between files.
+        let h = std::f64::consts::FRAC_1_SQRT_2;
+        let source = |scale: f64| {
+            let mid = scale * h;
+            format!(
+                "ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION(('Rational surface common weight scale witness'),'2;1');
+FILE_NAME('rational-quarter-cylinder.step','',(''),(''),'','hand','');
+FILE_SCHEMA(('AUTOMOTIVE_DESIGN {{ 1 0 10303 214 1 1 1 1 }}'));
+ENDSEC;
+DATA;
+#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=DIRECTION('',(0.,0.,1.));
+#3=DIRECTION('',(1.,0.,0.));
+#4=AXIS2_PLACEMENT_3D('',#1,#2,#3);
+#5=CARTESIAN_POINT('',(2.,0.,0.));
+#6=CARTESIAN_POINT('',(2.,2.,0.));
+#7=CARTESIAN_POINT('',(0.,2.,0.));
+#8=CARTESIAN_POINT('',(2.,0.,3.));
+#9=CARTESIAN_POINT('',(2.,2.,3.));
+#10=CARTESIAN_POINT('',(0.,2.,3.));
+#11=CARTESIAN_POINT('',(0.,0.,3.));
+#12=AXIS2_PLACEMENT_3D('',#11,#2,#3);
+#13=CIRCLE('',#4,2.);
+#14=CIRCLE('',#12,2.);
+#15=VECTOR('',#2,1.);
+#16=LINE('',#7,#15);
+#17=LINE('',#5,#15);
+#18=VERTEX_POINT('',#5);
+#19=VERTEX_POINT('',#7);
+#20=VERTEX_POINT('',#10);
+#21=VERTEX_POINT('',#8);
+#22=EDGE_CURVE('',#18,#19,#13,.T.);
+#23=EDGE_CURVE('',#19,#20,#16,.T.);
+#24=EDGE_CURVE('',#20,#21,#14,.F.);
+#25=EDGE_CURVE('',#21,#18,#17,.F.);
+#26=ORIENTED_EDGE('',*,*,#22,.T.);
+#27=ORIENTED_EDGE('',*,*,#23,.T.);
+#28=ORIENTED_EDGE('',*,*,#24,.T.);
+#29=ORIENTED_EDGE('',*,*,#25,.T.);
+#30=EDGE_LOOP('',(#26,#27,#28,#29));
+#31=FACE_OUTER_BOUND('',#30,.T.);
+#32=(BOUNDED_SURFACE()B_SPLINE_SURFACE(2,1,((#5,#8),(#6,#9),(#7,#10)),.UNSPECIFIED.,.F.,.F.,.F.)
+B_SPLINE_SURFACE_WITH_KNOTS((3,3),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.)GEOMETRIC_REPRESENTATION_ITEM()
+RATIONAL_B_SPLINE_SURFACE((({scale:.16E},{scale:.16E}),({mid:.16E},{mid:.16E}),({scale:.16E},{scale:.16E})))REPRESENTATION_ITEM('')SURFACE());
+#33=ADVANCED_FACE('',(#31),#32,.T.);
+#34=OPEN_SHELL('',(#33));
+#35=SHELL_BASED_SURFACE_MODEL('Rational quarter cylinder',(#34));
+#36=SHAPE_REPRESENTATION('',(#35),#37);
+#37=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#38))GLOBAL_UNIT_ASSIGNED_CONTEXT((#39,#40))REPRESENTATION_CONTEXT('',''));
+#38=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-6),#39,'','');
+#39=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#40=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+#41=APPLICATION_CONTEXT('configuration controlled 3d designs of mechanical parts and assemblies');
+#42=PRODUCT_CONTEXT('',#41,'mechanical');
+#43=PRODUCT('NURBS-WEIGHTS','Rational quarter cylinder','',(#42));
+#44=PRODUCT_DEFINITION_FORMATION('','',#43);
+#45=PRODUCT_DEFINITION_CONTEXT('part definition',#41,'design');
+#46=PRODUCT_DEFINITION('design','',#44,#45);
+#47=PRODUCT_DEFINITION_SHAPE('','',#46);
+#48=SHAPE_DEFINITION_REPRESENTATION(#47,#36);
+ENDSEC;
+END-ISO-10303-21;
+"
+            )
+        };
+        let read_surface = |text: &str| {
+            assert_eq!(crate::step_validate(text).unwrap(), 48);
+            let ex = super::super::p21::parse(text).unwrap();
+            let cx = Ctx { ex: &ex, len: 1.0, ang: 1.0, tol: 1e-6, snap: 1e-6 };
+            let trim = [5, 7, 10, 8].map(|id| point(&cx, id).unwrap());
+            let support = surface(&cx, 32, &trim, &[], true, 0).unwrap();
+            assert!(matches!(support, mt::Surface::NurbsSurface(_)), "expected parsed rational surface");
+            support
+        };
+        let finite = |v: mt::Vector3| [v.x, v.y, v.z].into_iter().all(f64::is_finite);
+        let check_position = |s: &mt::Surface| {
+            let z_middle = 1.5;
+            let midpoint = mt::Point3::new(2.0 * h, 2.0 * h, z_middle);
+            assert!(s.subs(0.5, 0.5).distance(midpoint) < 1e-10, "midpoint {:?}", s.subs(0.5, 0.5));
+        };
+        let check_derivatives = |s: &mt::Surface| {
+            let d = 4.0 / (1.0 + h);
+            let du = s.uder(0.5, 0.5);
+            let dv = s.vder(0.5, 0.5);
+            let normal = s.normal(0.5, 0.5);
+            assert!(finite(du) && (du - mt::Vector3::new(-d, d, 0.0)).magnitude() < 1e-9, "du={du:?}");
+            assert!(finite(dv) && (dv - mt::Vector3::new(0., 0., 3.)).magnitude() < 1e-9, "dv={dv:?}");
+            assert!(finite(normal) && (normal - mt::Vector3::new(h, h, 0.)).magnitude() < 1e-9, "normal={normal:?}");
+        };
+        let check_import = |text: &str| {
+            let doc = crate::step_import(text).unwrap();
+            let [body] = doc.bodies.as_slice() else { panic!("expected one authored open NURBS face: {:?}", doc.warnings) };
+            assert!(doc.warnings.is_empty() && !body.closed && body.file_faces == 1, "{:?}", doc.warnings);
+            assert_eq!((body.body.face_count(), body.body.edge_count(), body.body.vertex_count()), (1, 4, 4));
+            let m = crate::measure(&body.body).unwrap();
+            assert!((m.area - 3.0 * PI).abs() < 1.5e-2, "quarter-cylinder area={}", m.area);
+            assert!(m.bbox.min.dist(Vec3::ZERO) < 1e-5 && m.bbox.max.dist(Vec3::new(2., 2., 3.)) < 1e-5);
+        };
+        for scale in [1.0, 8.0] {
+            let text = source(scale);
+            let s = read_surface(&text);
+            check_position(&s);
+            check_derivatives(&s);
+            check_import(&text);
+        }
+
+        let text = source(1e-200);
+        let s = read_surface(&text);
+        check_position(&s);
+        // A homogeneous point still projects correctly in the old path,
+        // but squaring its tiny weight underflows in the derivative quotient.
+        let (du, dv, n) = (s.uder(0.5, 0.5), s.vder(0.5, 0.5), s.normal(0.5, 0.5));
+        if !finite(du) && !finite(dv) && !finite(n) {
+            let public_read = match crate::step_import(&text) {
+                Ok(doc) => format!("bodies={} warnings={:?}", doc.bodies.len(), doc.warnings),
+                Err(e) => e.to_string(),
+            };
+            panic!(
+                "common tiny STEP NURBS weights made both tangents and normal nonfinite: du={du:?} dv={dv:?} normal={n:?}; public import: {public_read}"
+            );
+        }
+        check_derivatives(&s);
+        check_import(&text);
     }
 }
 
