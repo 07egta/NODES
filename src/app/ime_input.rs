@@ -78,7 +78,11 @@ struct Draft {
 }
 
 pub(super) fn discard(ui: &mut egui::Ui, id: egui::Id) {
-    ui.data_mut(|data| {
+    discard_singleline(ui.ctx(), id);
+}
+
+pub(super) fn discard_singleline(ctx: &egui::Context, id: egui::Id) {
+    ctx.data_mut(|data| {
         data.remove::<Draft>(id.with("ime_draft"));
         data.remove::<egui::text_edit::TextEditState>(id);
     });
@@ -93,12 +97,25 @@ pub(super) fn singleline(
     value: &str,
     add: impl FnOnce(&mut egui::Ui, &mut String, egui::Id) -> egui::Response,
 ) -> (egui::Response, Option<String>) {
+    let (response, value, _) = singleline_guarded(ui, id, value, add);
+    (response, value)
+}
+
+/// Also tell a containing dialog whether to defer its default actions for this
+/// frame. A click can take focus away before the field is laid out.
+pub(super) fn singleline_guarded(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    value: &str,
+    add: impl FnOnce(&mut egui::Ui, &mut String, egui::Id) -> egui::Response,
+) -> (egui::Response, Option<String>, bool) {
     let frame = ui.ctx().cumulative_frame_nr();
     let focused = ui.memory(|memory| memory.has_focus(id));
     let draft = ui.data(|data| data.get_temp::<Draft>(id.with("ime_draft")));
-    let valid = draft.as_ref().is_some_and(|draft| {
-        focused && draft.base == value && frame.saturating_sub(draft.frame) <= 1
-    });
+    let recent_draft = draft
+        .as_ref()
+        .is_some_and(|draft| draft.base == value && frame.saturating_sub(draft.frame) <= 1);
+    let valid = focused && recent_draft;
     if draft.is_some() && !valid {
         discard(ui, id);
     }
@@ -128,6 +145,7 @@ pub(super) fn singleline(
             }),
         )
     });
+    let guard_dialog = recent_draft || state.guarded;
     if focused && state.guarded {
         // The OS has already received these keys. Do not let the app's edit
         // widget surrender focus, insert a newline or move the preedit cursor.
@@ -179,16 +197,16 @@ pub(super) fn singleline(
                 },
             );
         });
-        return (response, None);
+        return (response, None, guard_dialog);
     }
     if state.canceled || (state.active && !response.has_focus()) {
         discard(ui, id);
         ui.ctx().request_repaint();
-        return (response, None);
+        return (response, None, guard_dialog);
     }
     ui.data_mut(|data| data.remove::<Draft>(id.with("ime_draft")));
     let committed = (response.changed() && text != value).then_some(text);
-    (response, committed)
+    (response, committed, guard_dialog)
 }
 
 pub(super) fn text_parameter(
