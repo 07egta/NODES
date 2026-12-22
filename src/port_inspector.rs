@@ -2724,6 +2724,16 @@ mod inspector_tests {
         }
     }
 
+    fn ime_key_release(key: egui::Key) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: false,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
     #[test]
     fn filter_ime_preedit_cancel_commit_and_fresh_enter() {
         let mut graph = Graph::default();
@@ -2824,7 +2834,10 @@ mod inspector_tests {
         assert!(view.focus_action.is_none());
         assert!(view.focused_node.is_none());
         assert!(ctx.memory(|memory| memory.has_focus(field)));
-        let _ = draw(&mut view, vec![]);
+
+        // Release the confirmation key before the next press: egui reports a
+        // second press of a still-held key as a repeat, which the guard ignores.
+        let _ = draw(&mut view, vec![ime_key_release(egui::Key::Enter)]);
         assert!(ctx.memory(|memory| memory.has_focus(field)));
 
         // A fresh Enter submits the committed value and applies the focus filter.

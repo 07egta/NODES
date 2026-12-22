@@ -1372,6 +1372,16 @@ mod tests {
         }
     }
 
+    fn key_release(key: egui::Key) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: false,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
     fn texts(output: &egui::FullOutput) -> Vec<String> {
         let mut texts = Vec::new();
         for clipped in &output.shapes {
@@ -1490,6 +1500,10 @@ mod tests {
             "committed query must filter in the same frame: {:?}",
             texts(&output)
         );
+
+        // Release the confirmation key before the next press: egui reports a
+        // second press of a still-held key as a repeat, which the guard ignores.
+        run(&mut palette, vec![key_release(egui::Key::Enter)]);
 
         // A separate, fresh Enter now executes the selected row.
         let (_, action) = run(

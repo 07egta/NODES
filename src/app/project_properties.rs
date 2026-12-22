@@ -331,6 +331,16 @@ mod tests {
         }
     }
 
+    fn key_release(key: egui::Key) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: false,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
     fn select_all() -> egui::Event {
         key(egui::Key::A, egui::Modifiers::COMMAND, false)
     }
@@ -366,7 +376,9 @@ mod tests {
         assert_eq!(h.app.project.name, "変更前");
         assert!(h.ctx.memory(|memory| memory.has_focus(field)));
         assert!(!h.app.dirty && !h.app.history.can_undo());
-        h.run(vec![]);
+        // Release the key that canceled the preedit first: egui reports a second
+        // press of a key that is still held as a repeat, which the guard ignores.
+        h.run(vec![key_release(egui::Key::Escape)]);
         assert_eq!(h.app.project_properties_name.as_deref(), Some("変更前"));
         assert!(h.ctx.memory(|memory| memory.has_focus(field)));
 
