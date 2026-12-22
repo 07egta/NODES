@@ -18,6 +18,15 @@
 //! `|r - d|` on the opposite side of the centre with the same oriented sweep; when the signed
 //! radius is numerically zero (within `radius * 1e-8`) the point-size arc is omitted.
 //!
+//! `cavalier_contours` decides that two adjacent offset lines are collinear from an absolute
+//! cross-product threshold, while the matching consistency check in its collinear join branch is a
+//! distance comparison. For finely sampled curves the area threshold is reached long before the
+//! distance one, so a real corner would be routed through that branch: a debug build panics and a
+//! release build trims the join at a slightly wrong parameter without reporting anything. The
+//! positional epsilon passed to the offset is therefore reduced (never raised) so every
+//! non-degenerate corner keeps a cross product above it; inputs for which that is impossible at
+//! their coordinate magnitude are rejected explicitly.
+//!
 //! Because `cavalier_contours` uses positional coincidence epsilon `1e-5` and slice validity
 //! distance epsilon `1e-4`, nonzero offsets smaller than `1e-4` and input edges/radii smaller than
 //! `1e-5` are rejected explicitly rather than silently producing an empty result. A documented
@@ -53,10 +62,20 @@ const ARC_STEP: f64 = PI / 180.;
 const LINE_BULGE: f64 = 1e-12;
 /// Largest height difference, in the plane's Z, for an input to count as planar.
 const PLANE_EPS: f64 = 1e-8;
-/// `cavalier_contours::PlineOffsetOptions::pos_equal_eps` value used for every offset.
+/// Upper bound for `cavalier_contours::PlineOffsetOptions::pos_equal_eps`.
+///
+/// A single offset uses this value or a smaller one derived from the input, because the dependency
+/// tests collinearity with an absolute cross product but its collinear join branch checks a
+/// distance against the same epsilon (`offset_pos_equal_eps` explains the reduction).
 const POS_EQUAL_EPS: f64 = 1e-5;
 /// `cavalier_contours::PlineOffsetOptions::offset_dist_eps` value used for every offset.
 const OFFSET_DIST_EPS: f64 = 1e-4;
+/// `cavalier_contours`' `Real::fuzzy_epsilon` for `f64`: at or below this sine of the turn between
+/// adjacent tangents its join code takes the degenerate-gap path instead of a line intersection.
+/// Keep in sync with `impl_fuzzy_eq!(f64, 1.0e-8)` in the dependency.
+const DEGENERATE_TURN_EPS: f64 = 1e-8;
+/// Bound factor for the round-off of an offset edge cross product, see `offset_pos_equal_eps`.
+const CROSS_ROUNDING_FACTOR: f64 = 8.;
 /// Smallest nonzero offset distance that has a positive slice-validity margin.
 const MIN_OFFSET_DISTANCE: f64 = OFFSET_DIST_EPS;
 /// Smallest accepted input feature (adjacent edge or circular radius) and nonzero output radius.
@@ -215,6 +234,65 @@ fn has_degenerate_segment(points: &[Point3], closed: bool) -> bool {
     })
 }
 
+/// Chooses the positional epsilon for one polyline offset.
+///
+/// `cavalier_contours` calls two adjacent offset lines collinear when `|v x u| < pos_equal_eps`
+/// (an absolute area comparison), but its collinear join branch (`line_line_join` ->
+/// `parametric_from_point`) debug-asserts that the shared endpoint is within the same value as a
+/// distance. Finely sampled curves have short segments, so a real corner reaches the area threshold
+/// long before the distance one. Using at most half of the smallest corner cross product that
+/// `cavalier_contours` itself intersects keeps every real corner on its true intersection path,
+/// which also avoids the silent release-mode mis-trim of that branch.
+///
+/// Corners it treats as degenerate (a turn at its `Real::fuzzy_epsilon`) never reach the line join
+/// and are ignored here. If the corner cross product is no larger than the round-off carried by the
+/// offset coordinates, no epsilon can separate the corner from parallel, so the input is rejected.
+fn offset_pos_equal_eps(points: &[Point3], closed: bool, max_offset: f64) -> R<f64> {
+    let n = points.len();
+    // Joins are between neighbouring edges; an open polyline has no join across its ends.
+    let joins = if closed { n } else { n.saturating_sub(2) };
+    if joins == 0 {
+        return Ok(POS_EQUAL_EPS);
+    }
+    let mut min_cross = f64::INFINITY;
+    let mut max_edge = 0_f64;
+    for i in 0..joins {
+        let a = points[i];
+        let b = points[(i + 1) % n];
+        let c = points[(i + 2) % n];
+        let v = [b[0] - a[0], b[1] - a[1]];
+        let u = [c[0] - b[0], c[1] - b[1]];
+        let v_len = v[0].hypot(v[1]);
+        let u_len = u[0].hypot(u[1]);
+        max_edge = max_edge.max(v_len).max(u_len);
+        let cross = (v[0] * u[1] - v[1] * u[0]).abs();
+        // Half the dependency's degeneracy threshold leaves room for its own rounding to classify
+        // the same turn as degenerate and bypass the line join.
+        if cross <= 0.5 * DEGENERATE_TURN_EPS * v_len * u_len {
+            continue;
+        }
+        min_cross = min_cross.min(cross);
+    }
+    if !min_cross.is_finite() {
+        return Ok(POS_EQUAL_EPS);
+    }
+    let eps = (0.5 * min_cross).min(POS_EQUAL_EPS);
+    let magnitude = points
+        .iter()
+        .flat_map(|p| &p[..2])
+        .fold(max_offset, |m, x| m.max(x.abs()));
+    // Each coordinate of an offset point is rounded within eps_machine * magnitude, so the cross
+    // product of two adjacent offset edges carries about this much absolute error.
+    let round_off = CROSS_ROUNDING_FACTOR * f64::EPSILON * magnitude * max_edge;
+    if min_cross - round_off <= eps {
+        return Err(
+            "入力の隣接線分の角度が座標の丸め誤差に対して小さすぎるため、2D オフセットを安定して計算できません。曲線を簡略化するか、原点に近い座標で指定してください。"
+                .into(),
+        );
+    }
+    Ok(eps)
+}
+
 fn offset_polyline(
     points: &[Point3],
     closed: bool,
@@ -233,7 +311,7 @@ fn offset_polyline(
     }
     let options = PlineOffsetOptions {
         handle_self_intersects: true,
-        pos_equal_eps: POS_EQUAL_EPS,
+        pos_equal_eps: offset_pos_equal_eps(points, closed, distance.abs() * count as f64)?,
         offset_dist_eps: OFFSET_DIST_EPS,
         ..Default::default()
     };
@@ -747,6 +825,21 @@ mod tests {
                 "{actual:?} != {expected:?}"
             );
         }
+    }
+
+    #[test]
+    fn offset_epsilon_drops_below_fine_corner_cross_products_and_rejects_round_off() {
+        // A corner whose cross product is exactly the default positional epsilon.
+        let corner = [[0., 0., 0.], [10., 0., 0.], [20., 1e-6, 0.]];
+        let eps = offset_pos_equal_eps(&corner, false, 1.).unwrap();
+        let cross = 10. * 1e-6;
+        assert!(eps < cross, "{eps} !< {cross}");
+        assert!(eps < POS_EQUAL_EPS, "{eps}");
+
+        // The same corner far from the origin is buried in the round-off of the offset coordinates.
+        let far = [[1e12, 0., 0.], [1e12 + 10., 0., 0.], [1e12 + 20., 1e-6, 0.]];
+        let err = offset_pos_equal_eps(&far, false, 1.).unwrap_err();
+        assert!(err.contains("丸め誤差"), "{err}");
     }
 
     #[test]
