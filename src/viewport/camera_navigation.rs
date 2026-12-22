@@ -154,6 +154,7 @@ impl Viewport {
     // Scan only on a requested camera operation, using the existing bounded
     // drawable scene. Do not rebuild geometry or change selection/picking.
     fn selected_bounds(&self, ids: &BTreeSet<u64>) -> Option<Bounds> {
+        let scene = self.display_scene();
         let mut bounds: Option<Bounds> = None;
         let mut include = |p: V3| {
             if let Some(b) = &mut bounds {
@@ -162,20 +163,20 @@ impl Viewport {
                 bounds = Some(Bounds::point(p));
             }
         };
-        for t in &self.scene.triangles {
+        for t in &scene.triangles {
             if ids.contains(&t.node_id) {
                 for p in t.p {
                     include(p);
                 }
             }
         }
-        for s in &self.scene.segments {
+        for s in &scene.segments {
             if ids.contains(&s.node_id) {
                 include(s.a);
                 include(s.b);
             }
         }
-        for p in &self.scene.points {
+        for p in &scene.points {
             if ids.contains(&p.node_id) {
                 include(p.p);
             }
@@ -521,6 +522,80 @@ mod tests {
         v.apply_selected_camera_request(false);
         assert_eq!(v.target, before);
         assert!(v.selected_camera_request.is_none());
+    }
+
+    #[test]
+    fn selected_camera_frames_only_geometry_visible_in_the_active_section() {
+        let mut viewport = Viewport {
+            first_fit: false,
+            span: 220.,
+            show_orientation_cube: false,
+            ..Default::default()
+        };
+        viewport.set_view("top");
+        let items = [
+            PreviewItem {
+                node_id: 7,
+                selected: true,
+                tree: Tree::single(Value::Curve(Arc::new(nodes::model::Curve {
+                    points: vec![[-100., 0., 0.], [20., 0., 0.]],
+                    closed: false,
+                    geometry: None,
+                }))),
+            },
+            item(8, &[[-80., 0., 0.]]),
+        ];
+        viewport.section.enabled = true;
+        viewport.section.axis = crate::viewport::section_display::Axis::X;
+        viewport.section.position = 0.;
+        viewport.section.keep_positive = true;
+        let ctx = egui::Context::default();
+        let frame = |viewport: &mut Viewport| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 600.))),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        assert!(viewport.show(ui, &items).is_none());
+                    });
+                },
+            );
+        };
+        frame(&mut viewport);
+        let generation = viewport.generation;
+        let shown = viewport.display_scene();
+        assert!(shown.points.is_empty());
+        let bounds = shown
+            .bounds
+            .expect("the positive piece of the curve is drawn");
+        assert_eq!(bounds.min, [0., 0., 0.]);
+        assert_eq!(bounds.max, [20., 0., 0.]);
+
+        viewport.selected_camera_request =
+            Some((BTreeSet::from([7, 8]), SelectedCameraAction::Frame));
+        frame(&mut viewport);
+        assert_eq!(
+            viewport.target,
+            [10., 0., 0.],
+            "frame selection must ignore geometry that the active section hides"
+        );
+        let framed_span = viewport.span;
+        let view_rect = viewport.test_viewport_rect().unwrap();
+        for point in [[0., 0., 0.], [20., 0., 0.]] {
+            assert!(view_rect.contains(viewport.test_project(point).unwrap()));
+        }
+
+        viewport.selected_camera_request = Some((BTreeSet::from([8]), SelectedCameraAction::Pivot));
+        frame(&mut viewport);
+        assert_eq!(
+            viewport.target,
+            [10., 0., 0.],
+            "a fully clipped source must be a no-op"
+        );
+        assert_eq!(viewport.span, framed_span);
+        assert_eq!(viewport.generation, generation);
     }
 
     #[test]
