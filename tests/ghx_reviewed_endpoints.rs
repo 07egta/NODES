@@ -143,8 +143,7 @@ fn explicit_xyz_and_dispatch_bindings_survive_native_roundtrip() {
         },
     );
     let error = bind_reviewed_wires(SAMPLE.as_bytes(), &base, &sources, &self_side)
-        .err()
-        .expect("reviewed GHX binding accepted a new node-level cycle");
+        .expect_err("reviewed GHX binding accepted a new node-level cycle");
     assert!(error.contains("node-level dependency cycle"));
     assert_eq!(base.encode().unwrap(), before);
 
@@ -174,8 +173,7 @@ fn explicit_xyz_and_dispatch_bindings_survive_native_roundtrip() {
     assert_eq!(loaded.wires.last().unwrap().from, sources[&guid(22)]);
     assert_eq!(loaded.wires.last().unwrap().to, sinks[4]);
     let new_cycle = bind_reviewed_wires(SAMPLE.as_bytes(), &historical, &sources, &self_side)
-        .err()
-        .expect("a preexisting loop authorized a new reviewed GHX cycle");
+        .expect_err("a preexisting loop authorized a new reviewed GHX cycle");
     assert!(new_cycle.contains("node-level dependency cycle"));
     assert_eq!(historical.encode().unwrap(), historical_bytes);
 
