@@ -1575,6 +1575,59 @@ pub fn save_part(path: &Path, graph: &Graph, def_id: u64) -> Result<(), String> 
     })
 }
 
+/// Compare raw bytes, not parsed geometry: overwrite consent applies to the
+/// exact existing file, even if the user is intentionally replacing a small
+/// malformed part. Refuse oversized targets without retaining unbounded input.
+pub fn part_export_revision(path: &Path) -> Result<Vec<u8>, String> {
+    let metadata = std::fs::symlink_metadata(path)
+        .map_err(|e| format!("部品の保存先を確認できませんでした: {e}"))?;
+    if !metadata.is_file() || metadata.permissions().readonly() {
+        return Err("部品の保存先には書き込み可能な通常のファイルを指定してください。".into());
+    }
+    let file = File::open(path).map_err(|e| format!("部品の保存先を開けませんでした: {e}"))?;
+    let opened = file
+        .metadata()
+        .map_err(|e| format!("部品の保存先を確認できませんでした: {e}"))?;
+    if !opened.is_file() || opened.permissions().readonly() {
+        return Err("部品の保存先には書き込み可能な通常のファイルを指定してください。".into());
+    }
+    let mut bytes = Vec::new();
+    file.take((MAX_PART_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("部品の保存先を読み込めませんでした: {e}"))?;
+    if bytes.len() > MAX_PART_BYTES {
+        return Err("上書き先の部品が大きすぎます。別の名前で書き出してください。".into());
+    }
+    Ok(bytes)
+}
+
+/// Overwrite only the revision presented by the existing-file confirmation.
+/// This is byte comparison, not a filesystem-wide compare-and-swap.
+pub fn save_part_for_revision(
+    path: &Path,
+    graph: &Graph,
+    def_id: u64,
+    expected: &[u8],
+) -> Result<(), String> {
+    let check = || {
+        if part_export_revision(path).is_ok_and(|bytes| bytes == expected) {
+            Ok(())
+        } else {
+            Err("書き出し競合: 確認中に部品の保存先が変わりました。保存先を確認してやり直してください。".into())
+        }
+    };
+    check()?;
+    let text = export_part(graph, def_id)?;
+    crate::persistence::atomic_write_after_staging(
+        path,
+        |file| {
+            use std::io::Write;
+            file.write_all(text.as_bytes())
+        },
+        check,
+    )
+}
+
 pub fn load_part(path: &Path, graph: &mut Graph) -> Result<u64, String> {
     // Check before opening: a FIFO can block in File::open before our bounded
     // reader gets a chance to run. Match the project/GHX input contract.
