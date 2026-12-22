@@ -132,6 +132,7 @@ pub struct GraphCanvas {
     wire_menu_epoch: u64,
     keyboard_output_popup: Option<(NodeId, u64, Id)>,
     keyboard_zoom_start_focus_free: bool,
+    file_picker_covers_canvas_once: bool,
     space_pan_blocked_until_release: bool,
     touch_gate: TouchGate,
     keyboard_coordinate_focus: Option<Id>,
@@ -1833,6 +1834,11 @@ impl GraphCanvas {
         self.keyboard_zoom_start_focus_free = focus_free;
     }
 
+    /// The foreground file picker owns pointer and keyboard input for this draw.
+    pub(crate) fn cover_with_file_picker_once(&mut self) {
+        self.file_picker_covers_canvas_once = true;
+    }
+
     pub(crate) fn close_coordinate_keyboard_popup(&mut self, ctx: &egui::Context) {
         if let Some((_, _, popup)) = self.keyboard_output_popup.take() {
             egui::Popup::close_id(ctx, popup);
@@ -1911,7 +1917,13 @@ impl GraphCanvas {
         let mut out = CanvasOutcome::default();
         let mut seen_keyboard_popup = false;
         let keyboard_zoom_focus_free = std::mem::take(&mut self.keyboard_zoom_start_focus_free);
+        let file_picker_open = std::mem::take(&mut self.file_picker_covers_canvas_once);
+        if file_picker_open {
+            ui.disable();
+            self.minimap_drag_offset = None;
+        }
         let keep_keyboard_menu = keyboard_allowed
+            && !file_picker_open
             && self.connecting.is_none()
             && self.dragging.is_none()
             && self.box_start.is_none()
@@ -2014,7 +2026,8 @@ impl GraphCanvas {
                     _ => {}
                 }
             }
-            i.key_pressed(egui::Key::Escape)
+            file_picker_open
+                || i.key_pressed(egui::Key::Escape)
                 || !i.raw.focused
                 || i.raw
                     .events
@@ -2146,7 +2159,8 @@ impl GraphCanvas {
         let mut mixed_repress_motion = false;
         if !space_down {
             self.space_pan_blocked_until_release = false;
-        } else if !keyboard_zoom_focus_free
+        } else if file_picker_open
+            || !keyboard_zoom_focus_free
             || !space_frame_allowed
             || ui.ctx().wants_keyboard_input()
         {
