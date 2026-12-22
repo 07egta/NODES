@@ -4757,6 +4757,11 @@ impl NodesApp {
             });
     }
     fn right_panel(&mut self, ctx: &egui::Context) {
+        // Earlier input in this frame may have changed the graph, before
+        // finish_document_edits advances the compute revision. Paint the
+        // adopted geometry, but don't interact with it in that interval.
+        let result_current = interactions_are_current(self.stale())
+            && same_calculation(&self.edits.previous.graph, &self.project.graph);
         let bounds = sidebar_width::workspace(ctx.available_rect().width());
         self.sidebar_widths.prepare(ctx, "workspace", bounds);
         egui::SidePanel::right("workspace")
@@ -4818,7 +4823,7 @@ impl NodesApp {
                             {
                                 self.fit_preview();
                             }
-                            let current = interactions_are_current(self.stale());
+                            let current = result_current;
                             self.viewport.selected_camera_controls(
                                 ui,
                                 &self.canvas.selected,
@@ -4859,20 +4864,18 @@ impl NodesApp {
                 // selection or the ordinary preview cache for a held key.
                 let hovered = if self.coordinate_popup_allowed()
                     && !self.command_palette.open
-                    && !self.stale()
+                    && result_current
                 {
                     self.canvas.temporary_preview_target(ctx, &self.project)
                 } else {
                     None
                 };
                 let temporary = hovered.filter(|id| {
-                    same_calculation(&self.edits.previous.graph, &self.project.graph)
-                        && self
-                            .evaluation
-                            .as_ref()
-                            .and_then(|e| e.outputs.get(id))
-                            .and_then(|result| result.as_ref().ok())
-                            .is_some_and(crate::diagnostics_ui::temporary_preview_tree_fits)
+                    self.evaluation
+                        .as_ref()
+                        .and_then(|e| e.outputs.get(id))
+                        .and_then(|result| result.as_ref().ok())
+                        .is_some_and(crate::diagnostics_ui::temporary_preview_tree_fits)
                 });
                 // Read the mode after its controls so a completed snapshot uses
                 // the current selection/filter immediately.
@@ -4883,7 +4886,7 @@ impl NodesApp {
                     "一時表示できる形状がないか、表示上限を超えています。".to_owned()
                 } else {
                     preview_result_label(
-                        self.stale(),
+                        !result_current,
                         self.worker_failed,
                         self.evaluation.as_ref(),
                         self.preview_cache
@@ -4905,7 +4908,7 @@ impl NodesApp {
                 // Rendering follows the last adopted result even while a newer
                 // revision is pending; interaction and picking stay on the
                 // latest revision only.
-                let current = temporary.is_none() && interactions_are_current(self.stale());
+                let current = temporary.is_none() && result_current;
                 if items.is_none() {
                     self.discard_outdated_preview();
                 }
@@ -4916,8 +4919,7 @@ impl NodesApp {
                     && !self.suppress_history
                     && !self.replaced_document_this_frame
                     && self.coordinate_popup_allowed()
-                    && !self.command_palette.open
-                    && same_calculation(&self.edits.previous.graph, &self.project.graph);
+                    && !self.command_palette.open;
                 let gumball_selected =
                     crate::viewport::gumball::single_selected(&self.canvas.selected);
                 let candidate = if gumball_current {
@@ -6460,6 +6462,12 @@ mod unexpected_exit_checkpoint_tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(std::env::temp_dir().join(format!(
             "nodes-unexpected-exit-{}-{nonce}",
             std::process::id()
@@ -7460,6 +7468,12 @@ mod import_path_ui_tests {
                 .duration_since(std::time::UNIX_EPOCH)
                 .expect("clock")
                 .as_nanos();
+            // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let nonce = format!(
+                "{nonce}-{}",
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            );
             let path = std::env::temp_dir().join(format!(
                 "nodes-import-path-{name}-{}-{nonce}",
                 std::process::id()
@@ -7922,6 +7936,12 @@ mod export_3dm_ui_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(std::env::temp_dir().join(format!(
             "nodes-export-notice-{}-{nonce}",
             std::process::id()
@@ -8061,6 +8081,12 @@ mod export_3dm_project_drop_tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let stamp = format!(
+            "{stamp}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(
             std::env::temp_dir().join(format!("nodes-3dm-drop-{}-{stamp}", std::process::id())),
         );
@@ -8132,6 +8158,12 @@ mod export_3dm_project_drop_tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let stamp = format!(
+            "{stamp}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(
             std::env::temp_dir().join(format!("nodes-3dm-edit-{}-{stamp}", std::process::id())),
         );
@@ -8202,6 +8234,12 @@ mod import_relink_target_tests {
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos();
+            // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let stamp = format!(
+                "{stamp}-{}",
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            );
             let name = format!("nodes-relink-{}-{stamp}", std::process::id());
             let path = std::env::temp_dir().join(name);
             std::fs::create_dir_all(&path).unwrap();
@@ -8604,6 +8642,12 @@ mod save_shortcut_ui_tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(
             std::env::temp_dir().join(format!("nodes-undo-save-{}-{nonce}", std::process::id())),
         );
@@ -8736,6 +8780,12 @@ mod save_shortcut_ui_tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let stamp = format!(
+            "{stamp}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let scratch = Scratch(
             std::env::temp_dir().join(format!("nodes-mixed-drop-{}-{stamp}", std::process::id())),
         );
@@ -8820,6 +8870,12 @@ mod save_shortcut_ui_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(
             std::env::temp_dir().join(format!("nodes-pending-save-{}-{nonce}", std::process::id())),
         );
@@ -8884,6 +8940,12 @@ mod save_shortcut_ui_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(
             std::env::temp_dir().join(format!("nodes-recovery-ui-{}-{nonce}", std::process::id())),
         );
@@ -8934,6 +8996,12 @@ mod save_shortcut_ui_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(std::env::temp_dir().join(format!(
             "nodes-save-shortcut-{}-{nonce}",
             std::process::id()
@@ -9014,6 +9082,12 @@ mod save_shortcut_ui_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(std::env::temp_dir().join(format!(
             "nodes-gcode-draft-save-{}-{nonce}",
             std::process::id()
@@ -9202,6 +9276,12 @@ mod save_shortcut_ui_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = (0..64)
             .find_map(|attempt| {
                 let path = std::env::temp_dir().join(format!(
@@ -9320,6 +9400,12 @@ mod save_shortcut_ui_tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(std::env::temp_dir().join(format!(
             "nodes-shortcut-text-{}-{nonce}",
             std::process::id()
@@ -9415,6 +9501,12 @@ mod startup_recovery_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(
             std::env::temp_dir().join(format!("nodes-{label}-{}-{nonce}", std::process::id())),
         );
@@ -9488,6 +9580,12 @@ mod project_name_limit_ui_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(
             std::env::temp_dir().join(format!("nodes-project-name-{}-{nonce}", std::process::id())),
         );
@@ -10307,6 +10405,12 @@ mod inspector_name_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let dir = std::env::temp_dir().join(format!(
             "nodes-inspector-name-{}-{nonce}",
             std::process::id(),
