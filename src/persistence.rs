@@ -1203,6 +1203,15 @@ fn meshes(trees: &[Tree]) -> Result<(Vec<&Mesh>, usize), String> {
     meshes_of(trees.iter())
 }
 
+// Exact B-reps export their welded display mesh.
+pub(crate) fn export_mesh(value: &Value) -> Option<&std::sync::Arc<Mesh>> {
+    match value {
+        Value::Mesh(mesh) => Some(mesh),
+        Value::Brep(brep) => Some(brep.preview()),
+        _ => None,
+    }
+}
+
 /// Same as `meshes` for trees that are only borrowed (no copy of the tree is needed).
 fn meshes_of<'a>(trees: impl Iterator<Item = &'a Tree>) -> Result<(Vec<&'a Mesh>, usize), String> {
     let mut result = Vec::new();
@@ -1210,13 +1219,7 @@ fn meshes_of<'a>(trees: impl Iterator<Item = &'a Tree>) -> Result<(Vec<&'a Mesh>
     let mut vertices = 0usize;
     let mut triangles = 0usize;
     for value in trees.flat_map(|t| t.branches.values()).flatten() {
-        // Exact B-reps export their welded display mesh (`kernel_bridge::display_mesh`).
-        let mesh = match value {
-            Value::Mesh(mesh) => Some(mesh),
-            Value::Brep(b) => Some(b.preview()),
-            _ => None,
-        };
-        if let Some(mesh) = mesh {
+        if let Some(mesh) = export_mesh(value) {
             vertices = vertices.saturating_add(mesh.vertices.len());
             triangles = triangles.saturating_add(mesh.triangles.len());
             if vertices > MAX_EXPORT_VERTICES || triangles > MAX_EXPORT_TRIANGLES {
