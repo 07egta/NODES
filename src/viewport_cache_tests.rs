@@ -632,7 +632,7 @@ fn preview_display_controls_preserve_selection_and_scene() {
         test.app.preview_mode = filter;
         test.frame(vec![]);
         let initial = test.frame(vec![]);
-        display_label_pos(&initial, "現在：シェード");
+        display_label_pos(&initial, "シェード");
         let before = test.app.viewport.test_cache_state();
         let mesh = test.mesh();
         let revision = test.app.revision;
@@ -640,14 +640,10 @@ fn preview_display_controls_preserve_selection_and_scene() {
         let serial = test.app.evaluation_serial;
         assert!(before.has_bounds && before.triangles > 0);
 
-        for (label, wireframe, current) in [
-            ("ワイヤー", true, "現在：ワイヤー"),
-            ("シェード", false, "現在：シェード"),
-            ("シェード", false, "現在：シェード"),
-        ] {
+        for (label, wireframe) in [("ワイヤー", true), ("シェード", false), ("シェード", false)]
+        {
             click_display_choice(&mut test, label);
-            let frame = test.frame(vec![]);
-            display_label_pos(&frame, current);
+            test.frame(vec![]);
             assert_eq!(test.app.viewport.wireframe, wireframe);
             assert_eq!(test.app.viewport.accurate_depth, accurate_depth);
             assert_eq!(test.app.preview_mode, filter);
@@ -682,13 +678,11 @@ fn preview_display_controls_follow_existing_command_during_pending_evaluation() 
     let result_revision = test.app.result_revision;
     test.app
         .execute_command(CommandAction::ToggleWireframe, &test.context);
-    let frame = test.frame(vec![]);
-    display_label_pos(&frame, "現在：ワイヤー");
+    test.frame(vec![]);
     assert!(test.app.viewport.wireframe);
 
     click_display_choice(&mut test, "シェード");
-    let frame = test.frame(vec![]);
-    display_label_pos(&frame, "現在：シェード");
+    test.frame(vec![]);
     assert!(!test.app.viewport.wireframe);
     assert!(test.app.stale());
     assert_eq!(test.app.canvas.selected, selection);
@@ -1009,20 +1003,22 @@ fn viewport_display_mode_header_and_command_preserve_selection() {
             .find_map(|shape| find(&shape.shape, shape.clip_rect, caption))
     }
 
-    fn assert_mode(output: &egui::FullOutput, wireframe: bool) {
-        let (current, other) = if wireframe {
-            ("現在: ワイヤー（面＋辺）", "現在: シェーディング")
-        } else {
-            ("現在: シェーディング", "現在: ワイヤー（面＋辺）")
-        };
-        assert!(visible_label(output, current).is_some(), "{current}");
-        assert!(visible_label(output, other).is_none(), "{other}");
+    /// Both choices stay visible; which one is active is asserted on the viewport.
+    fn assert_mode(output: &egui::FullOutput) {
+        for label in ["シェード", "ワイヤー"] {
+            assert!(visible_label(output, label).is_some(), "{label}");
+        }
     }
 
     fn click_toggle(test: &mut PreviewTest) -> egui::FullOutput {
         test.frame(vec![]);
         let output = test.frame(vec![]);
-        let pos = visible_label(&output, "表示切替").expect("display control must be visible");
+        let other = if test.app.viewport.wireframe {
+            "シェード"
+        } else {
+            "ワイヤー"
+        };
+        let pos = visible_label(&output, other).expect("display control must be visible");
         test.frame(vec![egui::Event::PointerMoved(pos)]);
         for pressed in [true, false] {
             test.frame(vec![egui::Event::PointerButton {
@@ -1054,7 +1050,7 @@ fn viewport_display_mode_header_and_command_preserve_selection() {
         test.app.preview_mode = filter;
         test.frame(vec![]);
         let frame = test.frame(vec![]);
-        assert_mode(&frame, false);
+        assert_mode(&frame);
         let before = test.app.viewport.test_cache_state();
         assert!(before.triangles > 0);
         assert!(before.selected_triangles > 0);
@@ -1075,7 +1071,7 @@ fn viewport_display_mode_header_and_command_preserve_selection() {
                 click_toggle(&mut test)
             };
             assert_eq!(test.app.viewport.wireframe, wireframe);
-            assert_mode(&frame, wireframe);
+            assert_mode(&frame);
             assert_eq!(test.app.canvas.selected, selection);
             assert_eq!(test.app.preview_mode, filter);
             assert_eq!(test.app.viewport.accurate_depth, depth);

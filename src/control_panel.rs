@@ -4,6 +4,7 @@
 //! `params["value"]` that the Number node itself uses. Stale and non-Number
 //! marks are skipped at display time, so opening or drawing the panel cannot
 //! mutate the saved graph.
+use crate::theme::CompactButton as _;
 use crate::{app, persistence::Project, theme};
 use eframe::egui::{self, RichText};
 use nodes::model::{DataType, InputSpec, NodeId, NodeKind};
@@ -159,7 +160,7 @@ impl ControlPanelWindow {
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     if ui
-                                        .small_button("×")
+                                        .compact_button("×")
                                         .on_hover_text("操作盤から外す")
                                         .clicked()
                                     {
@@ -168,7 +169,7 @@ impl ControlPanelWindow {
                                     if ui
                                         .add_enabled(
                                             index + 1 < rows.len(),
-                                            egui::Button::new("↓").small(),
+                                            crate::theme::compact("↓"),
                                         )
                                         .on_hover_text("下へ移動")
                                         .clicked()
@@ -176,7 +177,7 @@ impl ControlPanelWindow {
                                         pending = Some(Pending::Move(row.id, 1));
                                     }
                                     if ui
-                                        .add_enabled(index > 0, egui::Button::new("↑").small())
+                                        .add_enabled(index > 0, crate::theme::compact("↑"))
                                         .on_hover_text("上へ移動")
                                         .clicked()
                                     {

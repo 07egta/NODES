@@ -1,6 +1,7 @@
 //! A small filesystem picker that needs no desktop portal or native dialog.
 //! This module only reads directories and returns a chosen path; the caller writes.
 
+use crate::theme::CompactButton as _;
 use eframe::egui::{self, RichText};
 use std::ffi::OsStr;
 use std::fs;
@@ -392,11 +393,11 @@ impl FilePicker {
 
                 ui.horizontal_wrapped(|ui| {
                     for (label, directory) in &self.shortcuts {
-                        if ui.small_button(label).clicked() {
+                        if ui.compact_button(label).clicked() {
                             navigate = Some(directory.clone());
                         }
                     }
-                    if ui.small_button("更新").clicked() {
+                    if ui.compact_button("更新").clicked() {
                         refresh_current = true;
                     }
                 });
@@ -525,10 +526,7 @@ impl FilePicker {
                             .desired_width(ui.available_width())
                             .hint_text(format!("作品.{}", self.task.extension())),
                     );
-                    if self.focus_filename {
-                        field.request_focus();
-                        self.focus_filename = false;
-                    }
+                    crate::ui_polish::focus_until_held(&field, &mut self.focus_filename);
                     if field.changed() {
                         self.selected_file = None;
                         self.error = None;

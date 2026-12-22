@@ -2,6 +2,7 @@
 //!
 //! Tips live in a lookup table (not an exhaustive `match`) so node kinds added later
 //! still get a page; they fall back to [`FALLBACK_TIP`] until someone writes one.
+use crate::theme::CompactButton as _;
 use crate::{theme, ui_polish};
 use eframe::egui::{self, Align, Layout, RichText};
 use nodes::model::{DataType, InputSpec, NodeKind};
@@ -745,7 +746,7 @@ impl HelpWindow {
                                     .desired_width(220.),
                             )
                             .changed();
-                        if ui.small_button("データの形について").clicked() {
+                        if ui.compact_button("データの形について").clicked() {
                             self.kind = None;
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

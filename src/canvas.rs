@@ -7,6 +7,7 @@ use crate::data_view;
 use crate::lock_visual;
 use crate::melt;
 use crate::theme;
+use crate::theme::CompactButton as _;
 use crate::ui_polish;
 use eframe::egui::epaint::{RectShape, TessellationOptions, Tessellator};
 use eframe::egui::{self, Align2, Color32, FontId, Id, Pos2, Rect, Sense, Shape, Stroke, Vec2};
@@ -595,6 +596,33 @@ fn height(node: &Node) -> f32 {
         return DOT_H;
     }
     HEADER + ROW * node.kind.spec().inputs.len() as f32 + 27.0
+}
+
+/// Move a node added without an explicit position below whatever it would cover.
+/// Bounded: a crowded column gives up and keeps the last candidate.
+fn settle_new_node(graph: &mut Graph, id: NodeId) {
+    const GAP: f32 = 24.;
+    let Some(node) = graph.node(id) else { return };
+    let size = node_size(node);
+    let mut at = node.position;
+    for _ in 0..graph.nodes.len() {
+        let wanted = Rect::from_min_size(Pos2::new(at[0], at[1]), size).expand(GAP * 0.5);
+        let blocking = graph
+            .nodes
+            .iter()
+            .filter(|n| n.id != id)
+            .map(|n| Rect::from_min_size(Pos2::new(n.position[0], n.position[1]), node_size(n)))
+            .filter(|rect| rect.intersects(wanted))
+            .map(|rect| rect.max.y)
+            .fold(f32::NEG_INFINITY, f32::max);
+        if !blocking.is_finite() {
+            break;
+        }
+        at[1] = blocking + GAP;
+    }
+    if let Some(node) = graph.node_mut(id) {
+        node.position = at;
+    }
 }
 
 fn node_size(node: &Node) -> Vec2 {
@@ -1493,6 +1521,30 @@ impl GraphCanvas {
     }
     /// Move the canvas only when an inserted coordinate card would be clipped.
     /// Prefer preserving scale and changing each pan axis by the minimum needed.
+    /// Finish placing a node whose position was chosen by the app rather than the user:
+    /// move it off other cards, then scroll just enough to show all of it.
+    pub(crate) fn place_new_node(&self, project: &mut Project, id: NodeId) {
+        settle_new_node(&mut project.graph, id);
+        let Some(rect) = self.last_rect else { return };
+        let Some(node) = project.graph.node(id) else {
+            return;
+        };
+        // The lower edge also holds the selection line and notices.
+        let visible = Rect::from_min_max(
+            rect.min + egui::vec2(24., 24.),
+            rect.max - egui::vec2(24., 72.),
+        );
+        let card = Rect::from_min_size(
+            to_screen(node.position, rect, project.pan, project.zoom),
+            node_size(node) * project.zoom,
+        );
+        for axis in 0..2 {
+            // The top-left corner wins when the card is larger than the view.
+            let over = (card.max[axis] - visible.max[axis]).max(0.);
+            let min = card.min[axis] - over;
+            project.pan[axis] += min.max(visible.min[axis]) - card.min[axis];
+        }
+    }
     pub(crate) fn reveal_coordinates(
         &self,
         project: &mut Project,
@@ -2262,6 +2314,10 @@ impl GraphCanvas {
         if self.dragging.is_some() {
             self.advance_node_drag(ui, p);
         }
+        // Real widgets on the cards must stay inside the canvas like the painted parts do:
+        // otherwise a scrolled card's sliders and values cover (and take clicks from) the toolbar.
+        // Nothing is drawn in this `ui` below the canvas, so the clip needs no restoring.
+        ui.set_clip_rect(ui.clip_rect().intersect(rect));
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0, theme::canvas_bg());
         let zoom = p.zoom;
@@ -3957,7 +4013,7 @@ impl GraphCanvas {
                         // for a pointer, but make dismissal discoverable in
                         // the regular tab order before clipped content.
                         if ui.ctx().content_rect().height() < 150. {
-                            let dismiss = ui.small_button("プローブを閉じる");
+                            let dismiss = ui.compact_button("プローブを閉じる");
                             if dismiss.clicked() {
                                 close_compact = true;
                                 ui.memory_mut(|m| m.surrender_focus(dismiss.id));
@@ -5167,7 +5223,7 @@ impl WireFocus {
     pub fn unrelated_factor(self) -> f32 {
         match self {
             Self::Off => 1.,
-            Self::Faint => 0.35,
+            Self::Faint => 0.6,
             Self::Fainter => 0.12,
             Self::SelectedOnly => 0.,
         }
@@ -6237,6 +6293,98 @@ mod premium_tests {
         let before = graph.clone();
         assert!(insert_reroute(&mut graph, from, to, "a", [220., 0.]).is_err());
         assert_eq!(graph, before);
+    }
+
+    #[test]
+    fn scrolled_node_controls_never_draw_over_the_toolbar() {
+        fn has_text(shape: &Shape) -> bool {
+            match shape {
+                Shape::Text(_) => true,
+                Shape::Vec(shapes) => shapes.iter().any(has_text),
+                _ => false,
+            }
+        }
+        let mut graph = Graph::default();
+        graph.add(NodeKind::Box, [60., 40.]).unwrap();
+        let mut project = Project::new("clip", graph);
+        project.zoom = 1.;
+        let mut canvas = GraphCanvas::default();
+        let ctx = egui::Context::default();
+        for scroll in [0., -60., -90., -120.] {
+            project.pan = [0., scroll];
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(700., 500.))),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.add_space(120.); // the toolbar
+                        canvas.show(ui, &mut project, None, false);
+                    });
+                },
+            );
+            let rect = canvas.last_rect.unwrap();
+            assert!(rect.min.y >= 120.);
+            for shape in output.shapes.iter().filter(|s| has_text(&s.shape)) {
+                assert!(
+                    shape.clip_rect.min.y >= rect.min.y,
+                    "scroll {scroll}: {:?} may draw above {rect:?}",
+                    shape.clip_rect
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn automatically_placed_node_never_covers_another_node() {
+        let mut graph = Graph::default();
+        let mut placed = Vec::new();
+        for _ in 0..6 {
+            let id = graph.add(NodeKind::Box, [100., 80.]).unwrap();
+            settle_new_node(&mut graph, id);
+            placed.push(id);
+        }
+        // The view follows a node that had to move out of sight.
+        let mut project = Project::new("place", graph.clone());
+        let canvas = GraphCanvas {
+            last_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(700., 420.))),
+            ..Default::default()
+        };
+        let last = *placed.last().unwrap();
+        canvas.place_new_node(&mut project, last);
+        let node = project.graph.node(last).unwrap();
+        let card = Rect::from_min_size(
+            to_screen(
+                node.position,
+                canvas.last_rect.unwrap(),
+                project.pan,
+                project.zoom,
+            ),
+            node_size(node) * project.zoom,
+        );
+        assert!(canvas.last_rect.unwrap().contains_rect(card), "{card:?}");
+        // A node already in sight does not scroll the canvas.
+        let pan = project.pan;
+        canvas.place_new_node(&mut project, last);
+        assert_eq!(project.pan, pan);
+        // A free spot is kept exactly as requested.
+        assert_eq!(graph.node(placed[0]).unwrap().position, [100., 80.]);
+        let rects: Vec<Rect> = placed
+            .iter()
+            .map(|id| {
+                let node = graph.node(*id).unwrap();
+                Rect::from_min_size(
+                    Pos2::new(node.position[0], node.position[1]),
+                    node_size(node),
+                )
+            })
+            .collect();
+        for (i, a) in rects.iter().enumerate() {
+            for b in &rects[i + 1..] {
+                assert!(!a.intersects(*b), "{a:?} covers {b:?}");
+            }
+        }
     }
 
     #[test]

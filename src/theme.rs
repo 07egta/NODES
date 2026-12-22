@@ -596,6 +596,36 @@ pub fn category_color(category: &str) -> Color32 {
     )
 }
 
+/// Translucent backing for text drawn over the 3D view, which has its own
+/// light and dark backgrounds independent of the window theme.
+pub fn viewport_label_bg(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_black_alpha(120)
+    } else {
+        Color32::from_white_alpha(170)
+    }
+}
+
+/// A low button for dense toolbars. egui's own `small()` drops all vertical
+/// padding, which leaves the frame shorter than Japanese text.
+pub fn compact<'a>(text: impl egui::IntoAtoms<'a>) -> egui::Button<'a> {
+    egui::Button::new(text)
+        .small()
+        .min_size(egui::vec2(0.0, COMPACT_BUTTON_HEIGHT))
+}
+
+pub const COMPACT_BUTTON_HEIGHT: f32 = 22.0;
+
+pub trait CompactButton {
+    fn compact_button<'a>(&mut self, text: impl egui::IntoAtoms<'a>) -> egui::Response;
+}
+
+impl CompactButton for egui::Ui {
+    fn compact_button<'a>(&mut self, text: impl egui::IntoAtoms<'a>) -> egui::Response {
+        self.add(compact(text))
+    }
+}
+
 /// Port colors describe the data type, not the component category. The tooltip also
 /// spells the type out, so connections never rely on color alone.
 pub fn port_color(kind: nodes::model::DataType) -> Color32 {

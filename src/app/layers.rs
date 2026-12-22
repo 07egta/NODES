@@ -1,5 +1,6 @@
 //! Session-local presentation layers. A membership identifies an entire preview
 //! producer, not a mesh item or a persistent CAD object.
+use crate::theme::CompactButton as _;
 use nodes::model::{Graph, NodeId, NodeKind};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -369,7 +370,7 @@ impl Layers {
                 ui.horizontal(|ui| {
                     ui.label("検索");
                     ui.text_edit_singleline(&mut self.query);
-                    if ui.small_button("解除").clicked() {
+                    if ui.compact_button("解除").clicked() {
                         self.query.clear();
                     }
                 });
@@ -452,10 +453,10 @@ impl Layers {
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
                     ui.label(format!("{} レイヤーを選択", self.chosen.len()));
-                    if ui.small_button("検索結果を選択").clicked() {
+                    if ui.compact_button("検索結果を選択").clicked() {
                         self.chosen = rows.iter().map(|row| row.0).collect();
                     }
-                    if ui.small_button("選択解除").clicked() {
+                    if ui.compact_button("選択解除").clicked() {
                         self.chosen.clear();
                     }
                 });

@@ -1,5 +1,6 @@
 //! egui pieces for the script node editor and for cluster parts (kept out of app.rs).
 use crate::theme;
+use crate::theme::CompactButton as _;
 use eframe::egui::{self, RichText};
 use nodes::{
     cluster,
@@ -373,18 +374,18 @@ pub fn library_parts(ui: &mut egui::Ui, graph: &Graph) -> Option<PartAction> {
                 action = Some(PartAction::Add(def.id));
             }
             if ui
-                .small_button("反復")
+                .compact_button("反復")
                 .on_hover_text("同じ部品を回数ぶん くり返す反復ノードとして置く")
                 .clicked()
             {
                 action = Some(PartAction::AddLoop(def.id));
             }
-            if ui.small_button("書き出し").clicked() {
+            if ui.compact_button("書き出し").clicked() {
                 action = Some(PartAction::Export(def.id));
             }
         });
     }
-    if ui.small_button("部品を読み込む…").clicked() {
+    if ui.compact_button("部品を読み込む…").clicked() {
         action = Some(PartAction::Import);
     }
     action

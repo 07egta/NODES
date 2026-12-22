@@ -1,4 +1,5 @@
 //! The lighting panel owns session-local settings; .morph is unchanged.
+use crate::theme::CompactButton as _;
 use eframe::egui;
 use nodes::lighting::{LightMode, LightingSettings, MAX_LIGHTING_JSON_BYTES};
 
@@ -133,7 +134,7 @@ impl LightingPanel {
                 );
                 number(ui, "HDRI 回転 (°)", &mut s.hdri_rotation_deg, 0.0, 360.0, 1.0);
                 number(ui, "HDRI 相対強度", &mut s.hdri_intensity, 0.0, 16.0, 0.05);
-                if ui.small_button("照明を初期値へ戻す").clicked() {
+                if ui.compact_button("照明を初期値へ戻す").clicked() {
                     s = LightingSettings::default();
                 }
                 if s != self.settings {

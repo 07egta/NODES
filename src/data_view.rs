@@ -520,7 +520,7 @@ pub fn show_tree(ui: &mut egui::Ui, tree: &Tree, salt: &str, max_height: f32) {
                                         && ui
                                             .add_enabled(
                                                 !brep_inspector_ui::busy(),
-                                                egui::Button::new("形状検査").small(),
+                                                crate::theme::compact("形状検査"),
                                             )
                                             .on_hover_text("面・稜線と表示メッシュを確認します。")
                                             .clicked()
@@ -538,7 +538,7 @@ pub fn show_tree(ui: &mut egui::Ui, tree: &Tree, salt: &str, max_height: f32) {
                                         && ui
                                             .add_enabled(
                                                 !quality_report_ui::busy(),
-                                                egui::Button::new("品質診断").small(),
+                                                crate::theme::compact("品質診断"),
                                             )
                                             .clicked()
                                         && let Some(next) = quality_report_ui::Panel::start(
