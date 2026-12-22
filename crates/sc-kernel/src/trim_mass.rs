@@ -170,10 +170,7 @@ fn leader(leader: &mt::Leader) -> Option<([f64; 2], Vec<f64>, gm::Leader)> {
             let curve = curve.clone();
             let (a, b) = curve.range_tuple();
             let breaks = distinct(curve.knot_vec().iter().copied());
-            let at: gm::Leader = Box::new(move |t: f64| {
-                let along = v3(curve.der(t));
-                Some([p3(curve.subs(t)), along, along, v3(curve.der2(t))])
-            });
+            let at: gm::Leader = Box::new(move |t: f64| Some([p3(curve.subs(t)), v3(curve.der(t))]));
             Some(([a, b], breaks, at))
         }
     }
@@ -190,20 +187,13 @@ fn edge(curve: mt::Curve, id: mt::EdgeID) -> Option<Edge> {
     Some(Edge::Parametric(Parametric { curve, range: [a, b], breaks, id }))
 }
 
-/// A leader along an exact parametric curve: its point and derivative, with the plane normal
-/// its unit tangent and that normal's change along the curve.
+/// A leader along an exact parametric curve: its point and derivative, `None` at a cusp.
 fn parametric_leader(curve: mt::Curve) -> gm::Leader {
     Box::new(move |t: f64| {
         let p = p3(curve.subs(t));
         let d = v3(curve.der(t));
         let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-        if !(l > 0.0) {
-            return None;
-        }
-        let m = [d[0] / l, d[1] / l, d[2] / l];
-        let dd = v3(curve.der2(t));
-        let md = m[0] * dd[0] + m[1] * dd[1] + m[2] * dd[2];
-        Some([p, d, m, [(dd[0] - m[0] * md) / l, (dd[1] - m[1] * md) / l, (dd[2] - m[2] * md) / l]])
+        (l > 0.0).then_some([p, d])
     })
 }
 
