@@ -814,19 +814,19 @@ impl NodesApp {
         // opened a project file. The dialog is explicit: the opened document
         // stays in place until the user chooses a snapshot, and the original
         // file is never modified by recovery.
-        let recovery = if screenshot.is_none() {
+        let (recovery, partial_recovery_scan) = if screenshot.is_none() {
             match recovery_legacy
-                .map(|path| persistence::list_recovery_paths(&path))
+                .map(|path| persistence::discover_recovery_paths(&path))
                 .transpose()
             {
                 Ok(paths) => paths.unwrap_or_default(),
                 Err(error) => {
                     initial_error.get_or_insert(error);
-                    Vec::new()
+                    (Vec::new(), false)
                 }
             }
         } else {
-            Vec::new()
+            (Vec::new(), false)
         };
         let (favorites, recent, saved_lists) =
             node_shelf::restore_lists(&settings, ui_polish::load_favorites);
@@ -970,6 +970,14 @@ impl NodesApp {
             (Some(warning), None) => app.notify(warning, true),
             (None, Some(error)) => app.notify(error, true),
             (None, None) => {}
+        }
+        if partial_recovery_scan {
+            let message = if app.recovery.is_empty() {
+                "確認できなかった復旧候補があります。保存場所やアクセス権を確認してください。"
+            } else {
+                "一部の復旧候補を確認できませんでした。確認できた候補だけ表示しています。"
+            };
+            app.notify(message, true);
         }
         app
     }
@@ -4912,7 +4920,7 @@ impl NodesApp {
                 if items.is_none() {
                     self.discard_outdated_preview();
                 }
-                self.refresh_cage_overlay(current);
+                self.refresh_cage_overlay(current && self.file_picker.is_none());
                 let gumball_current = current
                     && self.viewport.gumball.enabled()
                     && self.viewport.cage_overlay.is_none()
@@ -6606,6 +6614,10 @@ impl eframe::App for NodesApp {
         } else {
             self.topbar(ctx);
             self.workspace_switcher(ctx);
+            if self.file_picker.is_some() {
+                self.cage_edit
+                    .cover_with_file_picker(ctx.input(|i| i.pointer.primary_down()));
+            }
             self.layers.prune(&self.project.graph);
             if self.confirm_action.is_none()
                 && self.recovery.is_empty()
@@ -9541,6 +9553,154 @@ mod startup_recovery_tests {
         assert_eq!(persistence::load(&snapshot).unwrap(), unsaved);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn startup_recovery_offers_readable_slot_when_another_slot_cannot_be_searched() {
+        use std::fs;
+        use std::io::ErrorKind;
+        use std::os::unix::fs::PermissionsExt;
+
+        struct RestoreMode {
+            path: PathBuf,
+            original: fs::Permissions,
+        }
+        impl Drop for RestoreMode {
+            fn drop(&mut self) {
+                if let Err(error) = fs::set_permissions(&self.path, self.original.clone()) {
+                    eprintln!("could not restore recovery fixture directory mode: {error}");
+                }
+            }
+        }
+
+        fn shows_recovery_action(shape: &egui::Shape) -> bool {
+            match shape {
+                egui::Shape::Text(text) => text.galley.text() == "復旧ファイル 1 を開く",
+                egui::Shape::Vec(shapes) => shapes.iter().any(shows_recovery_action),
+                _ => false,
+            }
+        }
+
+        let root = scratch("startup-recovery-partial-discovery");
+        let project_path = root.0.join("開いた作品.morph");
+        let opened = Project::new("開いた作品", Graph::default());
+        persistence::save(&project_path, &opened).unwrap();
+        let original = fs::read(&project_path).unwrap();
+        let legacy = root.0.join("recovery.morph");
+        let slot = persistence::RecoverySlot::new(&legacy).unwrap();
+        let unsaved = Project::new("未保存の作業", Graph::default());
+        slot.save(&unsaved).unwrap();
+        let snapshot = slot.path().to_path_buf();
+        let snapshot_bytes = fs::read(&snapshot).unwrap();
+
+        let launch = || {
+            let ctx = egui::Context::default();
+            let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+            let mut app = NodesApp::new_with_recovery_path(
+                &cc,
+                Some(project_path.clone()),
+                None,
+                Some(legacy.clone()),
+            );
+            let frame = |app: &mut NodesApp| {
+                ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1200., 800.),
+                        )),
+                        focused: true,
+                        ..Default::default()
+                    },
+                    |ctx| app.recovery_dialog(ctx),
+                )
+            };
+            let _ = frame(&mut app);
+            let output = frame(&mut app);
+            let visible = output
+                .shapes
+                .iter()
+                .any(|shape| shows_recovery_action(&shape.shape));
+            (app, visible)
+        };
+        let (control, control_visible) = launch();
+        assert!(
+            control_visible,
+            "control launch must show the actual recovery action"
+        );
+        assert_eq!(control.recovery, vec![snapshot.clone()]);
+        assert_eq!(
+            persistence::discover_recovery_paths(&legacy).unwrap(),
+            (vec![snapshot.clone()], false)
+        );
+
+        let blocked = root.0.join("recovery-denied-slot");
+        fs::create_dir(&blocked).unwrap();
+        let blocked_snapshot = blocked.join("recovery.morph");
+        persistence::save(
+            &blocked_snapshot,
+            &Project::new("別の候補", Graph::default()),
+        )
+        .unwrap();
+        let restore_mode = RestoreMode {
+            path: blocked.clone(),
+            original: fs::symlink_metadata(&blocked).unwrap().permissions(),
+        };
+        fs::set_permissions(&blocked, fs::Permissions::from_mode(0o000)).unwrap();
+        match fs::symlink_metadata(&blocked_snapshot) {
+            Ok(_) if std::env::var_os("NODES_REQUIRE_RECOVERY_PERMISSION_DENIAL").is_none() => {
+                eprintln!("SKIP: effective identity bypasses Unix directory permissions");
+                return;
+            }
+            Ok(_) => panic!("permission probe did not deny access; run this fixture as non-root"),
+            Err(error) => assert_eq!(error.kind(), ErrorKind::PermissionDenied),
+        }
+        eprintln!("fixture preflight: actual PermissionDenied in one recovery slot");
+        assert_eq!(persistence::load_recovery(&snapshot).unwrap(), unsaved);
+
+        let (mut app, visible) = launch();
+        assert_eq!(app.file_path.as_ref(), Some(&project_path));
+        assert_eq!(app.project, opened);
+        assert_eq!(fs::read(&project_path).unwrap(), original);
+        assert_eq!(fs::read(&snapshot).unwrap(), snapshot_bytes);
+        assert!(
+            visible,
+            "an inaccessible recovery slot hid the healthy recovery action on startup"
+        );
+        assert_eq!(app.recovery, vec![snapshot.clone()]);
+        assert!(persistence::list_recovery_paths(&legacy).is_err());
+        assert_eq!(
+            persistence::discover_recovery_paths(&legacy).unwrap(),
+            (vec![snapshot], true)
+        );
+        let mut saw_warning = false;
+        while let Some(toast) = app.toast.active() {
+            saw_warning |= toast.error
+                && toast.message
+                    == "一部の復旧候補を確認できませんでした。確認できた候補だけ表示しています。";
+            app.toast.dismiss(Instant::now());
+        }
+        assert!(
+            saw_warning,
+            "partial recovery discovery must warn without blocking selection"
+        );
+        drop(restore_mode);
+    }
+
+    #[test]
+    fn missing_recovery_root_is_empty_but_invalid_root_is_not_a_partial_scan() {
+        let root = scratch("startup-recovery-root-status");
+        let missing = root.0.join("missing").join("recovery.morph");
+        assert_eq!(
+            persistence::discover_recovery_paths(&missing).unwrap(),
+            (Vec::new(), false)
+        );
+        let plain_file = root.0.join("not-a-directory");
+        std::fs::write(&plain_file, b"fixture").unwrap();
+        let invalid = plain_file.join("recovery.morph");
+        assert!(persistence::discover_recovery_paths(&invalid).is_err());
+        assert!(persistence::list_recovery_paths(&invalid).is_err());
+    }
+
     #[test]
     fn screenshot_launch_keeps_recovery_out_of_the_way() {
         let root = scratch("screenshot-recovery");
@@ -12130,6 +12290,10 @@ mod checked_canvas_delete_tests {
 #[cfg(test)]
 #[path = "coordinates_product_ui_tests.rs"]
 mod coordinates_product_ui_tests;
+
+#[cfg(test)]
+#[path = "cage_file_picker_app_tests.rs"]
+mod cage_file_picker_app_tests;
 
 #[cfg(test)]
 #[path = "evaluation_cancel_recovery_tests.rs"]

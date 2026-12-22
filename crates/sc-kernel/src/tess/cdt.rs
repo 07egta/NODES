@@ -129,13 +129,18 @@ pub(crate) fn triangulate(boundary: &[[f64; 2]], loops: &[std::ops::Range<usize>
     for (i, h) in handles.iter().enumerate() {
         index.entry(*h).or_insert(u32::try_from(i).ok()?);
     }
+    let constraints = cdt.num_constraints();
     for s in fill.seeds {
         if s.iter().all(|x| x.is_finite()) {
-            let _ = cdt.insert(to(s));
+            // Edge samples are owned by both adjacent faces. A seed landing
+            // directly on a constraint must not introduce a face-local split.
+            let _ = insert_off_boundary(&mut cdt, to(s));
         }
     }
+    if cdt.num_constraints() != constraints {
+        return None;
+    }
     if let Some((sag, budget)) = &fill.refine {
-        let constraints = cdt.num_constraints();
         let added = refine_sag(&mut cdt, sag, *budget, &from);
         if fill.shape {
             let params = RefinementParameters::<f64>::new()
@@ -549,6 +554,70 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn fill_seeds_do_not_split_original_outer_or_hole_edges() {
+        let b = [[0., 0.], [1., 0.], [1., 1.], [0., 1.], [0.25, 0.25], [0.25, 0.75], [0.75, 0.75], [0.75, 0.25]];
+        let ranges = [0..4, 4..8]; // outer CCW and hole CW.
+        let outer_mid = [0.5, 0.];
+        let hole_mid = [0.25, 0.5];
+        let valid = [0.125, 0.5];
+        let noisy = [outer_mid, hole_mid, valid, valid, b[0]];
+        let flat = |u, v| Some((Vec3::new(u, v, 0.), Some(Vec3::Z)));
+        for shape in [false, true] {
+            let run = |seeds: &[[f64; 2]]| {
+                triangulate(
+                    &b,
+                    &ranges,
+                    Fill {
+                        seeds,
+                        refine: shape.then_some((Sag { eval: &flat, tol: 1e-3, h: 100., turn: None, scale: [2., 1.] }, 0)),
+                        shape,
+                        lenient: false,
+                    },
+                )
+                .expect("ignoring on-edge seeds must retain a usable region")
+            };
+            let reference = run(&[valid]);
+            let actual = run(&noisy);
+            assert_eq!(actual, reference, "seed insertion must not subdivide original outer or hole constraints");
+            let mut points = b.to_vec();
+            points.extend(&actual.0);
+            assert!((area(&points, &actual.1) - 0.75).abs() < 1e-12);
+            assert!(actual.0.contains(&valid) && !actual.0.contains(&outer_mid) && !actual.0.contains(&hole_mid));
+            for range in &ranges {
+                for j in range.clone() {
+                    let (p, q) = (j as u32, (if j + 1 == range.end { range.start } else { j + 1 }) as u32);
+                    let directed = |a, b| actual.1.iter().filter(|t| (0..3).any(|k| t[k] == a && t[(k + 1) % 3] == b)).count();
+                    assert_eq!((directed(p, q), directed(q, p)), (1, 0), "exact directed {p}→{q} boundary");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lattice_seeds_keep_long_hole_boundary_intact() {
+        let boundary = [[0., 0.], [8., 0.], [8., 3000.], [0., 3000.], [3., 100.], [3., 2700.], [5., 2700.], [5., 100.]];
+        let loops = [0..4, 4..8];
+        let generated = lattice([(0., 8.), (0., 3000.)], [1., 1.], &[&boundary[..4], &boundary[4..]], [1., 1.]);
+        // A long edge can be beyond the clearance bucket budget. At this
+        // even scan row the grid hits exactly x=3 while x=1 is a safe point.
+        let v = 1000. * (3_f64.sqrt() * 0.5);
+        let interior = [1., v];
+        let hole_edge = [3., v];
+        let candidates: Vec<_> = generated.into_iter().filter(|p| *p == interior || *p == hole_edge).collect();
+        assert!(candidates.contains(&interior), "real lattice must supply the safe sample");
+        let run = |seeds: &[[f64; 2]]| triangulate(&boundary, &loops, Fill { seeds, refine: None, shape: false, lenient: false }).unwrap();
+        let from_generator = run(&candidates);
+        let expected = run(&[interior]);
+        assert_eq!(from_generator, expected, "actual lattice must not divide a long hole boundary");
+        let mut points = boundary.to_vec();
+        points.extend(&from_generator.0);
+        assert!((area(&points, &from_generator.1) - 18800.).abs() < 1e-8);
+        let original = [4_u32, 5_u32];
+        let count = from_generator.1.iter().filter(|t| (0..3).any(|i| t[i] == original[0] && t[(i + 1) % 3] == original[1])).count();
+        assert_eq!(count, 1, "entire original directed hole edge must stay one segment");
     }
 
     #[test]

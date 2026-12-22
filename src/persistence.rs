@@ -105,6 +105,41 @@ impl Project {
         true
     }
 
+    /// Move a displayed Number row while preserving hidden marks at their saved slots.
+    pub fn move_visible_control(&mut self, id: NodeId, offset: isize) -> bool {
+        self.dedupe_controls();
+        let visible: Vec<_> = self
+            .controls
+            .iter()
+            .enumerate()
+            .filter_map(|(index, &control)| {
+                self.graph
+                    .node(control)
+                    .filter(|node| node.kind == crate::model::NodeKind::Number)
+                    .map(|_| index)
+            })
+            .collect();
+        let Some(index) = visible.iter().position(|&slot| self.controls[slot] == id) else {
+            return false;
+        };
+        let target = index.saturating_add_signed(offset).min(visible.len() - 1);
+        if target == index {
+            return false;
+        }
+        // Reorder only the displayed slots. Stale and non-Number marks are
+        // still ignored by the UI but are not moved through the saved list.
+        if index < target {
+            for pair in visible[index..=target].windows(2) {
+                self.controls.swap(pair[0], pair[1]);
+            }
+        } else {
+            for pair in visible[target..=index].windows(2).rev() {
+                self.controls.swap(pair[0], pair[1]);
+            }
+        }
+        true
+    }
+
     /// Remove every mark for this node. Returns whether anything was removed.
     pub fn remove_control(&mut self, id: NodeId) -> bool {
         self.dedupe_controls();
@@ -802,28 +837,37 @@ impl RecoverySlot {
     /// abandoned because they could not be replaced are this session's own
     /// and are removed only here, after the saved document is safely on disk.
     pub fn clear(self) -> Result<(), String> {
-        let mut files = Vec::new();
-        for snapshot in std::iter::once(&self.path).chain(&self.abandoned) {
-            let fallback = snapshot.with_file_name("previous.morph");
-            files.push(recovery_checksum_path(snapshot));
-            files.push(recovery_checksum_path(&fallback));
-            files.push(snapshot.clone());
-            files.push(fallback);
-        }
+        self.clear_with_remove_file(|path| fs::remove_file(path))
+    }
+
+    fn clear_with_remove_file(
+        self,
+        mut remove_file: impl FnMut(&Path) -> std::io::Result<()>,
+    ) -> Result<(), String> {
         let mut directories = BTreeSet::new();
-        for path in &files {
-            if let Some(directory) = path.parent() {
+        let mut first_error = None;
+        let mut remember_error = |error: std::io::Error| {
+            first_error
+                .get_or_insert_with(|| format!("復旧ファイルを削除できませんでした: {error}"));
+        };
+        for snapshot in std::iter::once(&self.path).chain(&self.abandoned) {
+            if let Some(directory) = snapshot.parent() {
                 directories.insert(directory.to_path_buf());
             }
-        }
-        let mut first_error = None;
-        for path in files {
-            match fs::remove_file(path) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => {
-                    first_error
-                        .get_or_insert_with(|| format!("復旧ファイルを削除できませんでした: {e}"));
+            let fallback = snapshot.with_file_name("previous.morph");
+            for path in [snapshot.as_path(), fallback.as_path()] {
+                // A surviving payload still needs its checksum. Continue
+                // cleaning unrelated generations after any unlink failure.
+                if let Err(error) = remove_file(path)
+                    && error.kind() != std::io::ErrorKind::NotFound
+                {
+                    remember_error(error);
+                    continue;
+                }
+                if let Err(error) = remove_file(&recovery_checksum_path(path))
+                    && error.kind() != std::io::ErrorKind::NotFound
+                {
+                    remember_error(error);
                 }
             }
         }
@@ -849,40 +893,171 @@ fn recovery_root(legacy_path: &Path) -> &Path {
 /// Find completed snapshots, newest first. Keep the legacy single-file
 /// recovery format readable. Incomplete staging files are never candidates.
 /// Corrupt completed snapshots remain visible and are validated on opening.
+/// Returns `Err` rather than a truncated list when an entry is inaccessible or
+/// a scan limit (candidate cap or directory entry cap) is reached.
 pub fn list_recovery_paths(legacy_path: &Path) -> Result<Vec<PathBuf>, String> {
-    let mut candidates = Vec::new();
-    let mut add = |path: PathBuf| -> Result<(), String> {
-        match fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.file_type().is_file() => {
-                candidates.push((metadata.modified().unwrap_or(UNIX_EPOCH), path));
-            }
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("復旧ファイルを確認できませんでした: {e}")),
-        }
+    scan_recovery_paths(legacy_path, true).map(|(paths, _)| paths)
+}
+
+/// Discover recovery candidates at startup. An inaccessible entry or a reached
+/// scan limit does not hide unrelated snapshots; the flag reports an incomplete
+/// scan while the newest bounded candidates are kept. Failure to read the
+/// recovery root itself still returns an error.
+pub fn discover_recovery_paths(legacy_path: &Path) -> Result<(Vec<PathBuf>, bool), String> {
+    scan_recovery_paths(legacy_path, false)
+}
+
+/// Bound directory entries examined under the recovery root so a huge or
+/// adversarial directory cannot stall startup. Reaching the bound marks the
+/// scan partial and makes strict callers return an error.
+const MAX_RECOVERY_DIRECTORY_ENTRIES: usize = 4096;
+/// Keep only this many newest candidate snapshots without sorting every
+/// candidate. Exceeding the cap marks the scan partial for non-strict callers
+/// and returns an error for strict callers. Tests use a smaller bound to
+/// exercise truncation cheaply.
+#[cfg(not(test))]
+const MAX_RECOVERY_CANDIDATES: usize = 64;
+#[cfg(test)]
+const MAX_RECOVERY_CANDIDATES: usize = 4;
+
+fn recovery_candidate_limit_error() -> String {
+    format!(
+        "復旧候補が上限（{MAX_RECOVERY_CANDIDATES} 件）を超えたため、完全な一覧を取得できませんでした"
+    )
+}
+
+fn recovery_directory_limit_error(max_directory_entries: usize) -> String {
+    format!(
+        "復旧先の確認件数が上限（{max_directory_entries} 件）に達したため、完全な一覧を取得できませんでした"
+    )
+}
+
+fn record_recovery_entry_error(
+    strict: bool,
+    partial: &mut bool,
+    message: String,
+) -> Result<(), String> {
+    if strict {
+        Err(message)
+    } else {
+        *partial = true;
         Ok(())
-    };
-    add(legacy_path.to_path_buf())?;
+    }
+}
+
+/// Add one regular-file candidate, keeping only the newest bounded set.
+/// Returns true when the candidate cap was hit (the scan is partial).
+fn add_recovery_candidate(
+    candidates: &mut Vec<(SystemTime, PathBuf)>,
+    path: PathBuf,
+) -> Result<bool, String> {
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.file_type().is_file() => {
+            let candidate = (metadata.modified().unwrap_or(UNIX_EPOCH), path);
+            if candidates.len() < MAX_RECOVERY_CANDIDATES {
+                candidates.push(candidate);
+                return Ok(false);
+            }
+            // Replace the current worst (oldest, then greatest path) only when
+            // the new candidate sorts ahead of it, so no full sort is needed.
+            let worst = candidates
+                .iter()
+                .enumerate()
+                .max_by(|(_, a), (_, b)| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)))
+                .map(|(index, _)| index)
+                .expect("candidate cap is nonzero");
+            let better = candidate.0 > candidates[worst].0
+                || (candidate.0 == candidates[worst].0 && candidate.1 < candidates[worst].1);
+            if better {
+                candidates[worst] = candidate;
+            }
+            Ok(true)
+        }
+        Ok(_) => Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("復旧ファイルを確認できませんでした: {e}")),
+    }
+}
+
+fn scan_recovery_paths(legacy_path: &Path, strict: bool) -> Result<(Vec<PathBuf>, bool), String> {
+    scan_recovery_paths_bounded(legacy_path, strict, MAX_RECOVERY_DIRECTORY_ENTRIES)
+}
+
+fn scan_recovery_paths_bounded(
+    legacy_path: &Path,
+    strict: bool,
+    max_directory_entries: usize,
+) -> Result<(Vec<PathBuf>, bool), String> {
+    let mut partial = false;
+    let mut candidates = Vec::new();
+    match add_recovery_candidate(&mut candidates, legacy_path.to_path_buf()) {
+        Ok(true) => {
+            record_recovery_entry_error(strict, &mut partial, recovery_candidate_limit_error())?
+        }
+        Ok(false) => {}
+        Err(error) => record_recovery_entry_error(strict, &mut partial, error)?,
+    }
     match fs::read_dir(recovery_root(legacy_path)) {
         Ok(entries) => {
-            for entry in entries {
-                let entry = entry.map_err(|e| format!("復旧先を確認できませんでした: {e}"))?;
-                if entry.file_name().to_string_lossy().starts_with("recovery-")
-                    && entry
-                        .file_type()
-                        .map_err(|e| format!("復旧先を確認できませんでした: {e}"))?
-                        .is_dir()
-                {
-                    add(entry.path().join("recovery.morph"))?;
-                    add(entry.path().join("previous.morph"))?;
+            for (examined, entry) in entries.enumerate() {
+                if examined >= max_directory_entries {
+                    record_recovery_entry_error(
+                        strict,
+                        &mut partial,
+                        recovery_directory_limit_error(max_directory_entries),
+                    )?;
+                    break;
+                }
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(error) => {
+                        record_recovery_entry_error(
+                            strict,
+                            &mut partial,
+                            format!("復旧先を確認できませんでした: {error}"),
+                        )?;
+                        continue;
+                    }
+                };
+                if !entry.file_name().to_string_lossy().starts_with("recovery-") {
+                    continue;
+                }
+                match entry.file_type() {
+                    Ok(kind) if kind.is_dir() => {
+                        for name in ["recovery.morph", "previous.morph"] {
+                            match add_recovery_candidate(&mut candidates, entry.path().join(name)) {
+                                Ok(true) => record_recovery_entry_error(
+                                    strict,
+                                    &mut partial,
+                                    recovery_candidate_limit_error(),
+                                )?,
+                                Ok(false) => {}
+                                Err(error) => {
+                                    record_recovery_entry_error(strict, &mut partial, error)?;
+                                }
+                            }
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        record_recovery_entry_error(
+                            strict,
+                            &mut partial,
+                            format!("復旧先を確認できませんでした: {error}"),
+                        )?;
+                    }
                 }
             }
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(format!("復旧先を確認できませんでした: {e}")),
     }
+    // Only the bounded retained set is sorted, newest first then path.
     candidates.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    Ok(candidates.into_iter().map(|(_, path)| path).collect())
+    Ok((
+        candidates.into_iter().map(|(_, path)| path).collect(),
+        partial,
+    ))
 }
 
 // Only recovery checkpoints use these sidecars; the ordinary .morph bytes and
@@ -1905,6 +2080,158 @@ mod manual_save_interruption_regression {
 mod atomic_save_regression {
     use super::*;
 
+    struct CleanupScratch(PathBuf);
+
+    impl CleanupScratch {
+        fn new() -> Self {
+            let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+            let directory = std::env::temp_dir().join(format!(
+                "nodes-recovery-cleanup-injection-{}-{sequence}",
+                std::process::id()
+            ));
+            fs::create_dir(&directory).unwrap();
+            Self(directory)
+        }
+    }
+
+    impl Drop for CleanupScratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn recovery_cleanup_retains_checksum_if_its_payload_unlink_is_denied() {
+        for deny_latest in [true, false] {
+            let root = CleanupScratch::new();
+            let legacy = root.0.join("recovery.morph");
+            let slot = RecoverySlot::new(&legacy).unwrap();
+            let unrelated = RecoverySlot::new(&legacy).unwrap();
+            let first = Project::new("Older recovery", Graph::default());
+            let second = Project::new("Newer recovery", Graph::default());
+            slot.save(&first).unwrap();
+            slot.save(&second).unwrap();
+            unrelated.save(&first).unwrap();
+            let latest = slot.path().to_path_buf();
+            let fallback = latest.with_file_name("previous.morph");
+            let (blocked, removable, expected) = if deny_latest {
+                (latest, fallback, &second)
+            } else {
+                (fallback, latest, &first)
+            };
+            assert_eq!(load_recovery(&blocked).unwrap(), *expected);
+            let blocked_checksum = recovery_checksum_path(&blocked);
+            let removable_checksum = recovery_checksum_path(&removable);
+            let prior_bytes = fs::read(&blocked).unwrap();
+            let prior_checksum = fs::read(&blocked_checksum).unwrap();
+            assert!(removable_checksum.is_file());
+            let leftover = blocked.with_file_name(".morphlet-abandoned.tmp");
+            fs::write(&leftover, b"unfinished unrelated staging").unwrap();
+
+            let mut injected = 0;
+            let error = slot
+                .clear_with_remove_file(|path| {
+                    if path == blocked {
+                        injected += 1;
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::PermissionDenied,
+                            "injected recovery payload unlink denial",
+                        ));
+                    }
+                    fs::remove_file(path)
+                })
+                .unwrap_err();
+            assert_eq!(injected, 1);
+            assert!(error.contains("injected recovery payload unlink denial"));
+            assert!(!removable.exists() && !removable_checksum.exists());
+            assert_eq!(load_recovery(unrelated.path()).unwrap(), first);
+            assert_eq!(fs::read(leftover).unwrap(), b"unfinished unrelated staging");
+            assert_eq!(fs::read(&blocked).unwrap(), prior_bytes);
+            assert!(
+                blocked_checksum.is_file(),
+                "cleanup removed the checksum of a recovery payload it could not unlink"
+            );
+            assert_eq!(fs::read(&blocked_checksum).unwrap(), prior_checksum);
+            assert_eq!(load_recovery(&blocked).unwrap(), *expected);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_sharing_violation_retains_locked_recovery_payload_and_checksum() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        for deny_latest in [true, false] {
+            let root = CleanupScratch::new();
+            let legacy = root.0.join("recovery.morph");
+            let slot = RecoverySlot::new(&legacy).unwrap();
+            let unrelated = RecoverySlot::new(&legacy).unwrap();
+            let first = Project::new("Older recovery", Graph::default());
+            let second = Project::new("Newer recovery", Graph::default());
+            slot.save(&first).unwrap();
+            slot.save(&second).unwrap();
+            unrelated.save(&first).unwrap();
+            let latest = slot.path().to_path_buf();
+            let fallback = latest.with_file_name("previous.morph");
+            let (blocked, removable, expected) = if deny_latest {
+                (latest, fallback, &second)
+            } else {
+                (fallback, latest, &first)
+            };
+            assert_eq!(load_recovery(&blocked).unwrap(), *expected);
+            let blocked_checksum = recovery_checksum_path(&blocked);
+            let removable_checksum = recovery_checksum_path(&removable);
+            let prior_bytes = fs::read(&blocked).unwrap();
+            let prior_checksum = fs::read(&blocked_checksum).unwrap();
+            assert!(removable_checksum.is_file());
+            let leftover = blocked.with_file_name(".morphlet-abandoned.tmp");
+            fs::write(&leftover, b"unfinished unrelated staging").unwrap();
+
+            // Permit reads and writes, but not deletion or replacement while
+            // the handle is open, so production clear meets a real sharing violation.
+            let lock = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0x0000_0003) // FILE_SHARE_READ | FILE_SHARE_WRITE
+                .open(&blocked)
+                .unwrap();
+            let probe = fs::OpenOptions::new()
+                .access_mode(0x0001_0000) // DELETE
+                .share_mode(0x0000_0007)
+                .open(&blocked)
+                .expect_err("the open handle must prevent DELETE access");
+            assert_eq!(probe.raw_os_error(), Some(32)); // ERROR_SHARING_VIOLATION
+
+            let error = slot.clear().unwrap_err();
+            assert!(error.contains("復旧ファイルを削除できませんでした"));
+            assert!(!removable.exists() && !removable_checksum.exists());
+            assert_eq!(load_recovery(unrelated.path()).unwrap(), first);
+            assert_eq!(fs::read(leftover).unwrap(), b"unfinished unrelated staging");
+            assert_eq!(fs::read(&blocked).unwrap(), prior_bytes);
+            assert!(
+                blocked_checksum.is_file(),
+                "cleanup removed the checksum of a locked recovery payload"
+            );
+            assert_eq!(fs::read(&blocked_checksum).unwrap(), prior_checksum);
+            assert_eq!(load_recovery(&blocked).unwrap(), *expected);
+            drop(lock);
+        }
+    }
+
+    #[test]
+    fn recovery_cleanup_removes_an_orphaned_checksum_when_payload_is_already_absent() {
+        let root = CleanupScratch::new();
+        let slot = RecoverySlot::new(&root.0.join("recovery.morph")).unwrap();
+        slot.save(&Project::new("Cleanup orphan", Graph::default()))
+            .unwrap();
+        let payload = slot.path().to_path_buf();
+        let checksum = recovery_checksum_path(&payload);
+        assert!(checksum.is_file());
+        fs::remove_file(&payload).unwrap();
+        slot.clear().unwrap();
+        assert!(!checksum.exists());
+        assert!(!payload.parent().unwrap().exists());
+    }
+
     #[test]
     fn recovered_copy_write_failure_and_late_collision_preserve_files() {
         let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
@@ -2241,6 +2568,142 @@ mod atomic_save_regression {
         assert_eq!(fs::read(&destination).unwrap(), b"last complete project");
         assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
         fs::remove_dir_all(directory).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod bounded_recovery_scan_tests {
+    use super::*;
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "nodes-bounded-recovery-{}-{}",
+                std::process::id(),
+                TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn discovery_keeps_newest_bounded_candidates_and_reports_partial() {
+        let scratch = Scratch::new();
+        let legacy = scratch.0.join("recovery.morph");
+        let total = MAX_RECOVERY_CANDIDATES + 5;
+        let base = UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+        let mut expected = Vec::new();
+        for index in 0..total {
+            let directory = scratch.0.join(format!("recovery-slot-{index:02}"));
+            fs::create_dir(&directory).unwrap();
+            let path = directory.join("recovery.morph");
+            fs::write(&path, b"snapshot").unwrap();
+            let modified = base + std::time::Duration::from_secs(index as u64 + 1);
+            OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
+            expected.push((modified, path));
+        }
+        expected.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        expected.truncate(MAX_RECOVERY_CANDIDATES);
+        let expected: Vec<PathBuf> = expected.into_iter().map(|(_, path)| path).collect();
+
+        let (paths, partial) = discover_recovery_paths(&legacy).unwrap();
+        assert!(partial);
+        assert_eq!(paths, expected);
+        // Repeated scans stay read-only and return the same bounded result.
+        assert_eq!(discover_recovery_paths(&legacy).unwrap(), (expected, true));
+    }
+
+    fn make_recovery_snapshots(total: usize) -> (Scratch, PathBuf, Vec<PathBuf>) {
+        let scratch = Scratch::new();
+        let legacy = scratch.0.join("recovery.morph");
+        let base = UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+        let mut expected = Vec::new();
+        for index in 0..total {
+            let directory = scratch.0.join(format!("recovery-slot-{index:02}"));
+            fs::create_dir(&directory).unwrap();
+            let path = directory.join("recovery.morph");
+            fs::write(&path, b"snapshot").unwrap();
+            let modified = base + std::time::Duration::from_secs(index as u64 + 1);
+            OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
+            expected.push((modified, path));
+        }
+        expected.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        let expected = expected.into_iter().map(|(_, path)| path).collect();
+        (scratch, legacy, expected)
+    }
+
+    #[test]
+    fn candidate_cap_boundary_is_complete_and_overflow_is_strict_error() {
+        let (_exact_scratch, exact_legacy, exact_expected) =
+            make_recovery_snapshots(MAX_RECOVERY_CANDIDATES);
+        assert_eq!(
+            discover_recovery_paths(&exact_legacy).unwrap(),
+            (exact_expected.clone(), false)
+        );
+        assert_eq!(list_recovery_paths(&exact_legacy).unwrap(), exact_expected);
+
+        let (_over_scratch, over_legacy, mut over_expected) =
+            make_recovery_snapshots(MAX_RECOVERY_CANDIDATES + 1);
+        over_expected.truncate(MAX_RECOVERY_CANDIDATES);
+        assert_eq!(
+            discover_recovery_paths(&over_legacy).unwrap(),
+            (over_expected, true)
+        );
+        let error = list_recovery_paths(&over_legacy).unwrap_err();
+        assert!(
+            error.contains("上限") && error.contains("完全な一覧"),
+            "unexpected strict candidate cap error: {error}"
+        );
+    }
+
+    #[test]
+    fn directory_entry_cap_boundary_and_overflow_strict_error() {
+        let dir_cap = 2;
+
+        let (_exact_scratch, exact_legacy, exact_expected) = make_recovery_snapshots(dir_cap);
+        assert_eq!(
+            scan_recovery_paths_bounded(&exact_legacy, false, dir_cap).unwrap(),
+            (exact_expected.clone(), false)
+        );
+        assert_eq!(
+            scan_recovery_paths_bounded(&exact_legacy, true, dir_cap).unwrap(),
+            (exact_expected, false)
+        );
+
+        let (_over_scratch, over_legacy, all_expected) = make_recovery_snapshots(dir_cap + 1);
+        let (paths, partial) = scan_recovery_paths_bounded(&over_legacy, false, dir_cap).unwrap();
+        assert!(partial);
+        assert_eq!(paths.len(), dir_cap);
+        assert!(paths.iter().all(|path| all_expected.contains(path)));
+        let mtimes: Vec<SystemTime> = paths
+            .iter()
+            .map(|path| fs::metadata(path).unwrap().modified().unwrap())
+            .collect();
+        assert!(mtimes.windows(2).all(|pair| pair[0] >= pair[1]));
+        let error = scan_recovery_paths_bounded(&over_legacy, true, dir_cap).unwrap_err();
+        assert!(
+            error.contains("上限") && error.contains("完全な一覧"),
+            "unexpected strict directory cap error: {error}"
+        );
     }
 }
 

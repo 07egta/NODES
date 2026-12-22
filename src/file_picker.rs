@@ -232,6 +232,7 @@ pub struct FilePicker {
     error: Option<String>,
     truncated: bool,
     overwrite: Option<PathBuf>,
+    export_overwrite_snapshot: Option<ExportOverwriteSnapshot>,
     focus_filename: bool,
     focus_overwrite_back: bool,
     capture_return_focus: bool,
@@ -258,6 +259,7 @@ impl FilePicker {
             error: None,
             truncated: false,
             overwrite: None,
+            export_overwrite_snapshot: None,
             focus_filename: true,
             focus_overwrite_back: false,
             capture_return_focus: true,
@@ -343,6 +345,11 @@ impl FilePicker {
                     if self.task.is_geometry_export() {
                         ui.add(egui::Label::new(path.display().to_string()).truncate())
                             .on_hover_text(path.to_string_lossy());
+                    } else if self.task == FileTask::SavePart
+                        && let Some(parent) = path.parent()
+                    {
+                        ui.add(egui::Label::new(format!("保存先フォルダー: {}", parent.display())).wrap())
+                            .on_hover_text(path.to_string_lossy());
                     }
                     ui.label("このファイルの内容を置き換えますか？");
                     ui.add_space(12.0);
@@ -353,6 +360,7 @@ impl FilePicker {
                         }
                         if back.clicked() {
                             self.overwrite = None;
+                            self.export_overwrite_snapshot = None;
                             self.focus_filename = true;
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -667,6 +675,7 @@ impl FilePicker {
                 self.selected_file = None;
                 self.error = None;
                 self.overwrite = None;
+                self.export_overwrite_snapshot = None;
                 if self.task.picks_existing() {
                     self.filename.clear();
                 }
@@ -776,13 +785,15 @@ impl FilePicker {
             return Some(PickerEvent::Chosen(path));
         }
         if self.task.is_geometry_export() {
-            return match export_destination_exists(&path) {
-                Ok(true) => {
+            return match export_destination_snapshot(&path) {
+                Ok(Some(snapshot)) => {
+                    self.export_overwrite_snapshot = Some(snapshot);
                     self.overwrite = Some(path);
+                    self.focus_overwrite_back = true;
                     self.error = None;
                     None
                 }
-                Ok(false) => Some(PickerEvent::Chosen(path)),
+                Ok(None) => Some(PickerEvent::Chosen(path)),
                 Err(error) => {
                     self.error = Some(error);
                     None
@@ -839,12 +850,18 @@ impl FilePicker {
 
     fn confirm_overwrite(&mut self) -> Option<PickerEvent> {
         let path = self.overwrite.take()?;
-        if self.task.is_geometry_export()
-            && let Err(error) = export_destination_exists(&path)
-        {
-            self.error = Some(error);
-            self.focus_filename = true;
-            return None;
+        if self.task.is_geometry_export() {
+            let expected = self.export_overwrite_snapshot.take();
+            match export_destination_snapshot(&path) {
+                Ok(Some(current)) if expected.as_ref() == Some(&current) => {}
+                recheck => {
+                    self.error = Some(recheck.err().unwrap_or_else(|| {
+                        "書き出し先が変わりました。もう一度確認してください。".into()
+                    }));
+                    self.focus_filename = true;
+                    return None;
+                }
+            }
         }
         Some(PickerEvent::Chosen(path))
     }
@@ -911,7 +928,48 @@ fn export_access_error(path: &Path, error: &std::io::Error) -> String {
 
 /// Read-only GUI preflight; the caller still owns the actual write and its errors.
 /// Unlike Path::is_file, a dangling symlink is not mistaken for a new destination.
+#[cfg(test)]
 pub(crate) fn export_destination_exists(path: &Path) -> Result<bool, String> {
+    export_destination_metadata(path).map(|metadata| metadata.is_some())
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct ExportOverwriteSnapshot {
+    len: u64,
+    modified: std::time::SystemTime,
+    #[cfg(unix)]
+    identity: (u64, u64),
+}
+
+// Recheck the chosen target just before the picker dispatches its path. This
+// avoids stale approvals for detectable changes; it is not an atomic write guard.
+fn export_overwrite_snapshot(
+    path: &Path,
+    metadata: fs::Metadata,
+) -> Result<ExportOverwriteSnapshot, String> {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    Ok(ExportOverwriteSnapshot {
+        len: metadata.len(),
+        modified: metadata
+            .modified()
+            .map_err(|error| export_access_error(path, &error))?,
+        #[cfg(unix)]
+        identity: (metadata.dev(), metadata.ino()),
+    })
+}
+
+pub(crate) fn export_destination_snapshot(
+    path: &Path,
+) -> Result<Option<ExportOverwriteSnapshot>, String> {
+    export_destination_metadata(path).and_then(|metadata| {
+        metadata
+            .map(|m| export_overwrite_snapshot(path, m))
+            .transpose()
+    })
+}
+
+fn export_destination_metadata(path: &Path) -> Result<Option<fs::Metadata>, String> {
     validate_export_filename(path)?;
     let parent = path
         .parent()
@@ -950,8 +1008,8 @@ pub(crate) fn export_destination_exists(path: &Path) -> Result<bool, String> {
             "書き出し先が読み取り専用です。権限を確認してください: {}",
             path.display()
         )),
-        Ok(_) => Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Ok(metadata) => Ok(Some(metadata)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(export_access_error(path, &error)),
     }
 }
@@ -2207,6 +2265,68 @@ mod directory_listing_tests {
     }
 
     #[test]
+    fn part_overwrite_shows_the_selected_folder_without_hover_at_narrow_width() {
+        let root = temp_directory("part-overwrite-folder");
+        let left = root.0.join("左のフォルダー");
+        let right = root.0.join("右のフォルダー");
+        fs::create_dir(&left).unwrap();
+        fs::create_dir(&right).unwrap();
+        let name = "同じ部品.morphpart";
+        fs::write(left.join(name), b"left fixture").unwrap();
+        fs::write(right.join(name), b"right fixture").unwrap();
+        let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480., 640.));
+        for (folder, other) in [(&left, &right), (&right, &left)] {
+            let ctx = egui::Context::default();
+            ctx.style_mut(|s| s.animation_time = 0.0);
+            let mut picker = FilePicker::new(FileTask::SavePart, folder.clone(), name.into());
+            picker.shortcuts.clear();
+            let mut frame = |events| {
+                let mut event = None;
+                let paint = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(viewport),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| event = picker.show(ctx),
+                );
+                (paint, event)
+            };
+            assert!(frame(vec![]).1.is_none());
+            let enter = || picker_key_event(egui::Key::Enter, egui::Modifiers::NONE);
+            assert!(frame(vec![enter()]).1.is_none());
+            let mut release = enter();
+            if let egui::Event::Key { pressed, .. } = &mut release {
+                *pressed = false;
+            }
+            let (_, evt) = frame(vec![release.clone()]);
+            assert!(evt.is_none());
+            let (shown, _) = frame(vec![]);
+            let visible = |label: &str| {
+                shown.shapes.iter().any(|s| {
+                    find_refresh_qa_label(&s.shape, label)
+                        .is_some_and(|point| viewport.intersect(s.clip_rect).contains(point))
+                })
+            };
+            assert!(
+                visible(name),
+                "must be in the confirmation, not the picker list"
+            );
+            assert!(
+                visible(&format!("保存先フォルダー: {}", folder.display())),
+                "Part overwrite did not paint the selected folder without hover"
+            );
+            assert!(!visible(&format!("保存先フォルダー: {}", other.display())));
+            // A fresh Enter after opening is Back, not approval.
+            assert!(frame(vec![enter()]).1.is_none());
+            assert!(frame(vec![release]).1.is_none());
+            assert!(picker.overwrite.is_none());
+        }
+        assert_eq!(fs::read(left.join(name)).unwrap(), b"left fixture");
+        assert_eq!(fs::read(right.join(name)).unwrap(), b"right fixture");
+    }
+
+    #[test]
     fn keyboard_overwrite_starts_on_back_and_returns_to_filename() {
         let directory = temp_directory("overwrite-keyboard-back");
         let path = directory.0.join("test.morph");
@@ -2234,6 +2354,241 @@ mod directory_listing_tests {
         assert!(frame(&mut picker, vec![release]).is_none());
         assert_eq!(ctx.memory(|memory| memory.focused()), Some(filename));
         assert_eq!(fs::read(path).unwrap(), b"original");
+    }
+
+    #[test]
+    fn geometry_overwrite_defaults_to_back_without_dispatching_export() {
+        for (task, name) in [
+            (FileTask::ExportStl, "出力.stl"),
+            (FileTask::ExportStep, "出力.step"),
+        ] {
+            let directory = temp_directory("geometry-overwrite-keyboard-back");
+            let path = directory.0.join(name);
+            fs::write(&path, b"original").unwrap();
+            let ctx = egui::Context::default();
+            ctx.style_mut(|s| s.animation_time = 0.);
+            let mut picker = FilePicker::new(task, directory.0.clone(), name.into());
+            let frame = |picker: &mut FilePicker, events| {
+                let mut event = None;
+                let output = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1100., 720.),
+                        )),
+                        focused: true,
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        event = picker.show(ctx);
+                    },
+                );
+                (event, output)
+            };
+            let enter = |pressed| egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: Some(egui::Key::Enter),
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let label = |output: &egui::FullOutput, text| {
+                output
+                    .shapes
+                    .iter()
+                    .find_map(|s| {
+                        find_refresh_qa_label(&s.shape, text).filter(|p| s.clip_rect.contains(*p))
+                    })
+                    .unwrap_or_else(|| panic!("missing rendered overwrite control: {text}"))
+            };
+            assert!(frame(&mut picker, vec![]).0.is_none());
+            let filename = ctx.memory(|m| m.focused()).unwrap();
+            assert!(frame(&mut picker, vec![enter(true)]).0.is_none());
+            assert_eq!(picker.overwrite.as_ref(), Some(&path));
+            let (event, confirm) = frame(&mut picker, vec![enter(false)]);
+            assert!(event.is_none());
+            let back = label(&confirm, "名前を変える・戻る");
+            let overwrite = label(&confirm, "上書きする");
+            let focused = ctx
+                .memory(|m| m.focused())
+                .and_then(|id| ctx.read_response(id));
+            assert!(
+                focused.is_some_and(|r| r.rect.contains(back) && !r.rect.contains(overwrite)),
+                "geometry overwrite must focus Back"
+            );
+            assert!(frame(&mut picker, vec![enter(true)]).0.is_none());
+            assert!(picker.overwrite.is_none());
+            assert!(frame(&mut picker, vec![enter(false)]).0.is_none());
+            assert_eq!(ctx.memory(|m| m.focused()), Some(filename));
+            assert_eq!(fs::read(&path).unwrap(), b"original");
+
+            assert!(frame(&mut picker, vec![enter(true)]).0.is_none());
+            let (event, confirm) = frame(&mut picker, vec![enter(false)]);
+            assert!(event.is_none());
+            let at = label(&confirm, "上書きする");
+            let mouse = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            assert!(
+                frame(
+                    &mut picker,
+                    vec![egui::Event::PointerMoved(at), mouse(true)]
+                )
+                .0
+                .is_none()
+            );
+            assert!(matches!(frame(&mut picker,vec![mouse(false)]).0,
+                Some(PickerEvent::Chosen(chosen)) if chosen==path));
+            assert_eq!(fs::read(&path).unwrap(), b"original");
+        }
+    }
+
+    #[test]
+    fn geometry_overwrite_rejects_replaced_or_removed_target_until_fresh_approval() {
+        for (task, name) in [
+            (FileTask::ExportStl, "形状.stl"),
+            (FileTask::ExportStep, "形状.step"),
+        ] {
+            let directory = temp_directory("geometry-overwrite-stale");
+            let target = directory.0.join(name);
+            let incoming = directory.0.join("incoming-other-file");
+            let mut picker = FilePicker::new(task, directory.0.clone(), name.into());
+            fs::write(&target, b"original").unwrap();
+            assert!(picker.choose().is_none());
+            fs::write(&incoming, b"replacement, different bytes").unwrap();
+            fs::remove_file(&target).unwrap();
+            fs::rename(&incoming, &target).unwrap();
+            assert!(
+                picker.confirm_overwrite().is_none(),
+                "stale geometry overwrite must not dispatch"
+            );
+            assert!(picker.error.as_deref().unwrap().contains("変わりました"));
+            assert!(picker.focus_filename);
+            assert_eq!(picker.filename, name);
+            assert_eq!(fs::read(&target).unwrap(), b"replacement, different bytes");
+            assert!(picker.choose().is_none());
+            assert!(
+                matches!(picker.confirm_overwrite(), Some(PickerEvent::Chosen(path)) if path == target)
+            );
+            assert_eq!(fs::read(&target).unwrap(), b"replacement, different bytes");
+
+            assert!(picker.choose().is_none());
+            fs::remove_file(&target).unwrap();
+            assert!(
+                picker.confirm_overwrite().is_none(),
+                "deleted original needs a fresh action"
+            );
+            assert!(picker.error.as_deref().unwrap().contains("変わりました"));
+            assert!(!target.exists());
+            assert!(matches!(picker.choose(), Some(PickerEvent::Chosen(path)) if path == target));
+            assert!(!target.exists());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn geometry_overwrite_detects_same_metadata_replacement_at_rendered_button() {
+        use std::os::unix::fs::MetadataExt;
+        let directory = temp_directory("geometry-overwrite-inode");
+        let target = directory.0.join("形状.step");
+        let replacement = directory.0.join("replacement.step");
+        fs::write(&target, b"original").unwrap();
+        fs::write(&replacement, b"replaced").unwrap();
+        // Keep the old inode alive and set the new file's mtime to exactly the old one.
+        let old = fs::File::open(&target).unwrap();
+        let old_meta = old.metadata().unwrap();
+        let modified = old_meta.modified().unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&replacement)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+        let new_meta = replacement.metadata().unwrap();
+        assert_eq!(new_meta.modified().unwrap(), modified);
+        assert_eq!(new_meta.len(), old_meta.len());
+        assert_ne!(
+            (new_meta.dev(), new_meta.ino()),
+            (old_meta.dev(), old_meta.ino())
+        );
+
+        let ctx = egui::Context::default();
+        ctx.style_mut(|style| style.animation_time = 0.);
+        let mut picker = FilePicker::new(
+            FileTask::ExportStep,
+            directory.0.clone(),
+            "形状.step".into(),
+        );
+        let frame = |picker: &mut FilePicker, events| {
+            let mut item = None;
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1100., 720.),
+                    )),
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |ctx| item = picker.show(ctx),
+            );
+            (item, output)
+        };
+        let enter = |pressed| egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: Some(egui::Key::Enter),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let confirm = |picker: &mut FilePicker, output: &egui::FullOutput| {
+            let pos = output
+                .shapes
+                .iter()
+                .find_map(|s| {
+                    find_refresh_qa_label(&s.shape, "上書きする")
+                        .filter(|p| s.clip_rect.contains(*p))
+                })
+                .expect("actual overwrite button rendered");
+            let click = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            assert!(
+                frame(picker, vec![egui::Event::PointerMoved(pos), click(true)])
+                    .0
+                    .is_none()
+            );
+            frame(picker, vec![click(false)]).0
+        };
+        assert!(frame(&mut picker, vec![]).0.is_none());
+        let filename = ctx.memory(|m| m.focused()).unwrap();
+        assert!(frame(&mut picker, vec![enter(true)]).0.is_none());
+        let (event, prompt) = frame(&mut picker, vec![enter(false)]);
+        assert!(event.is_none());
+        fs::rename(&replacement, &target).unwrap();
+        assert!(
+            confirm(&mut picker, &prompt).is_none(),
+            "stale same-length geometry target must not dispatch"
+        );
+        assert!(picker.error.as_deref().unwrap().contains("変わりました"));
+        assert!(frame(&mut picker, vec![]).0.is_none());
+        assert_eq!(ctx.memory(|m| m.focused()), Some(filename));
+        assert_eq!(fs::read(&target).unwrap(), b"replaced");
+
+        assert!(frame(&mut picker, vec![enter(true)]).0.is_none());
+        let (event, prompt) = frame(&mut picker, vec![enter(false)]);
+        assert!(event.is_none());
+        assert!(matches!(confirm(&mut picker,&prompt),Some(PickerEvent::Chosen(p)) if p==target));
+        assert_eq!(fs::read(&target).unwrap(), b"replaced");
+        drop(old);
     }
 
     #[test]
