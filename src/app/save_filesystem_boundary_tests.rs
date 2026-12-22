@@ -68,7 +68,7 @@ impl Fixture {
         if destination == self.source {
             self.app.save(false)
         } else {
-            // FileTask::Save calls this same method after the picker accepts a path.
+            // These non-current destinations are deliberately used without overwrite consent.
             self.app.save_to(destination.to_path_buf())
         }
     }

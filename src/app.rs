@@ -1,7 +1,7 @@
 mod cad_layer_menu;
 mod node_default_name;
 
-use crate::file_picker::{FilePicker, FileTask, PickerEvent};
+use crate::file_picker::{FilePicker, FileTask, PickerEvent, SaveDestination};
 use crate::stl_export_ui::{self, StlExportUi, StlSources, UiRequest};
 use crate::{
     canvas::{CoordinateIntent, GraphCanvas},
@@ -70,6 +70,8 @@ mod visual_regression_tests;
 mod work_plane_ui;
 
 mod design_study;
+#[cfg(test)]
+mod save_as_overwrite_snapshot_tests;
 #[cfg(test)]
 mod save_filesystem_boundary_tests;
 #[path = "statusbar_metrics.rs"]
@@ -1330,6 +1332,14 @@ impl NodesApp {
     }
 
     fn save_to(&mut self, path: PathBuf) -> bool {
+        self.save_to_with_destination(path, None)
+    }
+
+    fn save_to_with_destination(
+        &mut self,
+        path: PathBuf,
+        destination: Option<&SaveDestination>,
+    ) -> bool {
         // A save can occur before the frame's edit tracker has run. A failed
         // write must not hide such an edit or advance the clean baseline.
         self.refresh_dirty();
@@ -1344,8 +1354,21 @@ impl NodesApp {
         let result = if self.recovered_copy {
             // A recovered snapshot publishes only to an unused path; the
             // published bytes become the new source baseline.
-            persistence::save_recovered_copy(&path, &self.project)
-                .and_then(|()| persistence::encode_normal_copy(&self.project))
+            if matches!(destination, Some(SaveDestination::Confirmed(_))) {
+                Err("復元した作品は新しいファイル名で保存してください。".into())
+            } else {
+                persistence::save_recovered_copy(&path, &self.project)
+                    .and_then(|()| persistence::encode_normal_copy(&self.project))
+            }
+        } else if current
+            && destination
+                .is_some_and(|chosen| chosen.expected_bytes() != self.file_source_bytes.as_deref())
+        {
+            // Picker consent cannot supersede the version read by the editor.
+            Err(
+                "保存競合: 保存先が編集中の作品と一致しません。再読込または別名保存してください。"
+                    .into(),
+            )
         } else if current {
             match self.file_source_bytes.as_deref() {
                 Some(bytes) => {
@@ -1361,15 +1384,10 @@ impl NodesApp {
                 },
             }
         } else {
-            match std::fs::symlink_metadata(&path) {
-                Ok(_) => persistence::load_with_bytes(&path).and_then(|(_, bytes)| {
-                    persistence::save_with_backup_checked(&path, &self.project, Some(&bytes))
-                }),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    persistence::save_with_backup_checked(&path, &self.project, None)
-                }
-                Err(e) => Err(format!("保存先を確認できませんでした: {e}")),
-            }
+            // No picker consent means this non-current path must be unused.
+            // In particular, never reread a different revision as consent.
+            let expected = destination.and_then(SaveDestination::expected_bytes);
+            persistence::save_with_backup_checked(&path, &self.project, expected)
         };
         match result {
             Ok(bytes) => {
@@ -1400,9 +1418,14 @@ impl NodesApp {
             }
         }
     }
-    fn finish_save_picker(&mut self, path: PathBuf, ctx: &egui::Context) {
+    fn finish_save_picker(
+        &mut self,
+        path: PathBuf,
+        destination: &SaveDestination,
+        ctx: &egui::Context,
+    ) {
         let action = self.after_save.take();
-        if self.save_to(path) {
+        if self.save_to_with_destination(path, Some(destination)) {
             if let Some(action) = action {
                 self.perform(action, ctx);
             }
@@ -1677,6 +1700,10 @@ impl NodesApp {
                     self.step_export = None;
                     self.stl_export.cancel_picker();
                 }
+                PickerEvent::SaveChosen(path, destination) => {
+                    debug_assert_eq!(task, FileTask::Save);
+                    self.finish_save_picker(path, &destination, ctx);
+                }
                 PickerEvent::Chosen(path) => match task {
                     FileTask::Open => self.request(PendingAction::Open(path), ctx),
                     FileTask::InspectNativePorts => {
@@ -1692,7 +1719,7 @@ impl NodesApp {
                         self.apply_departing_gcode_drafts(ctx);
                         self.manual_backup_to(&path);
                     }
-                    FileTask::Save => self.finish_save_picker(path, ctx),
+                    FileTask::Save => unreachable!("ordinary Save must authorize its destination"),
                     FileTask::SavePart => {
                         let result = self
                             .part_target
@@ -8941,9 +8968,16 @@ mod save_shortcut_ui_tests {
         let blocker = root.0.join("not-a-directory");
         std::fs::write(&blocker, "untouched").unwrap();
         let impossible = blocker.join("document.morph");
-        let valid = root.0.join("retry.morph");
 
         for save_as in [false, true] {
+            // These are independent retries: the ordinary Save writes its
+            // own file, which must not become the Save As destination.
+            let valid = root.0.join(if save_as {
+                "別名で再試行.morph"
+            } else {
+                "retry.morph"
+            });
+            assert!(!valid.exists());
             let ctx = egui::Context::default();
             let cc = eframe::CreationContext::_new_kittest(ctx.clone());
             let mut app = NodesApp::new(&cc, None, Some(root.0.join("unused.png")));
@@ -8958,7 +8992,7 @@ mod save_shortcut_ui_tests {
             if save_as {
                 assert!(app.file_picker.take().is_some());
                 assert!(matches!(&app.after_save, Some(PendingAction::Exit)));
-                app.finish_save_picker(impossible.clone(), &ctx);
+                app.finish_save_picker(impossible.clone(), &SaveDestination::Unused, &ctx);
             }
             assert!(matches!(&app.confirm_action, Some(PendingAction::Exit)));
             assert!(app.after_save.is_none());
@@ -8972,7 +9006,7 @@ mod save_shortcut_ui_tests {
             if save_as {
                 app.save_before_pending_action(action, &ctx);
                 assert!(app.file_picker.take().is_some());
-                app.finish_save_picker(valid.clone(), &ctx);
+                app.finish_save_picker(valid.clone(), &SaveDestination::Unused, &ctx);
             } else {
                 app.file_path = Some(valid.clone());
                 app.save_before_pending_action(action, &ctx);
