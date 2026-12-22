@@ -1,6 +1,7 @@
 //! Visual inspector for the existing text-backed constrained sketch.
 //! The script is the sole persistent owner. A visual operation builds and solves
 //! a candidate script before replacing it; failed candidates never mutate the graph.
+use crate::app::ime_input;
 use crate::theme;
 use eframe::egui::{self, RichText};
 use nodes::model::{Graph, NodeId};
@@ -854,6 +855,10 @@ fn visual(ui: &mut egui::Ui, state: &mut Editor) {
     }
 }
 
+fn script_field_id(id: NodeId) -> egui::Id {
+    egui::Id::new(("sketch_editor_script", id))
+}
+
 pub fn editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) {
     let Some(node) = graph.node_mut(id) else {
         return;
@@ -876,15 +881,33 @@ pub fn editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) {
                 ui.label(theme::small(
                     "1 行に 1 命令。文章を適用するまで直接編集を停止します。",
                 ));
-                ui.add(
-                    egui::TextEdit::multiline(&mut state.buffer)
-                        .code_editor()
-                        .desired_rows(8)
-                        .desired_width(f32::INFINITY)
-                        .char_limit(MAX_SKETCH_TEXT),
+                let field_id = script_field_id(id);
+                let composing = ime_input::field_guard(ui, field_id);
+                let (_, committed) = ime_input::multiline(
+                    ui,
+                    field_id,
+                    &state.buffer,
+                    true,
+                    |ui, text, field_id| {
+                        ui.add(
+                            egui::TextEdit::multiline(text)
+                                .id(field_id)
+                                .code_editor()
+                                .desired_rows(8)
+                                .desired_width(f32::INFINITY)
+                                .char_limit(MAX_SKETCH_TEXT),
+                        )
+                    },
                 );
+                if let Some(text) = committed {
+                    state.buffer = text;
+                }
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button("文章を適用").clicked() && state.buffer != state.source {
+                    if ui
+                        .add_enabled(!composing, egui::Button::new("文章を適用"))
+                        .clicked()
+                        && state.buffer != state.source
+                    {
                         // Preserve the existing text workflow even for large or invalid scripts.
                         // The evaluator reports errors; visual edits require a valid preview.
                         let candidate = state.buffer.clone();
@@ -893,11 +916,14 @@ pub fn editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) {
                         state.needs_fit = true;
                     }
                     if ui.button("未適用の変更を破棄").clicked() {
+                        ime_input::discard(ui, field_id);
                         state.buffer = state.source.clone();
                     }
                     if state.source.trim().is_empty()
                         && state.buffer.trim().is_empty()
-                        && ui.button("例を入れる").clicked()
+                        && ui
+                            .add_enabled(!composing, egui::Button::new("例を入れる"))
+                            .clicked()
                     {
                         state.commit(EXAMPLE.into());
                         state.needs_fit = true;
@@ -1019,5 +1045,235 @@ mod tests {
             egui::CentralPanel::default().show(ctx, |ui| visual(ui, &mut state));
         });
         assert_eq!(state.source, before);
+    }
+
+    fn ime(event: egui::ImeEvent) -> egui::Event {
+        egui::Event::Ime(event)
+    }
+
+    fn key(key: egui::Key, modifiers: egui::Modifiers, repeat: bool) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat,
+            modifiers,
+        }
+    }
+
+    fn pointer(position: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos: position,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn find_label(shape: &egui::Shape, label: &str) -> Option<egui::Pos2> {
+        match shape {
+            egui::Shape::Text(text) if text.galley.text() == label => {
+                Some(text.pos + text.galley.size() * 0.5)
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| find_label(shape, label)),
+            _ => None,
+        }
+    }
+
+    fn position(output: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
+        output
+            .shapes
+            .iter()
+            .rev()
+            .find_map(|shape| find_label(&shape.shape, label))
+    }
+
+    fn draw(
+        ctx: &egui::Context,
+        graph: &mut Graph,
+        id: NodeId,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200., 1500.),
+                )),
+                focused: true,
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    editor(ui, graph, id);
+                });
+            },
+        )
+    }
+
+    fn click(ctx: &egui::Context, graph: &mut Graph, id: NodeId, label: &str) -> egui::Pos2 {
+        let output = draw(ctx, graph, id, vec![]);
+        let spot = position(&output, label).unwrap_or_else(|| panic!("missing label: {label}"));
+        let _ = draw(
+            ctx,
+            graph,
+            id,
+            vec![egui::Event::PointerMoved(spot), pointer(spot, true)],
+        );
+        let _ = draw(ctx, graph, id, vec![pointer(spot, false)]);
+        spot
+    }
+
+    fn stored(ctx: &egui::Context, id: NodeId) -> Editor {
+        let key = egui::Id::new(("sketch_editor_omega76", id));
+        ctx.data(|data| data.get_temp::<Editor>(key).expect("sketch editor state"))
+    }
+
+    #[test]
+    fn script_editor_ime_preedit_cancel_commit_and_apply() {
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+        ctx.style_mut(|style| style.animation_time = 0.);
+        let mut graph = Graph::default();
+        let id = graph
+            .add(nodes::model::NodeKind::ExactSketch, [0., 0.])
+            .unwrap();
+        let source = "point pt 10 0";
+        graph.node_mut(id).unwrap().script = source.into();
+        let _ = draw(&ctx, &mut graph, id, vec![]);
+        click(&ctx, &mut graph, id, "文章で編集");
+        let output = draw(&ctx, &mut graph, id, vec![]);
+        assert!(
+            position(&output, source).is_some(),
+            "the script field must be visible"
+        );
+        click(&ctx, &mut graph, id, source);
+        let _ = draw(&ctx, &mut graph, id, vec![]);
+        let field_id = script_field_id(id);
+        assert!(ctx.memory(|memory| memory.has_focus(field_id)));
+
+        // Preedit stays in egui's temporary text and Apply is disabled while
+        // composing, so neither the buffer nor the node script changes.
+        let _ = draw(
+            &ctx,
+            &mut graph,
+            id,
+            vec![key(egui::Key::A, egui::Modifiers::COMMAND, false)],
+        );
+        let _ = draw(
+            &ctx,
+            &mut graph,
+            id,
+            vec![
+                ime(egui::ImeEvent::Enabled),
+                ime(egui::ImeEvent::Preedit("てん".into())),
+            ],
+        );
+        let state = stored(&ctx, id);
+        assert_eq!(state.buffer, source);
+        assert_eq!(state.source, source);
+        assert_eq!(graph.node(id).unwrap().script, source);
+        assert!(ctx.memory(|memory| memory.has_focus(field_id)));
+
+        // Escape cancels only the preedit; the buffer, script and focus remain.
+        let _ = draw(
+            &ctx,
+            &mut graph,
+            id,
+            vec![
+                key(egui::Key::Escape, egui::Modifiers::NONE, false),
+                ime(egui::ImeEvent::Preedit(String::new())),
+                ime(egui::ImeEvent::Disabled),
+            ],
+        );
+        let state = stored(&ctx, id);
+        assert_eq!(state.buffer, source);
+        assert_eq!(state.source, source);
+        assert_eq!(graph.node(id).unwrap().script, source);
+        assert!(ctx.memory(|memory| memory.has_focus(field_id)));
+        let _ = draw(&ctx, &mut graph, id, vec![]);
+        assert!(ctx.memory(|memory| memory.has_focus(field_id)));
+
+        // Clicking Apply while composing must never apply the preedit. The
+        // pointer press may blur the field and cancel the draft.
+        let _ = draw(
+            &ctx,
+            &mut graph,
+            id,
+            vec![key(egui::Key::A, egui::Modifiers::COMMAND, false)],
+        );
+        let preedit = draw(
+            &ctx,
+            &mut graph,
+            id,
+            vec![
+                ime(egui::ImeEvent::Enabled),
+                ime(egui::ImeEvent::Preedit("てん".into())),
+            ],
+        );
+        assert_eq!(stored(&ctx, id).buffer, source);
+        let apply = position(&preedit, "文章を適用").expect("apply button");
+        let _ = draw(
+            &ctx,
+            &mut graph,
+            id,
+            vec![egui::Event::PointerMoved(apply), pointer(apply, true)],
+        );
+        let _ = draw(&ctx, &mut graph, id, vec![pointer(apply, false)]);
+        let state = stored(&ctx, id);
+        assert_eq!(state.buffer, source);
+        assert_eq!(state.source, source);
+        assert_eq!(graph.node(id).unwrap().script, source);
+        let _ = draw(&ctx, &mut graph, id, vec![]);
+
+        // Refocus, then commit + Enter: the committed text is stored without
+        // inserting a newline or applying it to the node.
+        ctx.memory_mut(|memory| memory.request_focus(field_id));
+        let _ = draw(&ctx, &mut graph, id, vec![]);
+        assert!(ctx.memory(|memory| memory.has_focus(field_id)));
+        let _ = draw(
+            &ctx,
+            &mut graph,
+            id,
+            vec![key(egui::Key::A, egui::Modifiers::COMMAND, false)],
+        );
+        let _ = draw(
+            &ctx,
+            &mut graph,
+            id,
+            vec![
+                ime(egui::ImeEvent::Enabled),
+                ime(egui::ImeEvent::Preedit("にじゅう".into())),
+            ],
+        );
+        assert_eq!(stored(&ctx, id).buffer, source);
+        let committed = "point pt 20 0";
+        let _ = draw(
+            &ctx,
+            &mut graph,
+            id,
+            vec![
+                ime(egui::ImeEvent::Commit(committed.into())),
+                ime(egui::ImeEvent::Disabled),
+                key(egui::Key::Enter, egui::Modifiers::NONE, false),
+            ],
+        );
+        let state = stored(&ctx, id);
+        assert_eq!(state.buffer, committed);
+        assert_eq!(state.source, source);
+        assert_eq!(graph.node(id).unwrap().script, source);
+        assert!(ctx.memory(|memory| memory.has_focus(field_id)));
+        let _ = draw(&ctx, &mut graph, id, vec![]);
+        assert!(ctx.memory(|memory| memory.has_focus(field_id)));
+
+        // The explicit Apply button commits the stored text to the script.
+        click(&ctx, &mut graph, id, "文章を適用");
+        let _ = draw(&ctx, &mut graph, id, vec![]);
+        let state = stored(&ctx, id);
+        assert_eq!(state.buffer, committed);
+        assert_eq!(state.source, committed);
+        assert!(state.preview.is_ok());
+        assert_eq!(graph.node(id).unwrap().script, committed);
     }
 }

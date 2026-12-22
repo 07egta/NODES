@@ -1,6 +1,8 @@
 //! Properties of the active native project; no new persistent metadata.
-use super::NodesApp;
+use super::{NodesApp, ime_input};
 use eframe::egui;
+
+const NAME_FIELD: &str = "project_properties_name_field";
 
 // Match Project::validate_with_cancel's existing UTF-8 byte and NUL rules.
 // Validate only the editable field, not the entire (possibly large) graph.
@@ -22,11 +24,22 @@ impl NodesApp {
         let Some(mut name) = self.project_properties_name.take() else {
             return;
         };
+        let field_id = egui::Id::new(NAME_FIELD);
         let modal = egui::Modal::new(egui::Id::new("project_properties")).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 48.).clamp(160., 380.));
             ui.heading("作品プロパティ");
             ui.label("作品名（編集可能）");
-            ui.add(egui::TextEdit::singleline(&mut name).desired_width(f32::INFINITY));
+            let composing = ime_input::field_guard(ui, field_id);
+            let (_, committed) = ime_input::singleline(ui, field_id, &name, |ui, text, id| {
+                ui.add(
+                    egui::TextEdit::singleline(text)
+                        .id(id)
+                        .desired_width(f32::INFINITY),
+                )
+            });
+            if let Some(text) = committed {
+                name = text;
+            }
             let valid = name_valid(&name);
             if !valid {
                 ui.label("作品名は UTF-8 で 1024 バイト以下、NUL 文字なしにしてください。");
@@ -53,15 +66,23 @@ impl NodesApp {
             ui.label("現在の作品形式はこれらの属性を保存しません。出力時の単位設定とは別です。");
             ui.separator();
             ui.label("適用すると作品名が変わります。ファイルへの保存は別途行ってください。");
-            ui.horizontal(|ui| {
-                let apply = ui.add_enabled(valid, egui::Button::new("適用")).clicked();
-                let cancel = ui.button("キャンセル").clicked();
-                (apply, cancel)
-            })
-            .inner
+            let (apply, cancel) = ui
+                .horizontal(|ui| {
+                    let apply = ui
+                        .add_enabled(valid && !composing, egui::Button::new("適用"))
+                        .clicked();
+                    let cancel = ui.button("キャンセル").clicked();
+                    if apply || cancel {
+                        ime_input::discard(ui, field_id);
+                    }
+                    (apply, cancel)
+                })
+                .inner;
+            (apply, cancel, composing)
         });
-        let (apply, cancel) = modal.inner;
-        let escape = modal.is_top_modal
+        let (apply, cancel, composing) = modal.inner;
+        let escape = !composing
+            && modal.is_top_modal
             && !modal.any_popup_open
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         if cancel || escape {
@@ -300,5 +321,109 @@ mod tests {
         assert_eq!(h.app.project.name, "新しい作品");
         assert!(!h.app.dirty);
         assert_eq!(persistence::load(&h.path).unwrap().name, "変更前");
+    }
+
+    fn ime(event: egui::ImeEvent) -> egui::Event {
+        egui::Event::Ime(event)
+    }
+
+    fn key(key: egui::Key, modifiers: egui::Modifiers, repeat: bool) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat,
+            modifiers,
+        }
+    }
+
+    fn key_release(key: egui::Key) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: false,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn select_all() -> egui::Event {
+        key(egui::Key::A, egui::Modifiers::COMMAND, false)
+    }
+
+    #[test]
+    fn project_properties_ime_preedit_cancel_commit_and_apply() {
+        let mut h = Harness::new();
+        h.open();
+        h.click("変更前");
+        let field = egui::Id::new(NAME_FIELD);
+        assert!(h.ctx.memory(|memory| memory.has_focus(field)));
+
+        // A preedit is displayed by egui but never becomes the project name.
+        h.run(vec![select_all()]);
+        h.run(vec![
+            ime(egui::ImeEvent::Enabled),
+            ime(egui::ImeEvent::Preedit("へんこう".into())),
+        ]);
+        assert_eq!(h.app.project_properties_name.as_deref(), Some("変更前"));
+        assert_eq!(h.app.project.name, "変更前");
+        assert!(h.ctx.memory(|memory| memory.has_focus(field)));
+        assert!(!h.app.dirty && !h.app.history.can_undo());
+        h.run(vec![ime(egui::ImeEvent::Preedit("変更後".into()))]);
+        assert_eq!(h.app.project_properties_name.as_deref(), Some("変更前"));
+
+        // Escape while composing cancels the IME preedit, not the whole modal.
+        h.run(vec![
+            key(egui::Key::Escape, egui::Modifiers::NONE, false),
+            ime(egui::ImeEvent::Preedit(String::new())),
+            ime(egui::ImeEvent::Disabled),
+        ]);
+        assert_eq!(h.app.project_properties_name.as_deref(), Some("変更前"));
+        assert_eq!(h.app.project.name, "変更前");
+        assert!(h.ctx.memory(|memory| memory.has_focus(field)));
+        assert!(!h.app.dirty && !h.app.history.can_undo());
+        // Release the key that canceled the preedit first: egui reports a second
+        // press of a key that is still held as a repeat, which the guard ignores.
+        h.run(vec![key_release(egui::Key::Escape)]);
+        assert_eq!(h.app.project_properties_name.as_deref(), Some("変更前"));
+        assert!(h.ctx.memory(|memory| memory.has_focus(field)));
+
+        // A fresh Escape, outside composition, still closes the modal.
+        h.run(vec![key(egui::Key::Escape, egui::Modifiers::NONE, false)]);
+        assert!(h.app.project_properties_name.is_none());
+        assert_eq!(h.app.project.name, "変更前");
+        assert!(!h.app.dirty);
+
+        // Commit followed by the IME confirmation Enter keeps the text, focus,
+        // and an unapplied modal open.
+        h.open();
+        h.click("変更前");
+        assert!(h.ctx.memory(|memory| memory.has_focus(field)));
+        h.run(vec![select_all()]);
+        h.run(vec![
+            ime(egui::ImeEvent::Enabled),
+            ime(egui::ImeEvent::Preedit("へんこう".into())),
+        ]);
+        h.run(vec![
+            ime(egui::ImeEvent::Commit("変更後".into())),
+            ime(egui::ImeEvent::Disabled),
+            key(egui::Key::Enter, egui::Modifiers::NONE, false),
+        ]);
+        assert_eq!(h.app.project_properties_name.as_deref(), Some("変更後"));
+        assert_eq!(h.app.project.name, "変更前");
+        assert!(!h.app.dirty && !h.app.history.can_undo());
+        assert!(h.ctx.memory(|memory| memory.has_focus(field)));
+        h.run(vec![]);
+        assert_eq!(h.app.project_properties_name.as_deref(), Some("変更後"));
+        assert!(h.ctx.memory(|memory| memory.has_focus(field)));
+
+        h.click("適用");
+        assert!(h.app.project_properties_name.is_none());
+        assert_eq!(h.app.project.name, "変更後");
+        assert!(h.app.dirty && h.app.history.can_undo());
+        h.app.undo(&h.ctx);
+        assert_eq!(h.app.project.name, "変更前");
+        h.app.redo(&h.ctx);
+        assert_eq!(h.app.project.name, "変更後");
     }
 }

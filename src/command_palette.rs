@@ -5,6 +5,7 @@
 //! keyboard state are pure so they can be tested without an event loop, while
 //! `show` paints one centered egui window.
 
+use crate::app::ime_input;
 use crate::theme;
 use crate::ui_polish::{CommandSearchIndex, normalize};
 use eframe::egui::{self, Align2, Color32, FontId, Sense};
@@ -591,37 +592,19 @@ impl CommandPalette {
         }
     }
 
-    fn track_ime(&mut self, ctx: &egui::Context) -> bool {
-        let mut seen = false;
-        ctx.input(|input| {
-            for event in &input.events {
-                if let egui::Event::Ime(event) = event {
-                    seen = true;
-                    match event {
-                        egui::ImeEvent::Preedit(text) => self.ime_composing = !text.is_empty(),
-                        egui::ImeEvent::Commit(_) | egui::ImeEvent::Disabled => {
-                            self.ime_composing = false;
-                        }
-                        egui::ImeEvent::Enabled => {}
-                    }
-                }
-            }
-        });
-        seen
-    }
-
     /// Paint the window and return an action chosen by Enter or a click.
     pub fn show(
         &mut self,
         ctx: &egui::Context,
         context: &AppCommandContext,
     ) -> Option<CommandAction> {
+        let query_id = egui::Id::new("command_palette_query");
         if !self.open {
             self.ime_composing = false;
+            ime_input::discard_ctx(ctx, query_id);
             return None;
         }
-        let ime_event = self.track_ime(ctx);
-        let composing = ime_event || self.ime_composing;
+        let composing = ime_input::search_guard(ctx, &mut self.ime_composing);
         let escape = !composing
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         let down = !composing
@@ -656,25 +639,33 @@ impl CommandPalette {
                     "操作を検索します。ノードの追加は Tab / Ctrl+K の検索を使います。",
                 ));
                 ui.add_space(4.0);
-                let response = ui.add(
-                    egui::TextEdit::singleline(&mut self.query)
-                        .id(egui::Id::new("command_palette_query"))
-                        .hint_text("例: 保存 / 書き出し / 3dm / 診断")
-                        .char_limit(120)
-                        .desired_width(f32::INFINITY),
-                );
+                if self.focus_requested {
+                    ime_input::discard(ui, query_id);
+                }
+                let (response, committed) =
+                    ime_input::singleline(ui, query_id, &self.query, |ui, text, id| {
+                        ui.add(
+                            egui::TextEdit::singleline(text)
+                                .id(id)
+                                .hint_text("例: 保存 / 書き出し / 3dm / 診断")
+                                .char_limit(120)
+                                .desired_width(f32::INFINITY),
+                        )
+                    });
                 if self.focus_requested {
                     response.request_focus();
                     self.focus_requested = false;
                 }
                 // Filter after the text edit so the visible rows never describe the
-                // previous query. Do not activate any row on a query-changing frame.
-                let query_changed = response.changed();
-                let results = self.results(context);
-                if query_changed {
+                // previous query. An IME preedit stays in egui's temporary draft.
+                let query_changed = committed.is_some();
+                if let Some(text) = committed {
+                    self.query = text;
                     self.cursor = 0;
                     scroll_to_cursor = true;
-                } else {
+                }
+                let results = self.results(context);
+                if !query_changed {
                     if escape {
                         self.handle_key(PaletteKey::Escape, &results);
                     }
@@ -1365,5 +1356,161 @@ mod tests {
             texts.iter().any(|text| text == "一致する操作がありません"),
             "empty state must be visible: {texts:?}"
         );
+    }
+
+    fn ime(event: egui::ImeEvent) -> egui::Event {
+        egui::Event::Ime(event)
+    }
+
+    fn key(key: egui::Key, modifiers: egui::Modifiers, repeat: bool) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat,
+            modifiers,
+        }
+    }
+
+    fn key_release(key: egui::Key) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: false,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn texts(output: &egui::FullOutput) -> Vec<String> {
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            collect_text(&clipped.shape, &mut texts);
+        }
+        texts
+    }
+
+    #[test]
+    fn headless_palette_ime_preedit_cancel_commit_and_enter_guard() {
+        let ctx = egui::Context::default();
+        let mut palette = CommandPalette::default();
+        palette.request_open();
+        let context = sample_context();
+        let query_id = egui::Id::new("command_palette_query");
+        let input = |events| egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000.0, 700.0),
+            )),
+            focused: true,
+            events,
+            ..Default::default()
+        };
+        let run = |palette: &mut CommandPalette, events: Vec<egui::Event>| {
+            let mut action = None;
+            let output = ctx.run(input(events), |ctx| {
+                action = palette.show(ctx, &context);
+            });
+            (output, action)
+        };
+        run(&mut palette, vec![]);
+        run(&mut palette, vec![]);
+        assert!(ctx.memory(|memory| memory.has_focus(query_id)));
+
+        let (_, action) = run(&mut palette, vec![egui::Event::Text("保存".into())]);
+        assert!(action.is_none());
+        assert_eq!(palette.query, "保存");
+
+        // A preedit is drawn but neither the committed query nor the filtered
+        // rows change, and Enter belongs to the IME rather than to a row.
+        run(
+            &mut palette,
+            vec![key(egui::Key::A, egui::Modifiers::COMMAND, false)],
+        );
+        run(
+            &mut palette,
+            vec![
+                ime(egui::ImeEvent::Enabled),
+                ime(egui::ImeEvent::Preedit("ほぞん".into())),
+            ],
+        );
+        assert_eq!(palette.query, "保存");
+        assert!(palette.ime_composing);
+        assert!(palette.open);
+        assert!(ctx.memory(|memory| memory.has_focus(query_id)));
+        let (output, action) = run(
+            &mut palette,
+            vec![key(egui::Key::Enter, egui::Modifiers::NONE, false)],
+        );
+        assert!(action.is_none());
+        assert!(palette.open);
+        assert_eq!(palette.query, "保存");
+        assert!(ctx.memory(|memory| memory.has_focus(query_id)));
+        assert!(texts(&output).iter().any(|text| text == "名前を付けて保存"));
+
+        // Escape cancels only the preedit: query, open state and focus remain.
+        let (_, action) = run(
+            &mut palette,
+            vec![
+                key(egui::Key::Escape, egui::Modifiers::NONE, false),
+                ime(egui::ImeEvent::Preedit(String::new())),
+                ime(egui::ImeEvent::Disabled),
+            ],
+        );
+        assert!(action.is_none());
+        assert!(palette.open);
+        assert_eq!(palette.query, "保存");
+        assert!(!palette.ime_composing);
+        assert!(ctx.memory(|memory| memory.has_focus(query_id)));
+        let (_, action) = run(&mut palette, vec![]);
+        assert!(action.is_none());
+        assert!(palette.open);
+        assert_eq!(palette.query, "保存");
+        assert!(ctx.memory(|memory| memory.has_focus(query_id)));
+
+        // Commit + Enter updates the query once but must not execute or close.
+        run(
+            &mut palette,
+            vec![key(egui::Key::A, egui::Modifiers::COMMAND, false)],
+        );
+        run(
+            &mut palette,
+            vec![
+                ime(egui::ImeEvent::Enabled),
+                ime(egui::ImeEvent::Preedit("かきだし".into())),
+            ],
+        );
+        assert_eq!(palette.query, "保存");
+        let (output, action) = run(
+            &mut palette,
+            vec![
+                ime(egui::ImeEvent::Commit("書き出し".into())),
+                ime(egui::ImeEvent::Disabled),
+                key(egui::Key::Enter, egui::Modifiers::NONE, false),
+            ],
+        );
+        assert!(action.is_none());
+        assert!(palette.open);
+        assert_eq!(palette.query, "書き出し");
+        assert_eq!(palette.cursor, 0);
+        assert!(!palette.ime_composing);
+        assert!(ctx.memory(|memory| memory.has_focus(query_id)));
+        assert!(
+            texts(&output).iter().any(|text| text.contains("書き出す")),
+            "committed query must filter in the same frame: {:?}",
+            texts(&output)
+        );
+
+        // Release the confirmation key before the next press: egui reports a
+        // second press of a still-held key as a repeat, which the guard ignores.
+        run(&mut palette, vec![key_release(egui::Key::Enter)]);
+
+        // A separate, fresh Enter now executes the selected row.
+        let (_, action) = run(
+            &mut palette,
+            vec![key(egui::Key::Enter, egui::Modifiers::NONE, false)],
+        );
+        assert!(action.is_some());
+        assert!(!palette.open);
     }
 }

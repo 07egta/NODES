@@ -1,4 +1,5 @@
 //! Separate experimental viewer; does not enter the normal editor/history/save paths.
+use crate::app::ime_input;
 use eframe::egui::{self, Color32, RichText};
 use nodes::engine::NodeTiming;
 use nodes::model::{DataType, NodeId, Tree, Value};
@@ -22,6 +23,7 @@ const BRANCHES: usize = 4;
 const DETAIL_CELLS: usize = 32_768;
 const DETAIL_PAGE: usize = 50;
 const CANCELLED: &str = "計算を停止しました。途中の結果は表示しません。";
+const FILTER_FIELD: &str = "port_inspector_filter";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OutputState {
@@ -849,15 +851,29 @@ impl eframe::App for Inspector {
             let allow_filter = self.job.is_none() && self.focus_action.is_none();
             ui.add_enabled_ui(allow_filter, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    let edit = ui.add(
-                        egui::TextEdit::singleline(&mut self.filter_text)
-                            .desired_width(96.)
-                            .char_limit(21)
-                            .hint_text("例: #42"),
-                    );
-                    if ui.button("ノード番号で絞る").clicked()
-                        || (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-                    {
+                    let field_id = egui::Id::new(FILTER_FIELD);
+                    let composing = ime_input::field_guard(ui, field_id);
+                    let (edit, committed) =
+                        ime_input::singleline(ui, field_id, &self.filter_text, |ui, text, id| {
+                            ui.add(
+                                egui::TextEdit::singleline(text)
+                                    .id(id)
+                                    .desired_width(96.)
+                                    .char_limit(21)
+                                    .hint_text("例: #42"),
+                            )
+                        });
+                    if let Some(text) = committed {
+                        self.filter_text = text;
+                    }
+                    let clicked = ui
+                        .add_enabled(!composing, egui::Button::new("ノード番号で絞る"))
+                        .clicked();
+                    let submit = !composing
+                        && (clicked
+                            || (edit.lost_focus()
+                                && ui.input(|i| i.key_pressed(egui::Key::Enter))));
+                    if submit {
                         self.focus_action = Some(FocusAction::Apply(self.filter_text.clone()));
                         ctx.request_repaint();
                     }
@@ -2698,5 +2714,146 @@ mod inspector_tests {
         drop(inspector);
         assert_eq!(fs::read(&ports).unwrap(), initial);
         assert_eq!(fs::read(&v1).unwrap(), v1_bytes);
+    }
+
+    fn ime_event(event: egui::ImeEvent) -> egui::Event {
+        egui::Event::Ime(event)
+    }
+
+    fn ime_key(key: egui::Key, repeat: bool) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn ime_key_release(key: egui::Key) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: false,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn filter_ime_preedit_cancel_commit_and_fresh_enter() {
+        let mut graph = Graph::default();
+        let first = graph.add(NodeKind::Point, [0., 0.]).unwrap();
+        let _second = graph.add(NodeKind::Point, [100., 0.]).unwrap();
+        let doc = PortProject::from_legacy(Project::new("ime filter", graph)).unwrap();
+        let mut view = Inspector::new(Ok(doc));
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut draw = |view: &mut Inspector, events: Vec<egui::Event>| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1024., 720.),
+                    )),
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |c| eframe::App::update(view, c, &mut frame),
+            )
+        };
+        let click = |position, pressed| egui::Event::PointerButton {
+            pos: position,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let field = egui::Id::new(FILTER_FIELD);
+        let initial = draw(&mut view, vec![]);
+        let entry = initial
+            .shapes
+            .iter()
+            .find_map(|shape| find(&shape.shape, "例: #42"))
+            .expect("filter hint");
+        let _ = draw(
+            &mut view,
+            vec![egui::Event::PointerMoved(entry), click(entry, true)],
+        );
+        let _ = draw(&mut view, vec![click(entry, false)]);
+        let _ = draw(&mut view, vec![]);
+        assert!(ctx.memory(|memory| memory.has_focus(field)));
+        let query = format!("#{first}");
+
+        // Preedit text is never stored in filter_text and does not submit.
+        let _ = draw(
+            &mut view,
+            vec![
+                ime_event(egui::ImeEvent::Enabled),
+                ime_event(egui::ImeEvent::Preedit("いち".into())),
+            ],
+        );
+        assert!(view.filter_text.is_empty());
+        assert!(view.focus_action.is_none());
+        assert!(view.focused_node.is_none());
+        assert!(ctx.memory(|memory| memory.has_focus(field)));
+        let _ = draw(&mut view, vec![ime_key(egui::Key::Enter, false)]);
+        assert!(view.filter_text.is_empty());
+        assert!(view.focus_action.is_none());
+        assert!(view.focused_node.is_none());
+        assert!(ctx.memory(|memory| memory.has_focus(field)));
+
+        // Escape cancels the preedit and keeps the filter field focused.
+        let _ = draw(
+            &mut view,
+            vec![
+                ime_key(egui::Key::Escape, false),
+                ime_event(egui::ImeEvent::Preedit(String::new())),
+                ime_event(egui::ImeEvent::Disabled),
+            ],
+        );
+        assert!(view.filter_text.is_empty());
+        assert!(view.focus_action.is_none());
+        assert!(ctx.memory(|memory| memory.has_focus(field)));
+        let _ = draw(&mut view, vec![]);
+        assert!(ctx.memory(|memory| memory.has_focus(field)));
+
+        // Commit + Enter stores the committed text but does not submit it.
+        let _ = draw(
+            &mut view,
+            vec![
+                ime_event(egui::ImeEvent::Enabled),
+                ime_event(egui::ImeEvent::Preedit("いち".into())),
+            ],
+        );
+        assert!(view.filter_text.is_empty());
+        let _ = draw(
+            &mut view,
+            vec![
+                ime_event(egui::ImeEvent::Commit(query.clone())),
+                ime_event(egui::ImeEvent::Disabled),
+                ime_key(egui::Key::Enter, false),
+            ],
+        );
+        assert_eq!(view.filter_text, query);
+        assert!(view.focus_action.is_none());
+        assert!(view.focused_node.is_none());
+        assert!(ctx.memory(|memory| memory.has_focus(field)));
+
+        // Release the confirmation key before the next press: egui reports a
+        // second press of a still-held key as a repeat, which the guard ignores.
+        let _ = draw(&mut view, vec![ime_key_release(egui::Key::Enter)]);
+        assert!(ctx.memory(|memory| memory.has_focus(field)));
+
+        // A fresh Enter submits the committed value and applies the focus filter.
+        let _ = draw(&mut view, vec![ime_key(egui::Key::Enter, false)]);
+        assert!(
+            matches!(view.focus_action, Some(FocusAction::Apply(ref text)) if *text == query),
+            "fresh Enter must apply the committed filter"
+        );
+        let _ = draw(&mut view, vec![]);
+        assert_eq!(view.focused_node, Some(first));
+        assert!(view.focus_action.is_none());
     }
 }
