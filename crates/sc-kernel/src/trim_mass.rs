@@ -4,12 +4,19 @@
 //! The kernel stores no parameter-space trim curves: each boundary edge is its model-space
 //! curve (line, B-spline, rational B-spline or surface intersection), and its surface
 //! parameters are found by projection at every quadrature point. An intersection edge is
-//! solved on both of its surfaces, so its leader polyline is only the starting point.
+//! solved on both of its surfaces, so its leader polyline is only the starting point. A
+//! curved edge between two faces is solved the same way against those two faces' surfaces:
+//! its stored curve is only the starting point, so a curve that is off its surfaces by more
+//! than rounding (an arc fitted through the boolean's vertex points, say) does not bias the
+//! mass properties.
+
+use std::collections::HashMap;
 
 use crate::{Body, KernelError, guard};
 use mt::{BoundedCurve, ParametricCurve, ParametricSurface};
 use solidcraft_geom::Vec3;
 use solidcraft_geom::green_mass as gm;
+use solidcraft_geom::green_mass::TrimCurve as _;
 use truck_modeling as mt;
 
 const MAX_FACES: usize = 512;
@@ -95,6 +102,7 @@ struct Parametric {
     curve: mt::Curve,
     range: [f64; 2],
     breaks: Vec<f64>,
+    id: mt::EdgeID,
 }
 
 impl gm::TrimCurve for Parametric {
@@ -172,7 +180,7 @@ fn leader(leader: &mt::Leader) -> Option<([f64; 2], Vec<f64>, gm::Leader)> {
     }
 }
 
-fn edge(curve: mt::Curve) -> Option<Edge> {
+fn edge(curve: mt::Curve, id: mt::EdgeID) -> Option<Edge> {
     if let mt::Curve::IntersectionCurve(c) = &curve {
         let (range, breaks, at) = leader(c.leader())?;
         let surfaces = [Surface(c.surface0().clone()), Surface(c.surface1().clone())];
@@ -180,7 +188,46 @@ fn edge(curve: mt::Curve) -> Option<Edge> {
     }
     let (a, b) = curve.range_tuple();
     let breaks = curve_knots(&curve);
-    Some(Edge::Parametric(Parametric { curve, range: [a, b], breaks }))
+    Some(Edge::Parametric(Parametric { curve, range: [a, b], breaks, id }))
+}
+
+/// A leader along an exact parametric curve: its point and derivative, with the plane normal
+/// its unit tangent and that normal's change along the curve.
+fn parametric_leader(curve: mt::Curve) -> gm::Leader {
+    Box::new(move |t: f64| {
+        let p = p3(curve.subs(t));
+        let d = v3(curve.der(t));
+        let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        if !(l > 0.0) {
+            return None;
+        }
+        let m = [d[0] / l, d[1] / l, d[2] / l];
+        let dd = v3(curve.der2(t));
+        let md = m[0] * dd[0] + m[1] * dd[1] + m[2] * dd[2];
+        Some([p, d, m, [(dd[0] - m[0] * md) / l, (dd[1] - m[1] * md) / l, (dd[2] - m[2] * md) / l]])
+    })
+}
+
+/// Whether `edge`'s two surfaces meet along its stored curve everywhere: the intersection is
+/// solved at the ends and through the middle, and each solution must stay near the stored
+/// curve (so a pair of surfaces that merely touch elsewhere, or coincide, is refused).
+fn resolvable(edge: &Intersection, size: f64) -> bool {
+    let Ok(curve) = gm::SurfaceIntersection::new([&edge.surfaces[0], &edge.surfaces[1]], edge.range, edge.breaks.clone(), edge.leader.as_ref(), size)
+    else {
+        return false;
+    };
+    let [a, b] = edge.range;
+    for k in 0..=8 {
+        let t = a + (b - a) * f64::from(k) / 8.0;
+        let (Some([start, ..]), Some((p, _))) = ((edge.leader)(t), curve.jet(t)) else {
+            return false;
+        };
+        let off = (0..3).map(|d| (p[d] - start[d]).abs()).fold(0.0, f64::max);
+        if !(off <= 1e-3 * size) {
+            return false;
+        }
+    }
+    true
 }
 
 struct Face {
@@ -200,6 +247,11 @@ fn solve(body: &Body, stop: &dyn Fn() -> bool) -> Result<QuadratureMass, &'stati
     let mut uses = 0usize;
     let mut sum = [0.0; 3];
     let mut vertices = 0usize;
+    // The faces on either side of each edge, and the surface of every face, by index: a curved
+    // edge is later solved against those two surfaces.
+    let mut sides: HashMap<mt::EdgeID, Vec<usize>> = HashMap::new();
+    let mut face_surfaces: Vec<mt::Surface> = Vec::new();
+    let mut face_ids: Vec<mt::FaceID> = Vec::new();
     for face in body.solid.face_iter() {
         if stop() {
             return Err(gm::CANCELLED);
@@ -207,6 +259,9 @@ fn solve(body: &Body, stop: &dyn Fn() -> bool) -> Result<QuadratureMass, &'stati
         if faces.len() == MAX_FACES {
             return Err(TOO_LARGE);
         }
+        let here = faces.len();
+        face_surfaces.push(face.surface());
+        face_ids.push(face.id());
         let mut loops = Vec::new();
         for wire in face.absolute_boundaries() {
             let mut edges = Vec::new();
@@ -214,6 +269,11 @@ fn solve(body: &Body, stop: &dyn Fn() -> bool) -> Result<QuadratureMass, &'stati
                 uses += 1;
                 if uses > MAX_EDGE_USES {
                     return Err(TOO_LARGE);
+                }
+                let id = e.id();
+                let users = sides.entry(id).or_default();
+                if !users.contains(&here) {
+                    users.push(here);
                 }
                 let (front, back) = (p3(e.front().point()), p3(e.back().point()));
                 for (s, x) in sum.iter_mut().zip(front) {
@@ -233,7 +293,7 @@ fn solve(body: &Body, stop: &dyn Fn() -> bool) -> Result<QuadratureMass, &'stati
                         return Err(UNSUPPORTED);
                     }
                 }
-                edges.push(edge(curve).ok_or(UNSUPPORTED)?);
+                edges.push(edge(curve, id).ok_or(UNSUPPORTED)?);
             }
             loops.push(edges);
         }
@@ -252,6 +312,36 @@ fn solve(body: &Body, stop: &dyn Fn() -> bool) -> Result<QuadratureMass, &'stati
     }
     if faces.is_empty() {
         return Err(UNSUPPORTED);
+    }
+    // A curved edge between two faces is the intersection of their surfaces: solve it there
+    // instead of trusting the stored curve, which a boolean may have fitted through points
+    // that are only near both surfaces. Falls back to the stored curve wherever the two
+    // surfaces do not meet along it (a seam of one surface, a split of a planar face).
+    for face in &mut faces {
+        for lp in &mut face.loops {
+            for e in lp {
+                let candidate = {
+                    let Edge::Parametric(p) = &*e else { continue };
+                    if !matches!(&p.curve, mt::Curve::BSplineCurve(_) | mt::Curve::NurbsCurve(_)) {
+                        continue;
+                    }
+                    let Some(users) = sides.get(&p.id) else { continue };
+                    let Some((&a, &b)) = users.first().zip(users.get(1)) else { continue };
+                    if users.len() != 2 || face_ids[a] == face_ids[b] {
+                        continue;
+                    }
+                    Intersection {
+                        surfaces: [Surface(face_surfaces[a].clone()), Surface(face_surfaces[b].clone())],
+                        range: p.range,
+                        breaks: p.breaks.clone(),
+                        leader: parametric_leader(p.curve.clone()),
+                    }
+                };
+                if resolvable(&candidate, size) {
+                    *e = Edge::Intersection(Box::new(candidate));
+                }
+            }
+        }
     }
     let count = vertices.max(1) as f64;
     let reference = [sum[0] / count, sum[1] / count, sum[2] / count];

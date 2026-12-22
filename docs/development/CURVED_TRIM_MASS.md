@@ -98,7 +98,15 @@ resolved modulo the whole-surface integral by `0 < area <= whole`.
 The kernel has no pcurves. Each quadrature point of an edge is projected onto
 the surface by Newton iteration and `u', v'` solve `C' = S_u u' + S_v v'`.
 Intersection edges are solved on both surfaces in a plane through the leader,
-with normals interpolated between vertex tangents. Refused (the node then
+with normals interpolated between vertex tangents. A curved edge shared by two
+faces is solved the same way against those two faces' surfaces, whatever its
+stored curve: a boolean may fit an arc through vertex points that is only near
+both surfaces, and the stored curve would bias the mass properties. Where the
+two surfaces do not meet along the edge (the two sides of one surface's seam,
+coincident surfaces) the stored curve is kept. The solved point is accepted
+only when its distance to both surfaces and to the leader's plane is at
+rounding level (refined to 1e-11 of the body size, required below 1e-9) and it
+stays within 1e-3 of the size of the leader. Refused (the node then
 reports a tessellated approximation): curve farther than 1e-6 of the body size
 from its surface, loop gaps above 1e-7 of the size, no convergence to 1e-10
 between panel halvings, loops winding both periods, degenerate tangent frames,

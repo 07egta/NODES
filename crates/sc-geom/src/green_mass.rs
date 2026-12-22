@@ -750,8 +750,9 @@ fn face_at_level(
     let sign = if z == 0 { 1.0 } else { -1.0 };
     let mut total = [0.0; N];
     let mut reduce = chart.period[z].is_some() || traced.loops.is_empty();
-    for ((pieces, limits), turn) in traced.loops.iter().zip(&traced.ends).zip(&traced.turns) {
+    for (k, ((pieces, limits), turn)) in traced.loops.iter().zip(&traced.ends).zip(&traced.turns).enumerate() {
         reduce |= chart.period[p].is_some_and(|period| turn[p].abs() > 0.5 * period);
+        let before_loop = total[0];
         for (piece, cuts) in pieces {
             // The traversal direction of the curve parameter.
             let direction = if piece.t[1] > piece.t[0] { 1.0 } else { -1.0 };
@@ -811,6 +812,9 @@ fn face_at_level(
                 }
             }
         }
+        if tracing() {
+            eprintln!("[gm]     loop {k} contribution {:+.12e}", total[0] - before_loop);
+        }
     }
     if reduce {
         let whole = integral.whole(work)?;
@@ -853,8 +857,9 @@ pub fn integrate(faces: &[Face<'_>], reference: P3, size: f64, options: Options,
         let traced = trace_face(&chart, face, &mut edges, &mut work)?;
         if tracing() {
             eprintln!(
-                "[gm] face: bounds {:?} period {:?} poles ({}, {}) loops {} sign {} size {size:e}",
+                "[gm] face: bounds {:?} breaks {:?} period {:?} poles ({}, {}) loops {} sign {} size {size:e}",
                 chart.bounds,
+                chart.breaks,
                 chart.period,
                 chart.poles[0].len(),
                 chart.poles[1].len(),
@@ -864,8 +869,30 @@ pub fn integrate(faces: &[Face<'_>], reference: P3, size: f64, options: Options,
             for (k, turn) in traced.turns.iter().enumerate() {
                 eprintln!("[gm]   loop {k}: turn {turn:?} pieces {}", traced.loops[k].len());
                 for (piece, cuts) in &traced.loops[k] {
-                    eprintln!("[gm]     piece t {:?} cuts {} samples {}", piece.t, cuts.len(), piece.samples.len());
+                    eprintln!("[gm]     piece t {:?} cuts {:?} samples {}", piece.t, cuts, piece.samples.len());
                 }
+            }
+            // The loop's area from the shape of its parameter path alone, by the shoelace rule on
+            // dense samples, times the mean surface scale: independent of the quadrature.
+            for (k, pieces) in traced.loops.iter().enumerate() {
+                let mut twice = 0.0;
+                let mut scale = 0.0;
+                let mut count = 0.0;
+                let mut previous: Option<[f64; 2]> = None;
+                for (piece, _) in pieces {
+                    for i in 0..=48u32 {
+                        let t = piece.t[0] + (piece.t[1] - piece.t[0]) * f64::from(i) / 48.0;
+                        let (uv, _, jet, _) = uv_at(&chart, piece, t, &mut work)?;
+                        scale += len(cross(jet.du, jet.dv));
+                        count += 1.0;
+                        if let Some(a) = previous {
+                            twice += a[0] * uv[1] - uv[0] * a[1];
+                        }
+                        previous = Some(uv);
+                    }
+                }
+                let scale = if count > 0.0 { scale / count } else { 1.0 };
+                eprintln!("[gm]   loop {k}: shoelace {:+.12e} x scale {scale:.9} => area {:+.12e}", 0.5 * twice, 0.5 * twice * scale);
             }
         }
         let flat = chart.period.iter().all(Option::is_none) && chart.poles.iter().all(Vec::is_empty);
@@ -1002,6 +1029,68 @@ impl<'a> SurfaceIntersection<'a> {
         let charts = [Chart::new(surfaces[0], size, &mut work)?, Chart::new(surfaces[1], size, &mut work)?];
         Ok(Self { charts, range, breaks, leader, size, last: std::cell::Cell::new(None) })
     }
+
+    /// Solve for the point near `start` on both surfaces and in the plane through `start`
+    /// normal to `along`, from `warm` or from a search of the whole surfaces. The answer is
+    /// accepted only when the point's residual distance to both surfaces and to that plane is
+    /// at rounding level, and only when it stays near `start`.
+    fn solve(&self, start: P3, along: P3, warm: Option<[[f64; 2]; 2]>, work: &mut Work<'_>) -> Option<([[f64; 2]; 2], [[f64; 3]; 2], P3)> {
+        let al = len(along);
+        let mut guesses = match warm {
+            Some(g) => g,
+            None => [locate(&self.charts[0], start, work).ok()?, locate(&self.charts[1], start, work).ok()?],
+        };
+        let mut p = start;
+        let mut normals = [[0.0; 3]; 2];
+        let mut best: Option<(f64, [[f64; 2]; 2], [[f64; 3]; 2], P3)> = None;
+        for iteration in 0..40 {
+            let mut gap = [0.0; 2];
+            for i in 0..2 {
+                let (mut uv, distance, mut jet) = project(&self.charts[i], p, guesses[i], work).ok()?;
+                // A stale start may lead elsewhere on the surface.
+                if iteration == 0 && distance > 0.01 * self.size {
+                    let seed = locate(&self.charts[i], p, work).ok()?;
+                    (uv, _, jet) = project(&self.charts[i], p, seed, work).ok()?;
+                }
+                guesses[i] = uv;
+                let n = cross(jet.du, jet.dv);
+                let l = len(n);
+                if !(l > 0.0) {
+                    return None;
+                }
+                normals[i] = [n[0] / l, n[1] / l, n[2] / l];
+                gap[i] = dot(normals[i], sub(jet.p, p));
+            }
+            // Convergence is the residual itself: the distance from `p` to both surfaces and to
+            // the plane, so a step that stopped shrinking cannot pass as solved.
+            let rhs = [gap[0], gap[1], dot(along, sub(start, p))];
+            let residual = rhs[0].abs().max(rhs[1].abs()).max((rhs[2] / al).abs());
+            if !(residual > 0.0) || best.is_none_or(|b| residual < b.0) {
+                best = Some((residual, guesses, normals, p));
+            }
+            if residual <= 1e-11 * self.size {
+                break;
+            }
+            // Solve [n0; n1; along] delta = rhs by Cramer's rule.
+            let c = [cross(normals[1], along), cross(along, normals[0]), cross(normals[0], normals[1])];
+            let det = dot(normals[0], c[0]);
+            if !(det.abs() > 1e-9 * al) {
+                return None;
+            }
+            let delta: P3 = std::array::from_fn(|k| (rhs[0] * c[0][k] + rhs[1] * c[1][k] + rhs[2] * c[2][k]) / det);
+            p = std::array::from_fn(|k| p[k] + delta[k]);
+            if !finite(p) {
+                break;
+            }
+        }
+        let (residual, guesses, normals, p) = best?;
+        // Rounding itself limits the residual when the coordinates are large; what is left is
+        // still orders finer than the stored curve the leader came from.
+        if !(residual <= 1e-9 * self.size) || len(sub(p, start)) > 1e-3 * self.size {
+            return None;
+        }
+        Some((guesses, normals, p))
+    }
 }
 
 impl TrimCurve for SurfaceIntersection<'_> {
@@ -1013,54 +1102,22 @@ impl TrimCurve for SurfaceIntersection<'_> {
     }
     fn jet(&self, t: f64) -> Option<(P3, P3)> {
         let [start, step_along, along, bend] = (self.leader)(t)?;
-        let never = || false;
-        let mut work = Work { evaluations: 0, limit: 100_000, stop: &never };
-        let mut guesses = match self.last.get() {
-            Some(g) => g,
-            None => [locate(&self.charts[0], start, &mut work).ok()?, locate(&self.charts[1], start, &mut work).ok()?],
-        };
-        let mut p = start;
-        let mut last = f64::INFINITY;
-        let mut normals = [[0.0; 3]; 2];
-        for iteration in 0..30 {
-            let mut gap = [0.0; 2];
-            for i in 0..2 {
-                let (mut uv, distance, mut jet) = project(&self.charts[i], p, guesses[i], &mut work).ok()?;
-                // A stale start may lead elsewhere on the surface.
-                if iteration == 0 && distance > 0.01 * self.size {
-                    let seed = locate(&self.charts[i], p, &mut work).ok()?;
-                    (uv, _, jet) = project(&self.charts[i], p, seed, &mut work).ok()?;
-                }
-                guesses[i] = uv;
-                let n = cross(jet.du, jet.dv);
-                let l = len(n);
-                if !(l > 0.0) {
-                    return None;
-                }
-                normals[i] = [n[0] / l, n[1] / l, n[2] / l];
-                gap[i] = dot(normals[i], sub(jet.p, p));
-            }
-            // Solve [n0; n1; along] delta = [gap0, gap1, plane offset] by Cramer's rule.
-            let rhs = [gap[0], gap[1], dot(along, sub(start, p))];
-            let c = [cross(normals[1], along), cross(along, normals[0]), cross(normals[0], normals[1])];
-            let det = dot(normals[0], c[0]);
-            if !(det.abs() > 1e-9 * len(along)) {
-                return None;
-            }
-            let delta: P3 = std::array::from_fn(|k| (rhs[0] * c[0][k] + rhs[1] * c[1][k] + rhs[2] * c[2][k]) / det);
-            let step = len(delta);
-            if step >= last && step <= 1e-9 * self.size {
-                break;
-            }
-            p = std::array::from_fn(|k| p[k] + delta[k]);
-            last = step;
-            if step <= 4.0 * f64::EPSILON * self.size {
-                break;
-            }
-        }
-        if !(last <= 1e-8 * self.size) {
+        let al = len(along);
+        if !(al > 0.0) {
             return None;
         }
+        let never = || false;
+        let mut work = Work { evaluations: 0, limit: 100_000, stop: &never };
+        // The last parameters found are only a starting point: a stale one can lead to another
+        // part of the intersection, so a failure falls back to a search of the whole surface.
+        let mut solved = None;
+        for warm in [self.last.get(), None] {
+            if let Some(found) = self.solve(start, along, warm, &mut work) {
+                solved = Some(found);
+                break;
+            }
+        }
+        let (guesses, normals, p) = solved?;
         self.last.set(Some(guesses));
         let d = cross(normals[0], normals[1]);
         let speed = (dot(along, step_along) - dot(sub(p, start), bend)) / dot(d, along);
