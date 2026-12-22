@@ -1439,12 +1439,13 @@ fn far_origin_cylinder_round_trips_with_local_tolerance() {
     assert_seams_follow_vertices(model, source_seam_vertices_match_poles(&source), tolerance);
     let mut imported = parse_3dm_breps(&bytes, &|| false).expect("far-origin cylinder reimports");
     assert_eq!(imported.len(), 1);
-    assert_measured(&imported[0], 2.5, 7.0);
-    assert!(imported[0].native_is_closed());
-    assert_cylinder_body(&imported[0], 2.5, 7.0, 4, 10, 8);
+    let imported = Arc::new(imported.remove(0));
+    assert_measured(&imported, 2.5, 7.0);
+    assert!(imported.native_is_closed());
+    assert_cylinder_body(&imported, 2.5, 7.0, 4, 10, 8);
 
     let (second_bytes, second_summary) =
-        encode_scene(&[], std::slice::from_ref(&imported[0])).expect("far-origin re-export");
+        encode_scene(&[], std::slice::from_ref(&imported)).expect("far-origin re-export");
     assert_eq!(second_summary.breps_written, 1);
     assert_eq!(second_summary.breps_skipped, 0);
     assert!(
@@ -1458,13 +1459,13 @@ fn far_origin_cylinder_round_trips_with_local_tolerance() {
     let second_model = &second_decoded.ir().model;
     assert_eq!(second_model.faces.len(), 4);
     assert_source_sides_preserved(&source, second_model);
-    assert_source_sides_preserved(&imported[0], second_model);
+    assert_source_sides_preserved(&imported, second_model);
     assert_side_nurbs_contract(&source, second_model);
     assert_rim_nurbs_contract(second_model, 8, 2);
     assert_cylinder_ir_geometry(second_model, center, direction, 2.5, 7.0, tolerance);
     assert_seams_follow_vertices(
         second_model,
-        source_seam_vertices_match_poles(&imported[0]),
+        source_seam_vertices_match_poles(&imported),
         tolerance,
     );
     let mut second_import =
