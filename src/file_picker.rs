@@ -220,6 +220,14 @@ pub enum PickerEvent {
     Cancelled,
     Chosen(PathBuf),
     SaveChosen(PathBuf, SaveDestination),
+    ConfirmedSavePart {
+        path: PathBuf,
+        revision: Vec<u8>,
+    },
+    Confirmed3dmReplace {
+        path: PathBuf,
+        expected: ExportOverwriteSnapshot,
+    },
 }
 
 /// What this ordinary Save picker actually authorized.
@@ -261,6 +269,7 @@ pub struct FilePicker {
     overwrite: Option<PathBuf>,
     export_overwrite_snapshot: Option<ExportOverwriteSnapshot>,
     save_overwrite_bytes: Option<Vec<u8>>,
+    part_overwrite_revision: Option<Vec<u8>>,
     focus_filename: bool,
     focus_overwrite_back: bool,
     capture_return_focus: bool,
@@ -289,6 +298,7 @@ impl FilePicker {
             overwrite: None,
             export_overwrite_snapshot: None,
             save_overwrite_bytes: None,
+            part_overwrite_revision: None,
             focus_filename: true,
             focus_overwrite_back: false,
             capture_return_focus: true,
@@ -391,6 +401,7 @@ impl FilePicker {
                             self.overwrite = None;
                             self.export_overwrite_snapshot = None;
                             self.save_overwrite_bytes = None;
+                            self.part_overwrite_revision = None;
                             self.focus_filename = true;
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -707,6 +718,7 @@ impl FilePicker {
                 self.overwrite = None;
                 self.export_overwrite_snapshot = None;
                 self.save_overwrite_bytes = None;
+                self.part_overwrite_revision = None;
                 if self.task.picks_existing() {
                     self.filename.clear();
                 }
@@ -869,6 +881,15 @@ impl FilePicker {
                 None
             }
             Ok(true) => {
+                if self.task == FileTask::SavePart {
+                    match nodes::cluster::part_export_revision(&path) {
+                        Ok(revision) => self.part_overwrite_revision = Some(revision),
+                        Err(error) => {
+                            self.error = Some(error);
+                            return None;
+                        }
+                    }
+                }
                 self.overwrite = Some(path);
                 self.focus_overwrite_back = true;
                 self.error = None;
@@ -919,10 +940,23 @@ impl FilePicker {
                 SaveDestination::Confirmed(bytes),
             ));
         }
+        if self.task == FileTask::SavePart {
+            return self
+                .part_overwrite_revision
+                .take()
+                .map(|revision| PickerEvent::ConfirmedSavePart { path, revision });
+        }
         if self.task.is_geometry_export() {
             let expected = self.export_overwrite_snapshot.take();
             match export_destination_snapshot(&path) {
-                Ok(Some(current)) if expected.as_ref() == Some(&current) => {}
+                Ok(Some(current)) if expected.as_ref() == Some(&current) => {
+                    if self.task == FileTask::Export3dm {
+                        return Some(PickerEvent::Confirmed3dmReplace {
+                            path,
+                            expected: current,
+                        });
+                    }
+                }
                 recheck => {
                     self.error = Some(recheck.err().unwrap_or_else(|| {
                         "書き出し先が変わりました。もう一度確認してください。".into()
@@ -1002,12 +1036,20 @@ pub(crate) fn export_destination_exists(path: &Path) -> Result<bool, String> {
     export_destination_metadata(path).map(|metadata| metadata.is_some())
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct ExportOverwriteSnapshot {
     len: u64,
     modified: std::time::SystemTime,
     #[cfg(unix)]
     identity: (u64, u64),
+}
+
+/// Inspect only metadata; compare snapshots again at the publication boundary.
+pub(crate) fn export_destination_snapshot(
+    path: &Path,
+) -> Result<Option<ExportOverwriteSnapshot>, String> {
+    export_destination_metadata(path)
+        .and_then(|m| m.map(|m| export_overwrite_snapshot(path, m)).transpose())
 }
 
 // Recheck the chosen target just before the picker dispatches its path. This
@@ -1956,6 +1998,23 @@ mod directory_listing_tests {
         assert!(matches!(picker.confirm_overwrite(), Some(PickerEvent::Chosen(p)) if p == path));
         // The picker only hands off a path; even approval does not write.
         assert_eq!(fs::read(&path).unwrap(), b"original");
+        assert!(picker.confirm_overwrite().is_none());
+    }
+
+    #[test]
+    fn three_dm_picker_distinguishes_fresh_and_approved_existing_paths() {
+        let directory = temp_directory("3dm-publication-intent");
+        let path = directory.0.join("モデル.3dm");
+        let mut picker = FilePicker::new(FileTask::Export3dm, directory.0.clone(), "モデル".into());
+        assert!(matches!(picker.choose(), Some(PickerEvent::Chosen(p)) if p == path));
+        fs::write(&path, b"keep").unwrap();
+        assert!(picker.choose().is_none());
+        assert!(
+            matches!(picker.confirm_overwrite(), Some(PickerEvent::Confirmed3dmReplace { path: p, expected }) if p == path && export_destination_snapshot(&path).unwrap().as_ref() == Some(&expected))
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"keep");
+        assert!(picker.choose().is_none());
+        fs::remove_file(&path).unwrap();
         assert!(picker.confirm_overwrite().is_none());
     }
 
