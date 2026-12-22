@@ -1638,6 +1638,90 @@ mod tests {
         }
         false
     }
+    // A length scale tolerance for tests that must not depend on the model unit.
+    fn scale_tolerance(scale: f64) -> f64 {
+        64.0 * f64::EPSILON * scale.max(1.0)
+    }
+    fn nearest_vertex(points: &[[f64; 3]], target: [f64; 3], tolerance: f64) -> Option<usize> {
+        points
+            .iter()
+            .enumerate()
+            .map(|(index, point)| ((point[0] - target[0]).hypot(point[1] - target[1]), index))
+            .filter(|(distance, _)| *distance <= tolerance)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, index)| index)
+    }
+    // Match every vertex of `a` to a distinct vertex in `b` without using
+    // either polygon's cyclic order. The fixtures keep vertices much farther
+    // apart than the tolerance, so the nearest unique match is unambiguous.
+    fn map_vertices(a: &[[f64; 3]], b: &[[f64; 3]], tolerance: f64) -> Vec<usize> {
+        assert_eq!(a.len(), b.len(), "vertex count");
+        let mut used = vec![false; b.len()];
+        let mut map = Vec::with_capacity(a.len());
+        for point in a {
+            let mut best: Option<(f64, usize)> = None;
+            for (index, candidate) in b.iter().enumerate() {
+                if used[index] {
+                    continue;
+                }
+                let distance = (point[0] - candidate[0]).hypot(point[1] - candidate[1]);
+                if distance <= tolerance && best.is_none_or(|(best, _)| distance < best) {
+                    best = Some((distance, index));
+                }
+            }
+            let (_, index) = best.expect("no one-to-one vertex match");
+            used[index] = true;
+            map.push(index);
+        }
+        assert!(used.iter().all(|matched| *matched));
+        map
+    }
+    fn assert_same_vertices(a: &[[f64; 3]], b: &[[f64; 3]], tolerance: f64) {
+        assert_eq!(a.len(), b.len(), "vertex count");
+        for (index, matched) in map_vertices(a, b, tolerance).into_iter().enumerate() {
+            let p = a[index];
+            let q = b[matched];
+            assert!((p[0] - q[0]).abs() <= tolerance, "{p:?} != {q:?}");
+            assert!((p[1] - q[1]).abs() <= tolerance, "{p:?} != {q:?}");
+        }
+    }
+    // Find a shared edge by matching its two endpoints one-to-one in both
+    // polygons. The neighbor traverses the same edge in the opposite direction.
+    fn shared_edge_endpoints(a: &Value, b: &Value, tolerance: f64) -> Option<([f64; 3], [f64; 3])> {
+        let a = &c(a).points;
+        let b = &c(b).points;
+        for (index, &start) in a.iter().enumerate() {
+            let end = a[(index + 1) % a.len()];
+            if (end[0] - start[0]).hypot(end[1] - start[1]) <= tolerance {
+                continue;
+            }
+            let Some(start_b) = nearest_vertex(b, start, tolerance) else {
+                continue;
+            };
+            let Some(end_b) = nearest_vertex(b, end, tolerance) else {
+                continue;
+            };
+            if start_b != end_b && (end_b + 1) % b.len() == start_b {
+                return Some((start, end));
+            }
+        }
+        None
+    }
+    fn convex_contains(cell: &Value, point: [f64; 3], tolerance: f64) -> bool {
+        let points = &c(cell).points;
+        (0..points.len()).all(|index| {
+            let a = [points[index][0], points[index][1]];
+            let b = [
+                points[(index + 1) % points.len()][0],
+                points[(index + 1) % points.len()][1],
+            ];
+            let edge = (b[0] - a[0]).hypot(b[1] - a[1]);
+            side(a, b, [point[0], point[1]]) >= -tolerance * edge
+        })
+    }
+    fn translate_back(point: [f64; 3], offset: [f64; 2]) -> [f64; 3] {
+        [point[0] - offset[0], point[1] - offset[1], point[2]]
+    }
     #[test]
     fn two_voronoi_cells_cover_boundary_and_duplicates_are_merged() {
         let sites = [[-2., 0., 0.], [2., 0., 0.], [-2., 0., 9.]];
@@ -1710,6 +1794,108 @@ mod tests {
         let thin_area = area_xy(&cells[0]);
         assert!(thin_area > 0. && thin_area < 1e-6, "{thin_area}");
         assert!((cells.iter().map(area_xy).sum::<f64>() - 1000.).abs() < 1e-8);
+    }
+
+    #[test]
+    fn voronoi_thin_cell_shared_endpoints_are_bit_close_and_ordered() {
+        let scale = 100000.;
+        let height = 0.01;
+        let sites = [[50000., 0., 0.], [49999.99989, 0., 0.]];
+        let cells = voronoi(&sites, scale, height, &|| false).unwrap();
+        assert_eq!(cells.len(), 2);
+        let tolerance = scale_tolerance(scale);
+        // voronoi() appends one cell per unique input site in first-occurrence
+        // order, so cells[0] owns the site at x=50000 (the sliver).
+        assert!(convex_contains(&cells[0], sites[0], tolerance));
+        assert!(convex_contains(&cells[1], sites[1], tolerance));
+
+        let boundary = (sites[0][0] + sites[1][0]) * 0.5;
+        let shared = [[boundary, -height * 0.5, 0.], [boundary, height * 0.5, 0.]];
+        for cell in &cells {
+            let points = &c(cell).points;
+            let first = nearest_vertex(points, shared[0], tolerance)
+                .expect("sliver shared endpoint missing");
+            let second = nearest_vertex(points, shared[1], tolerance)
+                .expect("sliver shared endpoint missing");
+            assert_ne!(first, second);
+            assert!((first + 1) % points.len() == second || (second + 1) % points.len() == first);
+        }
+
+        let edge = shared_edge_endpoints(&cells[0], &cells[1], tolerance).expect("shared edge");
+        let matched = map_vertices(&shared, &[edge.0, edge.1], tolerance);
+        assert!(
+            matched.contains(&0) && matched.contains(&1),
+            "endpoint matching must be one-to-one"
+        );
+
+        let expected_area = (50000. - boundary) * height;
+        let area_tolerance = tolerance * height * 4.0;
+        assert!((area_xy(&cells[0]) - expected_area).abs() <= area_tolerance);
+        assert!((cells.iter().map(area_xy).sum::<f64>() - 1000.).abs() <= area_tolerance);
+    }
+
+    #[test]
+    fn voronoi_translated_interior_cell_matches_its_actual_neighbors() {
+        let scale = 1000.;
+        let offset = [0.1, 0.2];
+        let sites = [
+            [0., 0., 0.],
+            [10., 0., 0.],
+            [5., 8.660254037844387, 0.],
+            [-5., 8.660254037844387, 0.],
+            [-10., 0., 0.],
+            [-5., -8.660254037844387, 0.],
+            [5., -8.660254037844387, 0.],
+        ];
+        let translated: Vec<_> = sites
+            .iter()
+            .map(|point| [point[0] + offset[0], point[1] + offset[1], point[2]])
+            .collect();
+        let base = voronoi(&sites, scale, scale, &|| false).unwrap();
+        let shifted = voronoi(&translated, scale, scale, &|| false).unwrap();
+        assert_eq!(base.len(), sites.len());
+        assert_eq!(shifted.len(), sites.len());
+        let tolerance = scale_tolerance(scale);
+        for (index, cell) in base.iter().enumerate() {
+            assert!(
+                convex_contains(cell, sites[index], tolerance),
+                "cell {index} does not follow input order"
+            );
+        }
+        for (index, cell) in shifted.iter().enumerate() {
+            assert!(convex_contains(cell, translated[index], tolerance));
+        }
+        assert_eq!(c(&base[0]).points.len(), 6);
+
+        // Identify the center cell's neighbors from the rendered polygons, not
+        // from an assumed branch or input adjacency table.
+        let neighbors: Vec<_> = (1..base.len())
+            .filter(|&index| shared_edge_endpoints(&base[0], &base[index], tolerance).is_some())
+            .collect();
+        assert_eq!(neighbors, (1..base.len()).collect::<Vec<_>>());
+
+        let shifted_center: Vec<_> = c(&shifted[0])
+            .points
+            .iter()
+            .map(|point| translate_back(*point, offset))
+            .collect();
+        assert_same_vertices(&c(&base[0]).points, &shifted_center, tolerance);
+
+        for &neighbor in &neighbors {
+            let original = shared_edge_endpoints(&base[0], &base[neighbor], tolerance)
+                .expect("base shared edge");
+            let moved = shared_edge_endpoints(&shifted[0], &shifted[neighbor], tolerance)
+                .expect("translated shared edge");
+            let moved_back = [
+                translate_back(moved.0, offset),
+                translate_back(moved.1, offset),
+            ];
+            assert_same_vertices(&[original.0, original.1], &moved_back, tolerance);
+        }
+
+        let area_tolerance = tolerance * scale * 8.0;
+        assert!((area_xy(&base[0]) - area_xy(&shifted[0])).abs() <= area_tolerance);
+        assert!((base.iter().map(area_xy).sum::<f64>() - scale * scale).abs() <= area_tolerance);
     }
 
     #[test]
