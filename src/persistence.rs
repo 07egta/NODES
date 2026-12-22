@@ -17,6 +17,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub mod ports;
 pub(crate) mod unique_json;
 
+/// Version 1 stays compatible: optional persisted fields (such as a recovered
+/// Boolean preview on a baked `brep`, or a legacy optional CAD reference
+/// fingerprint) are omitted when absent and default on decode. Bumping the
+/// version would reject existing v1 files without improving that compatibility.
 pub const SCHEMA_VERSION: u32 = 1;
 pub const MAX_PROJECT_BYTES: usize = 8 * 1024 * 1024;
 /// Maximum UTF-8 byte length of a project name, as enforced by `validate`.
