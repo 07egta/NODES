@@ -876,7 +876,11 @@ fn collapse_short_edges(ex: &mut p21::Exchange) {
             use truck_modeling::{BoundedCurve, ParametricCurve};
             let cx = crate::step_in::Ctx { ex, len: 1.0, ang: 1.0, tol: 1e-6, snap: 1e-6 };
             let mid = match crate::step_in::geom::curve(&cx, c, 0).ok()? {
-                crate::step_in::geom::CurveGeo::Line { .. } => return Some(true),
+                // A LINE segment is bounded by its topological vertices.
+                // Distinct serialized points define a real edge even when
+                // a large world offset dwarfs their separation. Preserve
+                // that geometry; only the coincident pole case is short.
+                crate::step_in::geom::CurveGeo::Line { .. } => return Some(pa == pb),
                 crate::step_in::geom::CurveGeo::BSpline(c) => c.subs((c.range_tuple().0 + c.range_tuple().1) / 2.0),
                 crate::step_in::geom::CurveGeo::Nurbs(c) => c.subs((c.range_tuple().0 + c.range_tuple().1) / 2.0),
                 crate::step_in::geom::CurveGeo::Conic { .. }
@@ -2504,5 +2508,103 @@ mod tests {
         }
         assert!(uses.iter().all(|count| *count == 1 || *count == 2));
         assert_eq!(uses.iter().filter(|count| **count == 2).count(), 4);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn step_preserves_genuine_thin_lines_at_both_world_positions() {
+    use solidcraft_geom::Vec3;
+    use std::io::Write;
+
+    fn loop_sizes(ex: &p21::Exchange) -> Vec<usize> {
+        let mut counts: Vec<_> = ex.entities.values().filter(|e| e.name() == "EDGE_LOOP").map(|e| e.params()[1].as_list().unwrap().len()).collect();
+        counts.sort_unstable();
+        counts
+    }
+
+    fn capture(label: &str, text: &str) {
+        let Some(dir) = std::env::var_os("NODES_TEST_KEEP_THIN_TRANSLATED_STEP") else {
+            return;
+        };
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(std::path::Path::new(&dir).join(format!("{label}.step")))
+            .unwrap()
+            .write_all(text.as_bytes())
+            .unwrap();
+    }
+
+    let first = Vec3::ZERO;
+    let size = Vec3::new(10., 10., 0.125);
+    let model = crate::box_solid(first, first + size).unwrap();
+    let offset = 1_000_000.;
+    let far = crate::ops::transform_matrix(&model, [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.], [offset, 0., 0., 1.]]).unwrap();
+    for (tag, body) in [("origin", &model), ("translated", &far)] {
+        assert!(crate::boolean_checked::has_closed_native_shells(body));
+        let saved = crate::encode_native_body(body).unwrap();
+        let raw = crate::step::truck_step(&[body], "NODES-test").unwrap();
+        let origin_ex = p21::parse(&raw).unwrap();
+        assert_eq!(loop_sizes(&origin_ex), [4, 4, 4, 4, 4, 4]);
+        let expected = [4, 4, 4, 4, 4, 4];
+        for merge in [false, true] {
+            let (prepared, _, _, _) = brep_exchange(body, merge).unwrap();
+            assert_eq!(loop_sizes(&prepared), expected, "{tag} merge={merge}");
+        }
+        let final_step = crate::step_export(&[body], "NODES-test").unwrap();
+        capture(&format!("{tag}-raw"), &raw);
+        capture(&format!("{tag}-public"), &final_step);
+        let after = p21::parse(&final_step).unwrap();
+        assert_eq!(loop_sizes(&after), expected, "{tag}");
+        println!("{tag} raw loop sizes {:?} public loop sizes {:?}", loop_sizes(&origin_ex), loop_sizes(&after));
+        let scene = crate::step_import(&final_step).unwrap_or_else(|e| panic!("{tag}: {e}"));
+        assert!(scene.warnings.is_empty(), "{tag} warnings: {:?}", scene.warnings);
+        assert_eq!(scene.bodies.len(), 1);
+        assert!(scene.bodies[0].closed);
+        assert_eq!(scene.bodies[0].body.face_count(), 6);
+        let volume = crate::measure(&scene.bodies[0].body).unwrap().volume;
+        assert!((volume - 12.5).abs() < 1e-8, "{tag}: {volume}");
+        println!("{tag}: closed six-face body volume={volume:.12}mm³");
+        assert_eq!(crate::encode_native_body(body).unwrap(), saved);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn step_line_cleanup_still_joins_distinct_vertex_ids_at_one_exact_pole() {
+    use solidcraft_geom::Vec3;
+    let offset = Vec3::new(1_000_000., 0., 0.);
+    let body = crate::box_solid(offset, offset + Vec3::new(10., 10., 0.125)).unwrap();
+    let raw = crate::step::truck_step(&[&body], "NODES-test").unwrap();
+    let mut exchange = p21::parse(&raw).unwrap();
+    let (removed, a, b) = exchange
+        .entities
+        .iter()
+        .filter(|(_, e)| e.name() == "EDGE_CURVE")
+        .find_map(|(&key, edge)| {
+            let (a, b) = (edge.params().get(1)?.as_ref_id()?, edge.params().get(2)?.as_ref_id()?);
+            let (pa, pb) = (vertex_point(&exchange, a)?, vertex_point(&exchange, b)?);
+            ((pa[0] - pb[0]).abs() == 0. && (pa[1] - pb[1]).abs() == 0. && (pa[2] - pb[2]).abs() == 0.125).then_some((key, a, b))
+        })
+        .expect("ordinary thin line");
+    let point = exchange.get(a).unwrap().params()[1].as_ref_id().unwrap();
+    exchange.entities.get_mut(&b).unwrap().records[0].params[1] = Param::Ref(point);
+    assert_ne!(a, b);
+    assert_eq!(vertex_point(&exchange, a), vertex_point(&exchange, b));
+    collapse_short_edges(&mut exchange);
+    let mut loops: Vec<_> = exchange.entities.values().filter(|e| e.name() == "EDGE_LOOP").map(|e| e.params()[1].as_list().unwrap().len()).collect();
+    loops.sort_unstable();
+    assert_eq!(loops, [3, 3, 4, 4, 4, 4], "only the explicitly coincident line is removed");
+    for e in exchange.entities.values() {
+        if e.name() == "EDGE_CURVE" {
+            assert!(e.params()[1..3].iter().all(|param| param.as_ref_id() != Some(b)));
+        }
+        if e.name() == "EDGE_LOOP" {
+            for oe in e.params()[1].as_list().unwrap() {
+                let edge = exchange.get(oe.as_ref_id().unwrap()).unwrap().params()[3].as_ref_id().unwrap();
+                assert_ne!(edge, removed);
+            }
+        }
     }
 }
