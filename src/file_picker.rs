@@ -779,6 +779,7 @@ impl FilePicker {
             return match export_destination_exists(&path) {
                 Ok(true) => {
                     self.overwrite = Some(path);
+                    self.focus_overwrite_back = true;
                     self.error = None;
                     None
                 }
@@ -2234,6 +2235,97 @@ mod directory_listing_tests {
         assert!(frame(&mut picker, vec![release]).is_none());
         assert_eq!(ctx.memory(|memory| memory.focused()), Some(filename));
         assert_eq!(fs::read(path).unwrap(), b"original");
+    }
+
+    #[test]
+    fn geometry_overwrite_defaults_to_back_without_dispatching_export() {
+        for (task, name) in [
+            (FileTask::ExportStl, "出力.stl"),
+            (FileTask::ExportStep, "出力.step"),
+        ] {
+            let directory = temp_directory("geometry-overwrite-keyboard-back");
+            let path = directory.0.join(name);
+            fs::write(&path, b"original").unwrap();
+            let ctx = egui::Context::default();
+            ctx.style_mut(|s| s.animation_time = 0.);
+            let mut picker = FilePicker::new(task, directory.0.clone(), name.into());
+            let frame = |picker: &mut FilePicker, events| {
+                let mut event = None;
+                let output = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1100., 720.),
+                        )),
+                        focused: true,
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        event = picker.show(ctx);
+                    },
+                );
+                (event, output)
+            };
+            let enter = |pressed| egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: Some(egui::Key::Enter),
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let label = |output: &egui::FullOutput, text| {
+                output
+                    .shapes
+                    .iter()
+                    .find_map(|s| {
+                        find_refresh_qa_label(&s.shape, text).filter(|p| s.clip_rect.contains(*p))
+                    })
+                    .unwrap_or_else(|| panic!("missing rendered overwrite control: {text}"))
+            };
+            assert!(frame(&mut picker, vec![]).0.is_none());
+            let filename = ctx.memory(|m| m.focused()).unwrap();
+            assert!(frame(&mut picker, vec![enter(true)]).0.is_none());
+            assert_eq!(picker.overwrite.as_ref(), Some(&path));
+            let (event, confirm) = frame(&mut picker, vec![enter(false)]);
+            assert!(event.is_none());
+            let back = label(&confirm, "名前を変える・戻る");
+            let overwrite = label(&confirm, "上書きする");
+            let focused = ctx
+                .memory(|m| m.focused())
+                .and_then(|id| ctx.read_response(id));
+            assert!(
+                focused.is_some_and(|r| r.rect.contains(back) && !r.rect.contains(overwrite)),
+                "geometry overwrite must focus Back"
+            );
+            assert!(frame(&mut picker, vec![enter(true)]).0.is_none());
+            assert!(picker.overwrite.is_none());
+            assert!(frame(&mut picker, vec![enter(false)]).0.is_none());
+            assert_eq!(ctx.memory(|m| m.focused()), Some(filename));
+            assert_eq!(fs::read(&path).unwrap(), b"original");
+
+            assert!(frame(&mut picker, vec![enter(true)]).0.is_none());
+            let (event, confirm) = frame(&mut picker, vec![enter(false)]);
+            assert!(event.is_none());
+            let at = label(&confirm, "上書きする");
+            let mouse = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            assert!(
+                frame(
+                    &mut picker,
+                    vec![egui::Event::PointerMoved(at), mouse(true)]
+                )
+                .0
+                .is_none()
+            );
+            assert!(matches!(frame(&mut picker,vec![mouse(false)]).0,
+                Some(PickerEvent::Chosen(chosen)) if chosen==path));
+            assert_eq!(fs::read(&path).unwrap(), b"original");
+        }
     }
 
     #[test]
