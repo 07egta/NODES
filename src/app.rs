@@ -58,6 +58,7 @@ mod layers;
 mod manual_backup;
 mod multi_selection_properties;
 mod operation_status;
+mod palette_activation;
 mod palette_type_filter;
 #[cfg(test)]
 #[path = "panel_layout_tests.rs"]
@@ -5946,8 +5947,6 @@ impl NodesApp {
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown));
         let up = !composing
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp));
-        let enter =
-            !composing && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         let escape = !composing
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         // Keep plain left/right available for moving the search caret.
@@ -5970,6 +5969,12 @@ impl NodesApp {
                 let first = self.palette_focus;
                 let mut query_changed = false;
                 let id = ui.make_persistent_id("node_palette_query");
+                palette_activation::preserve_query_arrow_focus(
+                    ui,
+                    id,
+                    up || down || port_next || port_previous,
+                );
+                let enter = !composing && palette_activation::take_query_enter(ui, id);
                 let (r, committed) = ui
                     .horizontal(|ui| {
                         let edited =
@@ -6049,7 +6054,7 @@ impl NodesApp {
                                 {
                                     response.scroll_to_me(None);
                                 }
-                                if response.clicked() {
+                                if palette_activation::visible_result_clicked(ui, &response) {
                                     command = Some(*item);
                                 }
                             }
@@ -6154,7 +6159,7 @@ impl NodesApp {
                         if index == cursor && (first || up || down || query_changed) {
                             response.scroll_to_me(None);
                         }
-                        if response.clicked() {
+                        if palette_activation::visible_result_clicked(ui, &response) {
                             if self.palette_cursor != index {
                                 self.palette_wire_port = 0;
                             }
