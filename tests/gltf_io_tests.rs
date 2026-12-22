@@ -229,6 +229,12 @@ fn temporary_dir(label: &str) -> std::path::PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
+    // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let time = format!(
+        "{time}-{}",
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
     let dir =
         std::env::temp_dir().join(format!("nodes-gltf-{label}-{}-{time}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
