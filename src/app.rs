@@ -7413,6 +7413,7 @@ impl eframe::App for NodesApp {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let departure_modal_at_start = self.departure_modal_active();
+        let cold_open_modal_at_start = self.external_open_failure.is_some();
         // Capture focus before earlier widgets can relinquish it mid-frame.
         self.keyboard_bindings.observe_frame(ctx);
         self.canvas.allow_keyboard_zoom_once(
@@ -7728,7 +7729,9 @@ impl eframe::App for NodesApp {
         // Priority is modal > native close > OS drops. Even a clean close has
         // no drop target: do not import geometry or open a project behind it.
         let close_requested = ctx.input(|input| input.viewport().close_requested());
-        if !showing_recovery && !departure_blocked && !close_requested {
+        // A failed cold open is also a modal, including the frame that dismisses it.
+        let cold_open_blocked = cold_open_modal_at_start || self.external_open_failure.is_some();
+        if !showing_recovery && !departure_blocked && !cold_open_blocked && !close_requested {
             // Handle geometry drops on the visible document before a project
             // replacement can change it. The OS order of a mixed drop should
             // not decide which project receives the geometry or discard the
@@ -7769,7 +7772,7 @@ impl eframe::App for NodesApp {
             }
         } else if ctx.input(|i| i.raw.dropped_files.iter().any(|d| d.path.is_some())) {
             self.notify(
-                if showing_recovery || departure_blocked {
+                if showing_recovery || departure_blocked || cold_open_blocked {
                     "確認画面を閉じてから、もう一度ファイルをドロップしてください。"
                 } else {
                     "アプリを閉じようとしているため、ファイルをドロップできませんでした。"
@@ -12837,6 +12840,110 @@ mod tests {
         assert!(evaluation.outputs[&id].is_err());
         let trees = collect_export_trees(&p.graph, &evaluation, &Default::default()).unwrap();
         assert_eq!(persistence::mesh_stats(&trees).unwrap().mesh_count, 1);
+    }
+}
+
+#[cfg(test)]
+mod cold_open_drop_tests {
+    use super::*;
+
+    #[test]
+    fn cold_open_modal_does_not_drop_into_the_background_project() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "nodes-cold-open-os-drop-{}-{nonce}",
+            std::process::id(),
+        ));
+        std::fs::create_dir(&path).unwrap();
+        let root = Scratch(path);
+        let model = root.0.join("部品.StL");
+        std::fs::write(&model, b"solid triangle\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid triangle\n").unwrap();
+        let source_bytes = std::fs::read(&model).unwrap();
+        let valid = root.0.join("別の作品.morph");
+        persistence::save(
+            &valid,
+            &Project::new("警告を閉じた後の作品", Graph::default()),
+        )
+        .unwrap();
+        let project_bytes = std::fs::read(&valid).unwrap();
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new_with_recovery_path(
+            &cc,
+            Some(model.clone()),
+            Some(root.0.join("unused.png")),
+            None,
+        );
+        assert!(app.external_open_failure.is_some());
+        let fallback_name = app.project.name.clone();
+        let fallback_graph = app.project.graph.clone();
+        assert!(app.file_path.is_none());
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut run = |app: &mut NodesApp, events, paths: Vec<PathBuf>| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1400., 800.),
+                    )),
+                    events,
+                    dropped_files: paths
+                        .into_iter()
+                        .map(|path| egui::DroppedFile {
+                            path: Some(path),
+                            ..Default::default()
+                        })
+                        .collect(),
+                    ..Default::default()
+                },
+                |ctx| eframe::App::update(app, ctx, &mut frame),
+            );
+        };
+        run(&mut app, vec![], vec![]);
+        run(&mut app, vec![], vec![model.clone(), valid.clone()]);
+        assert!(app.external_open_failure.is_some());
+        assert_eq!(app.project.name, fallback_name);
+        assert!(same_calculation(&fallback_graph, &app.project.graph));
+        assert!(app.file_path.is_none());
+        let escape = egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: Some(egui::Key::Escape),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        // A drop delivered in the dismissal frame still belongs to the modal.
+        run(&mut app, vec![escape], vec![valid.clone()]);
+        assert!(app.external_open_failure.is_none());
+        assert_eq!(app.project.name, fallback_name);
+        assert!(app.file_path.is_none());
+        run(&mut app, vec![], vec![valid.clone()]);
+        assert_eq!(app.project.name, "警告を閉じた後の作品");
+        assert_eq!(app.file_path.as_deref(), Some(valid.as_path()));
+        run(&mut app, vec![], vec![model.clone()]);
+        assert_eq!(app.project.graph.nodes.len(), 1);
+        let node = &app.project.graph.nodes[0];
+        assert_eq!(node.kind, NodeKind::ImportMesh);
+        assert_eq!(node.script, model.to_str().unwrap());
+        let evaluation = Evaluator::default().evaluate(&app.project.graph, &|| false);
+        let result = evaluation.outputs[&node.id].as_ref().unwrap();
+        let [nodes::model::Value::Mesh(mesh)] = result.branches[&vec![0]].as_slice() else {
+            panic!("dropped STL should evaluate to one mesh");
+        };
+        assert_eq!(mesh.triangles.len(), 1);
+
+        assert_eq!(std::fs::read(&valid).unwrap(), project_bytes);
+        assert_eq!(std::fs::read(&model).unwrap(), source_bytes);
     }
 }
 
