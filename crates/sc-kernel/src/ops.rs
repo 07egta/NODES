@@ -715,6 +715,9 @@ fn checked_near_tangent_candidate(a: &Body, b: &Body, op: BoolOp, candidate: Bod
 }
 
 fn boolean_untimed(a: &Body, b: &Body, op: BoolOp) -> Result<Option<Body>> {
+    if op == BoolOp::Intersect && crate::radial_bound::small_native_stocks_prove_disjoint(a, b) {
+        return Ok(None);
+    }
     let stock = near_tangent_stock(a, b, op);
     let accept = |r: Result<Option<Body>>| {
         r.and_then(|body| {
