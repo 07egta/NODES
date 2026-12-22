@@ -129,35 +129,6 @@ enum Edge {
     Intersection(Box<Intersection>),
 }
 
-impl Edge {
-    fn describe(&self) -> String {
-        match self {
-            Edge::Parametric(c) => {
-                format!("{} range {:?} breaks {}", curve_kind(&c.curve), c.range, c.breaks.len())
-            }
-            Edge::Intersection(i) => format!("intersection range {:?} breaks {}", i.range, i.breaks.len()),
-        }
-    }
-}
-
-fn curve_kind(c: &mt::Curve) -> &'static str {
-    match c {
-        mt::Curve::Line(_) => "line",
-        mt::Curve::BSplineCurve(_) => "bspline",
-        mt::Curve::NurbsCurve(_) => "nurbs",
-        mt::Curve::IntersectionCurve(_) => "intersection",
-    }
-}
-
-fn surface_kind(s: &mt::Surface) -> &'static str {
-    match s {
-        mt::Surface::Plane(_) => "plane",
-        mt::Surface::BSplineSurface(_) => "bspline",
-        mt::Surface::NurbsSurface(_) => "nurbs",
-        mt::Surface::RevolutedCurve(_) => "revolved",
-    }
-}
-
 fn leader(leader: &mt::Leader) -> Option<([f64; 2], Vec<f64>, gm::Leader)> {
     match leader {
         mt::Leader::Polyline(line) => {
@@ -170,7 +141,10 @@ fn leader(leader: &mt::Leader) -> Option<([f64; 2], Vec<f64>, gm::Leader)> {
             let curve = curve.clone();
             let (a, b) = curve.range_tuple();
             let breaks = distinct(curve.knot_vec().iter().copied());
-            let at: gm::Leader = Box::new(move |t: f64| Some([p3(curve.subs(t)), v3(curve.der(t))]));
+            let at: gm::Leader = Box::new(move |t: f64| {
+                let along = v3(curve.der(t));
+                Some([p3(curve.subs(t)), along, along, v3(curve.der2(t))])
+            });
             Some(([a, b], breaks, at))
         }
     }
@@ -187,13 +161,20 @@ fn edge(curve: mt::Curve, id: mt::EdgeID) -> Option<Edge> {
     Some(Edge::Parametric(Parametric { curve, range: [a, b], breaks, id }))
 }
 
-/// A leader along an exact parametric curve: its point and derivative, `None` at a cusp.
+/// A leader along an exact parametric curve: its point and derivative, with the plane normal
+/// its unit tangent and that normal's change along the curve.
 fn parametric_leader(curve: mt::Curve) -> gm::Leader {
     Box::new(move |t: f64| {
         let p = p3(curve.subs(t));
         let d = v3(curve.der(t));
         let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-        (l > 0.0).then_some([p, d])
+        if !(l > 0.0) {
+            return None;
+        }
+        let m = [d[0] / l, d[1] / l, d[2] / l];
+        let dd = v3(curve.der2(t));
+        let md = m[0] * dd[0] + m[1] * dd[1] + m[2] * dd[2];
+        Some([p, d, m, [(dd[0] - m[0] * md) / l, (dd[1] - m[1] * md) / l, (dd[2] - m[2] * md) / l]])
     })
 }
 
@@ -278,15 +259,6 @@ fn solve(body: &Body, stop: &dyn Fn() -> bool) -> Result<QuadratureMass, &'stati
         }
         let sign = if face.orientation() { 1.0 } else { -1.0 };
         let surface = Surface(face.surface());
-        if gm::tracing() {
-            eprintln!("[tm] face {} surface {} sign {sign}", faces.len(), surface_kind(&face.surface()));
-            for (i, lp) in loops.iter().enumerate() {
-                eprintln!("[tm]   loop {i}: {} edges", lp.len());
-                for e in lp {
-                    eprintln!("[tm]     {}", e.describe());
-                }
-            }
-        }
         faces.push(Face { surface, loops, sign });
     }
     if faces.is_empty() {
@@ -324,9 +296,6 @@ fn solve(body: &Body, stop: &dyn Fn() -> bool) -> Result<QuadratureMass, &'stati
     }
     let count = vertices.max(1) as f64;
     let reference = [sum[0] / count, sum[1] / count, sum[2] / count];
-    if gm::tracing() {
-        eprintln!("[tm] size {size:e} reference {reference:?} faces {}", faces.len());
-    }
 
     // Borrow the stored curves and surfaces as the integrator's trait objects.
     let mut traced = Vec::new();
