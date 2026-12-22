@@ -3350,21 +3350,39 @@ mod working_frame_tests {
         for s in [1e5, 4.0, 0.5, 0.04] {
             let block = crate::box_solid(Vec3::new(-0.5, -0.5, 0.) * s, Vec3::new(0.5, 0.5, 1.) * s)?;
             let ball = crate::sphere(Vec3::new(0., 0., 1.) * s, 0.4 * s)?;
-            let tol = s * 2e-3;
-            // truck's own result, before healing turns its curves into exact arcs.
-            let (cut, _) = truck_boolean(&block, &ball, BoolOp::Cut, None, tol)?;
-            let curves: Vec<(f64, f64)> = cut
-                .edge_iter()
-                .filter_map(|e| match e.curve() {
-                    mt::Curve::IntersectionCurve(c) => Some((c.tolerance(), c.evaluation_tolerance())),
-                    _ => None,
-                })
-                .collect();
-            assert!(!curves.is_empty(), "scale {s:e}: the cut meets the sphere along intersection curves");
+            // The tolerance a boolean first tries is 2e-3 of the operands' size; its retries go
+            // finer. Any one of them may be the first truck takes a cut at on a given platform,
+            // and each curve must carry the share of the size it was made at.
+            let mut tried = Vec::new();
+            let mut found = None;
+            for k in [2e-3, 5e-4, 1e-5, 1e-6] {
+                let tol = s * k;
+                match truck_boolean(&block, &ball, BoolOp::Cut, None, tol) {
+                    Ok((cut, _)) => {
+                        let curves: Vec<(f64, f64)> = cut
+                            .edge_iter()
+                            .filter_map(|e| match e.curve() {
+                                mt::Curve::IntersectionCurve(c) => Some((c.tolerance(), c.evaluation_tolerance())),
+                                _ => None,
+                            })
+                            .collect();
+                        if !curves.is_empty() {
+                            found = Some((tol, curves));
+                            break;
+                        }
+                        tried.push(format!("{k:e}: no intersection curves"));
+                    }
+                    Err(e) => tried.push(format!("{k:e}: {e}")),
+                }
+            }
+            let (tol, curves) = found.unwrap_or_else(|| {
+                panic!("scale {s:e}: the cut met the sphere at no tolerance tried ({})", tried.join(", "))
+            });
             // At the tolerance they were made with: truck's own transform scales it by the
             // matrix's operator norm, which a translation inflates many times over, so the frame
-            // sets it back by hand.
-            let want = (s * 1e-8).min(mt::TOLERANCE).max(LEAST_TOLERANCE);
+            // sets it back by hand. The evaluation tolerance is a projection distance only, so it
+            // is the one the tolerance's share asks for, held to truck's own and the finest.
+            let want = (tol * 5e-6).clamp(LEAST_TOLERANCE, mt::TOLERANCE);
             for (made, evaluated) in curves {
                 assert!((made / tol - 1.).abs() < 1e-9, "scale {s:e}: tolerance {made:e} against {tol:e}");
                 assert!((evaluated / want - 1.).abs() < 1e-9, "scale {s:e}: evaluation tolerance {evaluated:e} against {want:e}");
