@@ -7,12 +7,15 @@
 //! cargo test --locked --test planar_curve_offset_contract -- --include-ignored
 //! No Rhino/Grasshopper runtime or general offset/corner-style parity is claimed.
 
-use nodes::curve_geometry::{CurveGeometry, NurbsCurve};
+use nodes::curve_geometry::{CurveGeometry, MAX_CONTROLS, NurbsCurve};
 use nodes::curve_nodes;
 use nodes::kernel_bridge as kb;
 use nodes::kernel_ops;
 use nodes::model::{Curve, NodeKind, Value};
-use std::{f64::consts::TAU, sync::Arc};
+use std::{
+    f64::consts::{PI, TAU},
+    sync::Arc,
+};
 
 fn near(actual: [f64; 3], expected: [f64; 3], tolerance: f64) {
     let distance = (actual[0] - expected[0])
@@ -188,6 +191,44 @@ fn offset_2d(
     )
 }
 
+fn offset_2d_geometry(
+    geometry: CurveGeometry,
+    distance: f64,
+    count: f64,
+) -> Result<Vec<Value>, String> {
+    let closed = geometry.closed().unwrap();
+    let points = geometry.preview(32, &|| false).unwrap();
+    let input = Value::Curve(Arc::new(Curve {
+        points,
+        closed,
+        geometry: Some(geometry),
+    }));
+    let distance = Value::Number(distance);
+    let count = Value::Number(count);
+    curve_nodes::run_item(
+        NodeKind::CurveOffset2d,
+        &[&input, &distance, &count],
+        &|| false,
+    )
+}
+
+fn assert_circle_radius(geometry: &CurveGeometry, center: [f64; 3], radius: f64) {
+    for i in 0..=64 {
+        let p = geometry.point(f64::from(i) / 64.).unwrap();
+        let r = (p[0] - center[0]).hypot(p[1] - center[1]);
+        assert!(
+            (r - radius).abs() <= 1e-8,
+            "sample {i}: radius {r} != {radius} at {p:?}"
+        );
+        assert!(
+            (p[2] - center[2]).abs() <= 1e-10,
+            "sample {i}: z {} != {}",
+            p[2],
+            center[2]
+        );
+    }
+}
+
 fn as_curve(value: &Value) -> &Curve {
     match value {
         Value::Curve(curve) => curve.as_ref(),
@@ -322,4 +363,347 @@ fn offset_2d_rejects_hostile_inputs() {
     assert!(offset_2d(&[[0., 0., 0.], [1., 0., 0.], [0., 1., 2.]], true, 1., 1.).is_err());
     assert!(offset_2d(&[[0., 0., 0.]], false, 1., 1.).is_err());
     assert!(offset_2d(&[[f64::NAN, 0., 0.], [1., 0., 0.]], false, 1., 1.).is_err());
+}
+
+#[test]
+fn offset_2d_exact_circle_geometry_is_analytic_and_preserves_seam() {
+    let center = [1.5, -2.5, 7.];
+    let circle = CurveGeometry::circle(center, [0., 0., 1.], 5.).unwrap();
+    for (source, distance, radius, quarter) in [
+        (circle.clone(), 1., 4., [0., 1., 0.]),
+        (circle.clone(), -1.5, 6.5, [0., 1., 0.]),
+        (circle.reversed(), 1., 6., [0., -1., 0.]),
+    ] {
+        let out = offset_2d_geometry(source, distance, 1.).unwrap();
+        let [only] = out.as_slice() else {
+            panic!("expected one circle");
+        };
+        let curve = as_curve(only);
+        assert!(curve.closed);
+        let geometry = curve.geometry.as_ref().expect("exact circle geometry");
+        let nurbs = geometry
+            .as_nurbs()
+            .expect("exact offset circle must be a rational NURBS");
+        assert_eq!(
+            nurbs.degree(),
+            2,
+            "circle offset must not degrade to a polyline"
+        );
+        assert!(
+            nurbs.weights().iter().any(|w| (*w - 1.).abs() > 1e-6),
+            "circle must stay a rational quadratic arc"
+        );
+        assert_eq!(curve.points.len(), 360);
+        assert!(
+            curve
+                .points
+                .iter()
+                .all(|p| (p[2] - center[2]).abs() <= 1e-12)
+        );
+        assert_circle_radius(geometry, center, radius);
+        near(
+            geometry.point(0.).unwrap(),
+            [center[0] + radius, center[1], center[2]],
+            1e-9,
+        );
+        near(
+            geometry.point(0.25).unwrap(),
+            [
+                center[0] + radius * quarter[0],
+                center[1] + radius * quarter[1],
+                center[2],
+            ],
+            1e-9,
+        );
+        near(
+            geometry.point(0.).unwrap(),
+            geometry.point(1.).unwrap(),
+            1e-10,
+        );
+    }
+
+    // A clockwise circle basis (negative normal) must also stay analytic, not polyline.
+    let clockwise = CurveGeometry::circle(center, [0., 0., -1.], 5.).unwrap();
+    let out = offset_2d_geometry(clockwise, 1., 1.).unwrap();
+    let [only] = out.as_slice() else {
+        panic!("expected one clockwise circle");
+    };
+    let curve = as_curve(only);
+    assert!(curve.closed);
+    assert_eq!(curve.points.len(), 360);
+    let geometry = curve
+        .geometry
+        .as_ref()
+        .expect("exact clockwise circle geometry");
+    let nurbs = geometry.as_nurbs().expect("exact rational circle");
+    assert_eq!(nurbs.degree(), 2);
+    assert!(nurbs.weights().iter().any(|w| (*w - 1.).abs() > 1e-6));
+    assert_circle_radius(geometry, center, 6.);
+    near(
+        geometry.point(0.).unwrap(),
+        [center[0] + 6., center[1], center[2]],
+        1e-9,
+    );
+    near(
+        geometry.point(0.25).unwrap(),
+        [center[0], center[1] - 6., center[2]],
+        1e-9,
+    );
+
+    let chain = offset_2d_geometry(circle, 1., 2.).unwrap();
+    assert_eq!(chain.len(), 2);
+    for (value, radius) in chain.iter().zip([4., 3.]) {
+        let geometry = as_curve(value).geometry.as_ref().unwrap();
+        assert_circle_radius(geometry, center, radius);
+    }
+}
+
+#[test]
+fn offset_2d_exact_circle_collapse_and_micro_radius_are_explicit() {
+    let center = [0., 0., 0.];
+    let circle = CurveGeometry::circle(center, [0., 0., 1.], 5.).unwrap();
+    for distance in [5., 6.] {
+        let out = offset_2d_geometry(circle.clone(), distance, 1.).unwrap();
+        assert!(out.is_empty(), "radius 5 must collapse at {distance}");
+    }
+    let err = offset_2d_geometry(circle.clone(), 5. - 5e-6, 1.).unwrap_err();
+    assert!(err.contains("半径が小さすぎます"), "{err}");
+
+    let out = offset_2d_geometry(circle, 3., 2.).unwrap();
+    let [only] = out.as_slice() else {
+        panic!("expected only the surviving radius-2 circle");
+    };
+    let geometry = as_curve(only).geometry.as_ref().unwrap();
+    assert_circle_radius(geometry, center, 2.);
+}
+
+#[test]
+fn offset_2d_exact_open_arc_preserves_radius_angles_and_geometry() {
+    let center = [2., 3., 4.];
+    let arc = CurveGeometry::arc(center, [5., 0., 0.], [0., 5., 0.], 0., PI / 2.).unwrap();
+    let q = (PI / 4.).cos();
+    for (source, distance, radius, start, end) in [
+        (arc.clone(), 1., 4., [6., 3., 4.], [2., 7., 4.]),
+        (arc.clone(), -2., 7., [9., 3., 4.], [2., 10., 4.]),
+        (arc.clone().reversed(), 1., 6., [2., 9., 4.], [8., 3., 4.]),
+    ] {
+        let out = offset_2d_geometry(source, distance, 1.).unwrap();
+        let [only] = out.as_slice() else {
+            panic!("expected one arc");
+        };
+        let curve = as_curve(only);
+        assert!(!curve.closed);
+        let geometry = curve.geometry.as_ref().expect("exact arc geometry");
+        let nurbs = geometry.as_nurbs().expect("exact rational arc");
+        assert_eq!(nurbs.degree(), 2);
+        assert!(nurbs.weights().iter().any(|w| (*w - 1.).abs() > 1e-6));
+        assert_circle_radius(geometry, center, radius);
+        near(geometry.point(0.).unwrap(), start, 1e-9);
+        near(geometry.point(1.).unwrap(), end, 1e-9);
+        near(
+            geometry.point(0.5).unwrap(),
+            [center[0] + radius * q, center[1] + radius * q, center[2]],
+            1e-9,
+        );
+    }
+
+    // A trimmed reversed quarter arc keeps the active traversal interval.
+    let trimmed = CurveGeometry::circle(center, [0., 0., 1.], 5.)
+        .unwrap()
+        .subcurve(0., 0.25)
+        .unwrap()
+        .reversed();
+    let out = offset_2d_geometry(trimmed, 1., 1.).unwrap();
+    let [only] = out.as_slice() else {
+        panic!("expected one trimmed arc");
+    };
+    let geometry = as_curve(only).geometry.as_ref().unwrap();
+    assert_circle_radius(geometry, center, 6.);
+    near(geometry.point(0.).unwrap(), [2., 9., 4.], 1e-9);
+    near(
+        geometry.point(0.5).unwrap(),
+        [2. + 6. * q, 3. + 6. * q, 4.],
+        1e-9,
+    );
+    near(geometry.point(1.).unwrap(), [8., 3., 4.], 1e-9);
+
+    // A clockwise basis arc (negative sweep about +Z) keeps its analytic offset.
+    let clockwise = CurveGeometry::arc(center, [5., 0., 0.], [0., 5., 0.], 0., -PI / 2.).unwrap();
+    let out = offset_2d_geometry(clockwise, 1., 1.).unwrap();
+    let [only] = out.as_slice() else {
+        panic!("expected one clockwise arc");
+    };
+    let curve = as_curve(only);
+    assert!(!curve.closed);
+    let geometry = curve
+        .geometry
+        .as_ref()
+        .expect("exact clockwise arc geometry");
+    assert_eq!(geometry.as_nurbs().unwrap().degree(), 2);
+    assert_circle_radius(geometry, center, 6.);
+    near(geometry.point(0.).unwrap(), [8., 3., 4.], 1e-9);
+    near(
+        geometry.point(0.5).unwrap(),
+        [2. + 6. * q, 3. - 6. * q, 4.],
+        1e-9,
+    );
+    near(geometry.point(1.).unwrap(), [2., -3., 4.], 1e-9);
+
+    let exact_zero = offset_2d_geometry(arc.clone(), 5., 1.).unwrap();
+    assert!(exact_zero.is_empty());
+
+    let past = offset_2d_geometry(arc, 6., 1.).unwrap();
+    let [only] = past.as_slice() else {
+        panic!("expected one flipped arc past the centre");
+    };
+    let geometry = as_curve(only).geometry.as_ref().unwrap();
+    assert_circle_radius(geometry, center, 1.);
+    near(geometry.point(0.).unwrap(), [1., 3., 4.], 1e-9);
+    near(geometry.point(0.5).unwrap(), [2. - q, 3. - q, 4.], 1e-9);
+    near(geometry.point(1.).unwrap(), [2., 2., 4.], 1e-9);
+}
+
+#[test]
+fn offset_2d_tiny_offsets_below_margin_error_and_boundary_is_accepted() {
+    let line = [[0., 0., 0.], [10., 0., 0.]];
+    for distance in [4e-5, 5e-5, -4e-5, -5e-5] {
+        let err = offset_2d(&line, false, distance, 1.).unwrap_err();
+        assert!(err.contains("距離が小さすぎます"), "{distance}: {err}");
+    }
+    for distance in [1e-4, -1e-4] {
+        let out = offset_2d(&line, false, distance, 1.).unwrap();
+        let [only] = out.as_slice() else {
+            panic!("expected one line");
+        };
+        let curve = as_curve(only);
+        assert!(!curve.closed);
+        assert_eq!(curve.points.len(), 2);
+        near(curve.points[0], [0., distance, 0.], 1e-8);
+        near(*curve.points.last().unwrap(), [10., distance, 0.], 1e-8);
+    }
+    let circle = CurveGeometry::circle([0., 0., 0.], [0., 0., 1.], 5.).unwrap();
+    let err = offset_2d_geometry(circle, 5e-5, 1.).unwrap_err();
+    assert!(err.contains("距離が小さすぎます"), "{err}");
+}
+
+#[test]
+fn offset_2d_tiny_geometry_and_short_edges_are_rejected_explicitly() {
+    let tiny_circle = CurveGeometry::circle([0., 0., 0.], [0., 0., 1.], 5e-6).unwrap();
+    let err = offset_2d_geometry(tiny_circle, 1., 1.).unwrap_err();
+    assert!(err.contains("半径が小さすぎます"), "{err}");
+
+    let tiny_arc =
+        CurveGeometry::arc([0., 0., 0.], [5e-6, 0., 0.], [0., 5e-6, 0.], 0., PI / 2.).unwrap();
+    let err = offset_2d_geometry(tiny_arc, 1., 1.).unwrap_err();
+    assert!(err.contains("半径が小さすぎます"), "{err}");
+
+    let err = offset_2d(&[[0., 0., 0.], [5e-6, 0., 0.]], false, 1., 1.).unwrap_err();
+    assert!(err.contains("小さすぎます"), "{err}");
+    let tiny_square = [
+        [0., 0., 0.],
+        [5e-6, 0., 0.],
+        [5e-6, 5e-6, 0.],
+        [0., 5e-6, 0.],
+    ];
+    let err = offset_2d(&tiny_square, true, 1., 1.).unwrap_err();
+    assert!(err.contains("小さすぎます"), "{err}");
+
+    let err = offset_2d_geometry(
+        CurveGeometry::arc([0., 0., 0.], [5., 0., 0.], [0., 5., 0.], 0., PI / 2.).unwrap(),
+        5. - 5e-6,
+        1.,
+    )
+    .unwrap_err();
+    assert!(err.contains("半径が小さすぎます"), "{err}");
+}
+
+#[test]
+fn offset_2d_exact_nurbs_uses_geometry_and_returns_matching_polyline_geometry() {
+    let geometry = CurveGeometry::nurbs(
+        NurbsCurve::uniform(vec![[0., 0., 5.], [5., 10., 5.], [10., 0., 5.]], 2, false).unwrap(),
+    );
+    let input = Value::Curve(Arc::new(Curve {
+        points: vec![[999., -999., -999.]],
+        closed: false,
+        geometry: Some(geometry),
+    }));
+    let distance = Value::Number(1.);
+    let count = Value::Number(1.);
+    let out = curve_nodes::run_item(
+        NodeKind::CurveOffset2d,
+        &[&input, &distance, &count],
+        &|| false,
+    )
+    .unwrap();
+    let [only] = out.as_slice() else {
+        panic!("expected one offset curve");
+    };
+    let curve = as_curve(only);
+    assert!(!curve.closed);
+    let geometry = curve
+        .geometry
+        .as_ref()
+        .expect("offset must carry matching polyline geometry");
+    let nurbs = geometry.as_nurbs().expect("polyline NURBS");
+    assert_eq!(nurbs.degree(), 1);
+    let controls = nurbs.control_points();
+    assert_eq!(controls.len(), curve.points.len());
+    for (control, point) in controls.iter().zip(&curve.points) {
+        near(*control, *point, 1e-12);
+    }
+    assert!(curve.points.len() >= 3);
+    for p in &curve.points {
+        assert!((p[2] - 5.).abs() < 1e-12, "{p:?}");
+        assert!(
+            (-2.0..=12.0).contains(&p[0]) && (-2.0..=20.0).contains(&p[1]),
+            "{p:?}"
+        );
+    }
+}
+
+#[test]
+fn offset_2d_exact_ellipse_is_not_misclassified_as_circle() {
+    let ellipse = CurveGeometry::arc([0., 0., 3.], [5., 0., 0.], [0., 2., 0.], 0., TAU).unwrap();
+    let out = offset_2d_geometry(ellipse, -0.5, 1.).unwrap();
+    let [only] = out.as_slice() else {
+        panic!("expected one offset ellipse loop");
+    };
+    let curve = as_curve(only);
+    assert!(curve.closed);
+    let geometry = curve
+        .geometry
+        .as_ref()
+        .expect("non-circular exact geometry must yield sampled polyline geometry");
+    let nurbs = geometry.as_nurbs().expect("polyline NURBS");
+    assert_eq!(nurbs.degree(), 1);
+    assert_eq!(nurbs.control_points().len(), curve.points.len() + 1);
+    assert!(nurbs.weights().iter().all(|w| (*w - 1.).abs() < 1e-12));
+    assert!(curve.points.len() > 16);
+}
+
+#[test]
+fn offset_2d_hundred_vertex_zigzag_reports_control_cap_not_degree_error() {
+    let zigzag: Vec<[f64; 3]> = (0..100)
+        .map(|i| {
+            [
+                i as f64 * 0.1,
+                if i.is_multiple_of(2) { 0. } else { 10. },
+                0.,
+            ]
+        })
+        .collect();
+
+    // The 98 interior joins alternate convex/concave. On either offset side, 49 joins are outer
+    // round arcs of ~178.9 degrees sampled at <= 1 degree (~178 interior points each), so the
+    // result exceeds the per-curve control point cap of 8193. The error must name that cap rather
+    // than claiming there are too few control points for the degree.
+    for distance in [0.01, -0.01] {
+        let err = offset_2d(&zigzag, false, distance, 1.).unwrap_err();
+        assert!(err.contains("制御点が多すぎます"), "{distance}: {err}");
+        assert!(
+            err.contains(&format!("最大 {MAX_CONTROLS} 点")),
+            "{distance}: {err}"
+        );
+        assert!(!err.contains("次数より多く"), "{distance}: {err}");
+    }
 }
