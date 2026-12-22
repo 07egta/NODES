@@ -16,7 +16,6 @@ use crate::{Body, KernelError, guard};
 use mt::{BoundedCurve, ParametricCurve, ParametricSurface};
 use solidcraft_geom::Vec3;
 use solidcraft_geom::green_mass as gm;
-use solidcraft_geom::green_mass::TrimCurve as _;
 use truck_modeling as mt;
 
 const MAX_FACES: usize = 512;
