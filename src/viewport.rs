@@ -2616,9 +2616,48 @@ impl Viewport {
         }
     }
 
+    fn same_export_report_inputs(before: &[PreviewItem], after: &[PreviewItem]) -> bool {
+        fn meshes(items: &[PreviewItem]) -> impl Iterator<Item = Option<&Arc<Mesh>>> {
+            // Match persistence::mesh_stats_refs: only Mesh and B-rep
+            // previews are exportable; every other value contributes one skip.
+            items
+                .iter()
+                .flat_map(|i| i.tree.branches.values())
+                .flatten()
+                .map(|value| match value {
+                    Value::Mesh(mesh) => Some(mesh),
+                    Value::Brep(body) => Some(body.preview()),
+                    _ => None,
+                })
+        }
+        let (mut before, mut after) = (meshes(before), meshes(after));
+        loop {
+            match (before.next(), after.next()) {
+                (None, None) => return true,
+                (Some(None), Some(None)) => {}
+                (Some(Some(a)), Some(Some(b))) if Arc::ptr_eq(a, b) => {}
+                _ => return false,
+            }
+        }
+    }
+
+    fn audit_export_report(&mut self, items: &[PreviewItem]) -> Option<ExportReport> {
+        #[cfg(test)]
+        let start = PreviewPhases::mark();
+        let report = persistence::mesh_stats_refs(items.iter().map(|item| &item.tree)).ok();
+        #[cfg(test)]
+        {
+            PreviewPhases::record(start, |phase| &mut phase.stats_ms);
+            self.cache_work.diagnostic_attempts += 1;
+            self.cache_work.completed_diagnostics += usize::from(report.is_some());
+        }
+        report
+    }
+
     fn ensure_scene(&mut self, items: &[PreviewItem]) {
-        // The scene may stop matching the shared list `show_shared` remembered.
-        self.last_items = None;
+        // Keep the previous immutable shared snapshot alive while comparing
+        // report inputs. The render fingerprint only represents sampled values.
+        let previous_items = self.last_items.take();
         let mut hasher = DefaultHasher::new();
         let mut selection_hasher = DefaultHasher::new();
         let mut hashed_values = 0usize;
@@ -2705,6 +2744,20 @@ impl Viewport {
         let hash = hasher.finish();
         let selection_hash = selection_hasher.finish();
         if self.geometry_hash == Some(hash) {
+            // Full-model bounds and print diagnostics include unrendered values.
+            // If the render hash stopped at its cap, compare report inputs on
+            // a new shared snapshot without rebuilding the sampled scene.
+            if (hashed_values >= MAX_VALUES || items.len() > MAX_VALUES)
+                && previous_items
+                    .as_ref()
+                    .is_none_or(|old| !Self::same_export_report_inputs(old.as_slice(), items))
+            {
+                let previous_bed = self.bed_plan();
+                self.scene.report = self.audit_export_report(items);
+                if self.bed_plan() != previous_bed {
+                    self.projected = None;
+                }
+            }
             if self.selection_hash != Some(selection_hash) {
                 let selected: std::collections::HashSet<_> = items
                     .iter()
@@ -2794,16 +2847,7 @@ impl Viewport {
             scene.points = thin_evenly(std::mem::take(&mut scene.points), MAX_POINTS);
             scene.reduced = true;
         }
-        #[cfg(test)]
-        let start = PreviewPhases::mark();
-        scene.report = persistence::mesh_stats_refs(items.iter().map(|item| &item.tree)).ok();
-        #[cfg(test)]
-        PreviewPhases::record(start, |phase| &mut phase.stats_ms);
-        #[cfg(test)]
-        {
-            self.cache_work.diagnostic_attempts += 1;
-            self.cache_work.completed_diagnostics += usize::from(scene.report.is_some());
-        }
+        scene.report = self.audit_export_report(items);
         scene.rebuild_triangle_blocks();
         self.scene = scene;
         self.geometry_hash = Some(hash);
@@ -7120,6 +7164,121 @@ mod rendering_tests {
 mod display_sampling_tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn report_does_not_keep_the_old_box_beyond_the_viewport_sampling_limit() {
+        let go = || false;
+        let small = Arc::new(nodes::kernel_bridge::box_solid(10., 10., 10., &go).unwrap());
+        let big = Arc::new(nodes::kernel_bridge::box_solid(20., 20., 20., &go).unwrap());
+        let preview = |body| {
+            let mut items = (1..=4)
+                .map(|node_id| PreviewItem {
+                    node_id,
+                    selected: false,
+                    tree: Tree {
+                        branches: BTreeMap::from([(
+                            vec![0],
+                            vec![Value::Number(0.); MAX_VALUES / 4],
+                        )]),
+                    },
+                })
+                .collect::<Vec<_>>();
+            items.push(PreviewItem {
+                node_id: 5,
+                selected: false,
+                tree: Tree {
+                    branches: BTreeMap::from([(vec![0], vec![Value::Brep(body)])]),
+                },
+            });
+            Arc::new(items)
+        };
+        let old_items = preview(small);
+        let new_items = preview(big);
+        let direct = persistence::mesh_stats_refs(new_items.iter().map(|i| &i.tree)).unwrap();
+        assert_eq!(direct.mesh_count, 1);
+        assert_eq!(direct.skipped_values, MAX_VALUES);
+        assert!((direct.signed_volume_mm3 - 8000.).abs() < 1e-6);
+        let ctx = egui::Context::default();
+        let draw = |view: &mut Viewport, items: &Arc<Vec<PreviewItem>>| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 600.))),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let _ = view.show_shared(ui, items);
+                    });
+                },
+            );
+        };
+        let mut view = Viewport::default();
+        draw(&mut view, &old_items);
+        assert!(view.scene.reduced && view.scene.triangles.is_empty());
+        let old = view.scene.report.as_ref().unwrap();
+        assert!((old.signed_volume_mm3 - 1000.).abs() < 1e-6);
+        let mut fresh = Viewport::default();
+        draw(&mut fresh, &new_items);
+        assert!(fresh.scene.reduced && fresh.scene.triangles.is_empty());
+        let expected = fresh.scene.report.as_ref().unwrap();
+        assert!((expected.signed_volume_mm3 - 8000.).abs() < 1e-6);
+        assert_eq!(expected.bounds, direct.bounds);
+
+        let scenes = view.cache_work.scene_builds;
+        let audits = view.cache_work.diagnostic_attempts;
+        draw(&mut view, &new_items);
+        assert!(view.scene.reduced && view.scene.triangles.is_empty());
+        assert_eq!(
+            view.cache_work.scene_builds, scenes,
+            "no change may enter the sampled render scene"
+        );
+        let actual = view.scene.report.as_ref().unwrap();
+        assert_eq!(
+            actual.bounds, expected.bounds,
+            "report kept stale dimensions for an undrawn tail"
+        );
+        assert!((actual.signed_volume_mm3 - expected.signed_volume_mm3).abs() < 1e-6);
+        assert_eq!(view.cache_work.diagnostic_attempts, audits + 1);
+        draw(&mut view, &new_items);
+        // A distinct immutable packet can reuse the same mesh handle.
+        let same_report = Arc::new(
+            new_items
+                .iter()
+                .map(|item| PreviewItem {
+                    node_id: item.node_id,
+                    tree: item.tree.clone(),
+                    selected: item.selected,
+                })
+                .collect(),
+        );
+        draw(&mut view, &same_report);
+        assert_eq!(view.cache_work.diagnostic_attempts, audits + 1);
+        assert_eq!(view.cache_work.scene_builds, scenes);
+
+        // When a configured printer's bed moves or its fit changes, the
+        // report-only update must also invalidate the drawn bed.
+        let oversized = nodes::kernel_bridge::box_solid(200., 10., 10., &go).unwrap();
+        let oversized = nodes::kernel_bridge::translate(&oversized, [40., -2., 3.], &go).unwrap();
+        let offset_items = preview(Arc::new(oversized));
+        let mut with_printer = Viewport {
+            printer: Printer::BambuA1Mini,
+            ..Default::default()
+        };
+        draw(&mut with_printer, &old_items);
+        assert!(with_printer.bed_plan().unwrap().fits);
+        let prior_drawing = format!("{:?}", with_printer.projected.as_ref().unwrap().under);
+        let prior_scenes = with_printer.cache_work.scene_builds;
+        draw(&mut with_printer, &offset_items);
+        let plan = with_printer.bed_plan().unwrap();
+        assert_eq!((plan.center, plan.ground), ([40., -2.], 3.));
+        assert!(!plan.fits && plan.exceeding == [true, false, false]);
+        assert_eq!(with_printer.cache_work.scene_builds, prior_scenes);
+        let new_drawing = format!("{:?}", with_printer.projected.as_ref().unwrap().under);
+        assert!(
+            new_drawing != prior_drawing,
+            "cached printer-bed drawing ignores changed report bounds"
+        );
+    }
 
     #[test]
     fn thin_evenly_keeps_order_and_spans_the_whole_list() {

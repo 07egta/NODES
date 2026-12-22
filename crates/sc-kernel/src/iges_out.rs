@@ -170,6 +170,56 @@ impl Spline {
     }
 }
 
+// For a clamped surface, the first and last control rows (or columns)
+// are the two boundary curves in that parameter. Matching control points
+// and proportional positive weights give the same boundary geometry.
+// This says nothing about derivatives or periodicity.
+fn coincident_clamped_surface_boundaries(pts: &[Vec<V3>], weights: Option<&[Vec<f64>]>, knots: &[f64], degree: usize, axis: usize) -> bool {
+    let n = if axis == 0 { pts.len() } else { pts[0].len() };
+    let span = degree + 1;
+    if !knots[..span].iter().all(|&k| k == knots[0])
+        || !knots[n..].iter().all(|&k| k == knots[n])
+        || knots[span] <= knots[degree]
+        || knots[n - 1] >= knots[n]
+    {
+        return false;
+    }
+    let count = if axis == 0 { pts[0].len() } else { pts.len() };
+    let ix = |i, opposite| {
+        let on_edge = if opposite { n - 1 } else { 0 };
+        if axis == 0 { (on_edge, i) } else { (i, on_edge) }
+    };
+    let point = |i, edge| {
+        let (a, b) = ix(i, edge);
+        pts[a][b]
+    };
+    let weight = |i, edge| {
+        let (a, b) = ix(i, edge);
+        weights.map_or(1., |rows| rows[a][b])
+    };
+    let first = point(0, false);
+    let max_weight = |edge| (0..count).map(|i| weight(i, edge)).fold(0., f64::max);
+    let (a_max, b_max) = (max_weight(false), max_weight(true));
+    // Bound roundoff independently in each coordinate so a long X span
+    // cannot erase a real transverse opening. Never use the model tolerance.
+    let mut extent = [1_f64; 3];
+    for k in 0..3 {
+        extent[k] = (0..count).flat_map(|i| [point(i, false), point(i, true)]).map(|p| (p[k] - first[k]).abs()).fold(1., f64::max);
+    }
+    if extent.iter().any(|x| !x.is_finite()) {
+        return false;
+    }
+    let relative_roundoff = 64. * f64::EPSILON;
+    (0..count).all(|i| {
+        let (a, b) = (point(i, false), point(i, true));
+        let (wa, wb) = (weight(i, false) / a_max, weight(i, true) / b_max);
+        (0..3).all(|k| (a[k] - b[k]).abs() <= (relative_roundoff * extent[k]).min(1e-9))
+            && wa > 0.
+            && wb > 0.
+            && (wa - wb).abs() <= relative_roundoff * wa.max(wb)
+    })
+}
+
 fn valid_axis(knots: &[f64], degree: usize, count: usize) -> bool {
     count > degree
         && knots.len() == count + degree + 1
@@ -253,11 +303,17 @@ fn spline(s: &S, e: &p21::Entity, surface: bool) -> Result<Spline> {
     {
         return Err(bad());
     }
-    // STEP's explicit closed flags map to IGES's corresponding closure
-    // properties. Closure is not evidence of periodicity; leave periodic
-    // flags unset. An unspecified STEP flag does not assert closure.
+    // Preserve an authored true or false. STEP's .U. does not rule out a
+    // closed surface: exact clamped seam control geometry is enough to
+    // declare closure in IGES without inventing periodicity.
     let closed = if surface {
-        vec![base.get(5).and_then(Param::as_bool) == Some(true), base.get(6).and_then(Param::as_bool) == Some(true)]
+        (0..2)
+            .map(|axis| match base.get(5 + axis).and_then(Param::as_enum) {
+                Some("T") => true,
+                Some("U") => coincident_clamped_surface_boundaries(&pts, weights.as_deref(), &knots[axis], deg[axis], axis),
+                _ => false,
+            })
+            .collect()
     } else {
         vec![base.get(4).and_then(Param::as_bool) == Some(true)]
     };
@@ -895,6 +951,69 @@ fn wrap(fields: &[&str], delim: char, end: char, width: usize) -> Vec<String> {
 mod tests {
     use super::*;
     use solidcraft_geom::Vec3;
+
+    #[test]
+    fn iges_surface_closure_only_infers_a_proven_clamped_seam() {
+        let pts = vec![vec![[0., 0., 0.], [0., 0., 2.]], vec![[1., 1., 0.], [1., 1., 2.]], vec![[0., 0., 0.], [0., 0., 2.]]];
+        let weights = vec![vec![1., 0.5], vec![1., 1.], vec![2., 1.]];
+        let knots = [0., 0., 0.5, 1., 1.];
+        assert!(coincident_clamped_surface_boundaries(&pts, Some(&weights), &knots, 1, 0));
+        assert!(!coincident_clamped_surface_boundaries(&pts, Some(&weights), &[0., 0., 1., 1.], 1, 1));
+        assert!(!coincident_clamped_surface_boundaries(&pts, Some(&weights), &[-1., 0., 0.5, 1., 2.], 1, 0));
+        let mut mismatched_weights = weights.to_vec();
+        mismatched_weights[2][1] = 1.01;
+        assert!(!coincident_clamped_surface_boundaries(&pts, Some(&mismatched_weights), &knots, 1, 0));
+        let mut open = pts.clone();
+        open[2][1][0] = 1e-8;
+        assert!(!coincident_clamped_surface_boundaries(&open, Some(&weights), &knots, 1, 0));
+    }
+
+    #[test]
+    fn iges_closure_never_flips_explicit_false_or_claims_periodicity() {
+        let input = include_str!("../../../tests/step-conformance/cylinder_nurbs.step");
+        let flags = ".UNSPECIFIED.,.T.,.F.,.F.) B_SPLINE_SURFACE_WITH_KNOTS";
+        assert_eq!(input.matches(flags).count(), 1);
+        for (u, closed) in [("T", "1"), ("U", "1"), ("F", "0")] {
+            let altered = input.replace(flags, &format!(".UNSPECIFIED.,.{u}.,.F.,.F.) B_SPLINE_SURFACE_WITH_KNOTS"));
+            let ex = p21::parse(&altered).unwrap();
+            let mut writer = W::default();
+            let entity = surface(&mut writer, &S { ex: &ex }, 71).unwrap();
+            let iges = writer.get_mut(entity).unwrap();
+            assert_eq!(iges.typ, 128);
+            assert_eq!(&iges.params[4..9], &[closed, "0", "0", "0", "0"]);
+        }
+    }
+
+    #[test]
+    fn iges_closure_rejects_overclamping_and_anisotropic_gaps() {
+        let pts = vec![
+            vec![[0., 0., 0.], [1e12, 0., 0.]],
+            vec![[0., 1., 0.], [1e12, 1., 0.]],
+            vec![[0., 2., 0.], [1e12, 2., 0.]],
+            vec![[0., 0., 0.], [1e12, 0., 0.]],
+        ];
+        let proper = [0., 0., 0.4, 0.6, 1., 1.];
+        assert!(coincident_clamped_surface_boundaries(&pts, None, &proper, 1, 0));
+        assert!(!coincident_clamped_surface_boundaries(&pts, None, &[0., 0., 0., 0.5, 1., 1.], 1, 0));
+        assert!(!coincident_clamped_surface_boundaries(&pts, None, &[0., 0., 0.5, 1., 1., 1.], 1, 0));
+        let mut open = pts;
+        open[3][1][2] = 0.001;
+        assert!(!coincident_clamped_surface_boundaries(&open, None, &proper, 1, 0));
+    }
+
+    #[test]
+    fn iges_rational_dome_declares_only_the_closed_u_seam() {
+        let source = include_str!("../../../tests/step-conformance/dome_nurbs.step");
+        let imp = crate::step_import(source).unwrap();
+        let body = ExportBody { name: "Dome".into(), body: &imp.bodies[0].body, color: None };
+        let iges = iges_export_bodies(&[body], &StepHeader::default()).unwrap();
+        let data = iges
+            .lines()
+            .find(|line| line.as_bytes().get(72) == Some(&b'P') && line.starts_with("128,"))
+            .expect("rational dome must use a Type 128 surface");
+        let fields: Vec<_> = data[..64].split(',').collect();
+        assert_eq!(&fields[5..10], &["1", "0", "0", "0", "0"]);
+    }
 
     #[test]
     fn iges_spline_weights_use_exact_polynomial_property() {
