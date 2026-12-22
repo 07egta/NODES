@@ -293,7 +293,7 @@ mod tests {
             fs::write(&path, third_party).map_err(|e| e.to_string())
         })
         .unwrap_err();
-        assert!(error.contains("コピーを公開できませんでした"), "{error}");
+        assert_eq!(error, DESTINATION_OCCUPIED, "{error}");
         assert_eq!(fs::read(&path).unwrap(), third_party);
         assert_eq!(
             fs::read_dir(&dir.0).unwrap().count(),
