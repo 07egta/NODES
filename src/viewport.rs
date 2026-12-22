@@ -7179,7 +7179,7 @@ mod rendering_tests {
             None
         );
 
-        let mut indexed = viewport.project(camera, rect, 1.0, true, 1);
+        let indexed = viewport.project(camera, rect, 1.0, true, 1);
         let built = super::pick_index::PickIndices::build(
             indexed.rect,
             &indexed.points,
