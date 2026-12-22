@@ -175,7 +175,8 @@ fn native_step_import_and_export() {
     let ws = Workspace::new();
     let body = nodes::kernel_bridge::box_solid(2.0, 3.0, 4.0, &|| false).unwrap();
     let step = nodes::kernel_bridge::step_export(&[&body], &|| false).unwrap();
-    ws.put("box.step", step);
+    // A STEP file edited as UTF-8 can gain a leading byte-order mark.
+    ws.put("box.step", format!("\u{feff}{step}"));
     let imported = ws.ok(&["import", "box.step", "box.morph"], None);
     assert_eq!(imported["details"]["representation"], "native_brep");
     fs::remove_file(ws.path("box.step")).unwrap();
