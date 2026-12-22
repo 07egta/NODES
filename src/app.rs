@@ -117,6 +117,20 @@ pub(crate) fn ime_discard_id(ctx: &egui::Context, id: egui::Id) {
     ime_input::discard_at(ctx, id);
 }
 
+/// Keep file picker text composition separate from confirmed paths.
+pub(crate) fn edit_picker_text(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    value: &str,
+    reset: bool,
+    add: impl FnOnce(&mut egui::Ui, &mut String, egui::Id) -> egui::Response,
+) -> (egui::Response, Option<String>) {
+    if reset {
+        ime_input::discard(ui, id);
+    }
+    ime_input::singleline(ui, id, value, add)
+}
+
 struct ComputeRequest {
     revision: u64,
     document_generation: u64,
