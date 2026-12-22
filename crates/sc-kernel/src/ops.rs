@@ -1390,7 +1390,7 @@ where
         let keep: Vec<Vec<Vec3>> = a.split_keep().iter().chain(b.split_keep()).cloned().collect();
         // Bounded to two finer meshes; no tool displacement or relaxed acceptance tests.
         for k in [1e-5, 1e-6] {
-            let tol = (size * k).max(1e-6);
+            let tol = (size * k).max(least_tolerance(size));
             if let Ok((solid, history)) = intersect(a, b, op, None, tol)
                 && !solid.boundaries().is_empty()
                 && let Ok(body) = guard("refined boolean result", || recorded::truck_result(solid, history, size, &keep, &counts))
@@ -1659,7 +1659,7 @@ where
         }
         let shift = mt::Vector3::new(j[0], j[1], j[2]) * (size * 0.01);
         for k in [2e-3, 5e-4] {
-            let tol = (size * k).max(1e-5);
+            let tol = (size * k).max(least_tolerance(size));
             let r = intersect(a, b, op, if attempt > 0 { Some(shift) } else { None }, tol);
             match r {
                 Ok((s, _)) if s.boundaries().is_empty() || s.face_iter().next().is_none() => {
@@ -1902,7 +1902,7 @@ fn pushed_walls_cut(
     let inside = target.inside_index();
     for k in [2e-3, 5e-4] {
         // Pushed past what the boolean takes for touching, and past the mesh's sag.
-        let tol = (size * k).max(1e-5);
+        let tol = (size * k).max(least_tolerance(size));
         let Some(pushed) = crate::touching_walls::pushed_tool(b, &inside, (2.5 * tol).max(by)) else { continue };
         let Ok((s, h)) = truck_boolean(a, &pushed.tool, BoolOp::Cut, None, tol) else { continue };
         if s.boundaries().is_empty() || s.face_iter().next().is_none() {
@@ -2016,11 +2016,32 @@ pub(crate) fn truck_boolean(a: &Body, b: &Body, op: BoolOp, shift: Option<mt::Ve
 /// Largest operand size (diagonal of its vertices' bounding box, mm) the intersection takes as
 /// it lies; larger operands are intersected at [`WORKING_SIZE`].
 const WORKING_SIZE_MAX: f64 = 1.0e4;
-/// The size operands larger than [`WORKING_SIZE_MAX`] are brought to.
+/// The size operands larger than [`WORKING_SIZE_MAX`] are brought to, and the least size
+/// operands smaller than [`WORKING_SIZE_MIN`] are brought to.
 const WORKING_SIZE: f64 = 100.0;
+/// Smallest operand size (mm, as [`WORKING_SIZE_MAX`]) the intersection takes as it lies;
+/// smaller operands are intersected on copies scaled up by a power of two.
+const WORKING_SIZE_MIN: f64 = 1.0;
 
-/// A uniform scaling about the operands' centre that brings them to [`WORKING_SIZE`], and its
-/// inverse.
+/// The finest tolerance (mm) a retry is made at: some 45 rounding steps of a coordinate 100 m
+/// out (`f64::EPSILON * 1e5` = 2.2e-11 mm), below which f64 cannot tell a point from its
+/// projection.
+const LEAST_TOLERANCE: f64 = 1.0e-9;
+
+/// The least tolerance (mm) the intersection is retried at for operands `size` across: truck's
+/// `TOLERANCE` (1e-6 mm) in the proportion to size it belongs to at [`WORKING_SIZE`], and never
+/// finer than [`LEAST_TOLERANCE`].
+///
+/// The retries fill their tolerance down from a share of `size`, but their floors used to be
+/// fixed distances (1e-6 and 1e-5 mm), which below 5e-3 mm parts are no longer a share of their
+/// size: a 0.01 mm part took the 1e-5 floor as 1e-3 of itself, and a 0.001 mm one as 1e-2. The
+/// floors follow the size instead, so a part of any size is retried at the same share of it.
+fn least_tolerance(size: f64) -> f64 {
+    (size * (mt::TOLERANCE / WORKING_SIZE)).max(LEAST_TOLERANCE)
+}
+
+/// A uniform scaling that brings the operands to [`WORKING_SIZE`] (about their centre, or by a
+/// power of two about the origin for small ones), and its inverse.
 pub(crate) struct WorkingFrame {
     into: mt::Matrix4,
     back: mt::Matrix4,
@@ -2081,9 +2102,18 @@ impl WorkingFrame {
 /// undone on the result. `None` up to [`WORKING_SIZE_MAX`], where the operands are taken
 /// exactly as before. The result's intersection curves are evaluated later in the operands' own
 /// frame, where the vendored truck-geometry's `nearest` searches keep them evaluating at large
-/// sizes. Small operands are not scaled up: at a hundredth of a millimetre the same evaluation
-/// compares points with `TOLERANCE` itself, and a result made at a larger size would not
-/// evaluate back there.
+/// sizes.
+///
+/// Operands under [`WORKING_SIZE_MIN`] meet the same tolerances from the other side: a part
+/// 0.04 mm across is only 4e4 `TOLERANCE`s wide, and a torus of that size and a box came out of
+/// the intersection with no result while the same boolean at 1 and 1e-2 succeeded (a box less a
+/// sphere succeeded, 4e-7 off in area). They are scaled up by the power of two that takes the
+/// larger to [`WORKING_SIZE`] or more, about the origin: exact both ways (every coordinate is
+/// only multiplied by a power of two), and since a scaling about the origin keeps every ratio
+/// of position to size, the copies are the same boolean in every way but the tolerances'
+/// absolute size. The result's intersection curves keep that tolerance and are evaluated back at
+/// the small size to the same share of it (see `IntersectionCurve::evaluation_tolerance`), through
+/// `nearest::project`, which settles searches that truck's own stops on its hint there.
 pub(crate) fn working_frame(a: &Solid, b: &Solid) -> Option<WorkingFrame> {
     let bounds = |s: &Solid| {
         let mut bounds = solidcraft_geom::Aabb3::EMPTY;
@@ -2095,6 +2125,12 @@ pub(crate) fn working_frame(a: &Solid, b: &Solid) -> Option<WorkingFrame> {
     let (ba, bb) = (bounds(a), bounds(b));
     // The larger operand's own size: two small parts far apart are not one large one.
     let size = ba.diagonal().max(bb.diagonal());
+    if size.is_finite() && size > 0.0 && size < WORKING_SIZE_MIN {
+        let scale = (WORKING_SIZE / size).log2().ceil().exp2();
+        let into = mt::Matrix4::from_scale(scale);
+        let back = mt::Matrix4::from_scale(1.0 / scale);
+        return Some(WorkingFrame { into, back, scale });
+    }
     if !size.is_finite() || size <= WORKING_SIZE_MAX {
         return None;
     }
@@ -3272,26 +3308,83 @@ mod working_frame_tests {
         Ok(())
     }
 
+    /// Operands under a millimetre are scaled up by a power of two, about the origin, and come
+    /// back to the same bits.
     #[test]
-    fn intersection_curves_keep_their_tolerance_in_proportion() -> Result<()> {
-        let s = 1e5;
-        let block = crate::box_solid(Vec3::new(-0.5, -0.5, 0.) * s, Vec3::new(0.5, 0.5, 1.) * s)?;
-        let ball = crate::sphere(Vec3::new(0., 0., 1.) * s, 0.4 * s)?;
-        let tol = s * 2e-3;
-        // truck's own result, before healing turns its curves into exact arcs.
-        let (cut, _) = truck_boolean(&block, &ball, BoolOp::Cut, None, tol)?;
-        let tolerances: Vec<f64> = cut
-            .edge_iter()
-            .filter_map(|e| match e.curve() {
-                mt::Curve::IntersectionCurve(c) => Some(c.tolerance()),
-                _ => None,
-            })
-            .collect();
-        assert!(!tolerances.is_empty(), "the cut meets the sphere along intersection curves");
-        // At the tolerance they were made with: truck's own transform scales it by the matrix's
-        // operator norm, which the frame's translation (6e4 mm here) inflates many times over.
-        for t in tolerances {
-            assert!((t / tol - 1.).abs() < 1e-9, "tolerance {t} against {tol}");
+    fn operands_under_a_millimetre_are_scaled_up_exactly() -> Result<()> {
+        let cube = |at: Vec3, side: f64| crate::box_solid(at, at + Vec3::new(side, side, side));
+        let of_diagonal = |diagonal: f64| cube(Vec3::ZERO, diagonal / 3f64.sqrt());
+        // A millimetre part with a smaller one is taken as it lies, as is a small part beside a
+        // large one.
+        assert!(working_frame(&cube(Vec3::ZERO, 1.0)?.solid, &cube(Vec3::X * 0.3, 0.1)?.solid).is_none());
+        assert!(working_frame(&cube(Vec3::ZERO, 10.)?.solid, &cube(Vec3::X * 0.3, 0.1)?.solid).is_none());
+        // The boundary is a millimetre across, the size the frame looks at (the diagonal of the
+        // operands' vertex box), so the cubes above of side 1 and 10 mm (1.732 and 17.32 mm
+        // across) never reach it: parts a hair either side of 1 mm across are tried here. (The
+        // rounding of a diagonal built from a side is not asserted to land on one side.)
+        assert!(working_frame(&of_diagonal(1.0 - 1e-9)?.solid, &of_diagonal(0.5)?.solid).is_some());
+        assert!(working_frame(&of_diagonal(1.0 + 1e-9)?.solid, &of_diagonal(0.5)?.solid).is_none());
+        let at = Vec3::new(5.0, -3.0, 0.7);
+        let (a, b) = (cube(at, 0.04)?, cube(at + Vec3::X * 0.01, 0.01)?);
+        let frame = working_frame(&a.solid, &b.solid).expect("under a millimetre");
+        assert_eq!(frame.scale, frame.scale.log2().round().exp2(), "a power of two");
+        let moved = frame.placed(&a.solid, true);
+        let size = moved.vertex_iter().fold(solidcraft_geom::Aabb3::EMPTY, |mut x, v| {
+            x.add(from_p3(v.point()));
+            x
+        });
+        assert!(size.diagonal() >= WORKING_SIZE && size.diagonal() < 2.0 * WORKING_SIZE, "{}", size.diagonal());
+        let back = frame.placed(&moved, false);
+        for (p, q) in a.solid.vertex_iter().zip(back.vertex_iter()) {
+            assert_eq!(p.point(), q.point());
+        }
+        Ok(())
+    }
+
+    /// An intersection curve keeps the share of the operands' size it was made at, both as the
+    /// tolerance it carries and, through it, as the distance its points are projected to within
+    /// (see `IntersectionCurve::evaluation_tolerance`): the same 1e-8 of the size at any size,
+    /// truck's `TOLERANCE` from [`WORKING_SIZE`] up, and no finer than [`LEAST_TOLERANCE`].
+    #[test]
+    fn intersection_curves_keep_their_tolerance_and_accuracy_in_proportion() -> Result<()> {
+        for s in [1e5, 4.0, 0.5, 0.04] {
+            let block = crate::box_solid(Vec3::new(-0.5, -0.5, 0.) * s, Vec3::new(0.5, 0.5, 1.) * s)?;
+            let ball = crate::sphere(Vec3::new(0., 0., 1.) * s, 0.4 * s)?;
+            // The tolerance a boolean first tries is 2e-3 of the operands' size; its retries go
+            // finer. Any one of them may be the first truck takes a cut at on a given platform,
+            // and each curve must carry the share of the size it was made at.
+            let mut tried = Vec::new();
+            let mut found = None;
+            for k in [2e-3, 5e-4, 1e-5, 1e-6] {
+                let tol = s * k;
+                match truck_boolean(&block, &ball, BoolOp::Cut, None, tol) {
+                    Ok((cut, _)) => {
+                        let curves: Vec<(f64, f64)> = cut
+                            .edge_iter()
+                            .filter_map(|e| match e.curve() {
+                                mt::Curve::IntersectionCurve(c) => Some((c.tolerance(), c.evaluation_tolerance())),
+                                _ => None,
+                            })
+                            .collect();
+                        if !curves.is_empty() {
+                            found = Some((tol, curves));
+                            break;
+                        }
+                        tried.push(format!("{k:e}: no intersection curves"));
+                    }
+                    Err(e) => tried.push(format!("{k:e}: {e}")),
+                }
+            }
+            let (tol, curves) = found.unwrap_or_else(|| panic!("scale {s:e}: the cut met the sphere at no tolerance tried ({})", tried.join(", ")));
+            // At the tolerance they were made with: truck's own transform scales it by the
+            // matrix's operator norm, which a translation inflates many times over, so the frame
+            // sets it back by hand. The evaluation tolerance is a projection distance only, so it
+            // is the one the tolerance's share asks for, held to truck's own and the finest.
+            let want = (tol * 5e-6).clamp(LEAST_TOLERANCE, mt::TOLERANCE);
+            for (made, evaluated) in curves {
+                assert!((made / tol - 1.).abs() < 1e-9, "scale {s:e}: tolerance {made:e} against {tol:e}");
+                assert!((evaluated / want - 1.).abs() < 1e-9, "scale {s:e}: evaluation tolerance {evaluated:e} against {want:e}");
+            }
         }
         Ok(())
     }
