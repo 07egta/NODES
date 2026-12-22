@@ -1,7 +1,6 @@
 //! Read-only independent CAD object properties. Never edits geometry or layer state.
 use eframe::egui;
 use nodes::cad_scene::{CadLineType, ObjectId};
-use nodes::model::Value;
 use nodes::persistence::Project;
 use std::collections::BTreeSet;
 
@@ -40,9 +39,16 @@ fn inspect(project: &Project, selection: &BTreeSet<ObjectId>) -> Properties {
         };
         let metadata = object.metadata();
         attribute_sets.push(&metadata.attributes);
-        let kind = match object.local_value(&|| false) {
-            Ok(value) => value.kind().label().to_owned(),
-            Err(_) => "取得不可".to_owned(),
+        let (kind, dimensions) = match object.geometry_properties() {
+            Ok(properties) => (
+                properties.kind.label().to_owned(),
+                match properties.world_point {
+                    Ok(Some([x, y, z])) => format!("位置 X={x} Y={y} Z={z} mm"),
+                    Ok(None) => "未取得（既存の寸法計測値なし）".to_owned(),
+                    Err(_) => "取得不可".to_owned(),
+                },
+            ),
+            Err(_) => ("取得不可".to_owned(), "取得不可".to_owned()),
         };
         let effective = project.cad_scene.cad_effective_presentation(*id);
         let state = effective
@@ -54,13 +60,6 @@ fn inspect(project: &Project, selection: &BTreeSet<ObjectId>) -> Properties {
                 )
             })
             .unwrap_or_else(|| "取得不可".to_owned());
-        let dimensions = match object.world_value(&|| false) {
-            Ok(Value::Point(point)) => {
-                format!("位置 X={} Y={} Z={} mm", point[0], point[1], point[2])
-            }
-            Ok(_) => "未取得（既存の寸法計測値なし）".to_owned(),
-            Err(_) => "取得不可".to_owned(),
-        };
         let effective_color = effective
             .map(|p| format!("{:?}", p.color))
             .unwrap_or_else(|| "取得不可".to_owned());
@@ -218,7 +217,7 @@ pub(super) fn show(ui: &mut egui::Ui, project: &Project, selection: &mut BTreeSe
 mod tests {
     use super::*;
     use nodes::cad_scene::{CadLayerStyle, CadMetadata, CadObjectPresentation, IDENTITY_TRANSFORM};
-    use nodes::model::{Graph, Mesh};
+    use nodes::model::{Graph, Mesh, Value};
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
@@ -396,6 +395,70 @@ mod tests {
         assert_eq!(mixed.rows[0].1, "複数の値");
         assert_eq!(mixed.rows[1].1, "複数の値");
         assert_eq!(project, before);
+    }
+
+    #[test]
+    fn property_geometry_errors_keep_kind_and_metadata_boundaries() {
+        let (project, a, _) = fixture();
+        let original = serde_json::to_value(&project).unwrap();
+
+        let mut bad_bake = original.clone();
+        bad_bake["cad_scene"]["objects"][0]["geometry"]["branches"][0]["items"][0]["point"] =
+            serde_json::json!([1.0]);
+        let bad_bake: Project = serde_json::from_value(bad_bake).unwrap();
+        let before = bad_bake.clone();
+        let view = inspect(&bad_bake, &BTreeSet::from([a]));
+        assert_eq!(view.rows[0].1, "取得不可");
+        assert_eq!(view.rows[1].1, "球の中心");
+        assert_eq!(view.rows[3].1, "取得不可");
+        assert_eq!(bad_bake, before);
+
+        let mut bad_world = original;
+        bad_world["cad_scene"]["objects"][0]["transform"][1][1] = serde_json::json!(0.0);
+        let bad_world: Project = serde_json::from_value(bad_world).unwrap();
+        let before = bad_world.clone();
+        let view = inspect(&bad_world, &BTreeSet::from([a]));
+        assert_eq!(view.rows[0].1, "点");
+        assert_eq!(view.rows[1].1, "球の中心");
+        assert_eq!(view.rows[3].1, "取得不可");
+        assert_eq!(bad_world, before);
+    }
+
+    #[test]
+    fn transformed_non_point_still_shows_no_measurement_and_keeps_project_bytes() {
+        let (mut project, point, _) = fixture();
+        let mesh = project
+            .cad_insert(
+                &Value::Mesh(Arc::new(Mesh {
+                    vertices: vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]],
+                    triangles: vec![[0, 1, 2]],
+                })),
+                CadMetadata::default(),
+                &|| false,
+            )
+            .unwrap();
+        let mut translated = IDENTITY_TRANSFORM;
+        translated[0][3] = 10.0;
+        translated[1][3] = -20.0;
+        translated[2][3] = 30.0;
+        project
+            .cad_set_transform(mesh, translated, &|| false)
+            .unwrap();
+        project
+            .cad_set_transform(point, translated, &|| false)
+            .unwrap();
+        let before = nodes::persistence::encode_normal_copy(&project).unwrap();
+
+        let point_view = inspect(&project, &BTreeSet::from([point]));
+        assert_eq!(point_view.rows[3].1, "位置 X=11 Y=-18 Z=33 mm");
+        let mesh_view = inspect(&project, &BTreeSet::from([mesh]));
+        assert_eq!(mesh_view.rows[3].1, "未取得（既存の寸法計測値なし）");
+        let mixed = inspect(&project, &BTreeSet::from([point, mesh]));
+        assert_eq!(mixed.rows[3].1, "複数の値");
+        assert_eq!(
+            nodes::persistence::encode_normal_copy(&project).unwrap(),
+            before
+        );
     }
 
     #[test]
