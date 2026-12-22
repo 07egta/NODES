@@ -1626,20 +1626,35 @@ impl Body {
     /// a body share the measurement, so an operand a later boolean takes again is not meshed
     /// twice for the same number. `None` when the body cannot be meshed.
     pub fn volume_at(&self, tol: f64) -> Option<f64> {
+        if crate::watch::is_cancelled() {
+            return None;
+        }
         let key = if tol.is_finite() && tol > 0.0 { tol } else { 0.05 };
         let key = key.to_bits();
-        if let Some(cell) = &self.volume
-            && let Ok(cached) = cell.lock()
-            && let Some((cached_tol, volume)) = *cached
-            && cached_tol == key
-        {
-            return Some(volume);
+        if let Some(cell) = &self.volume {
+            let cached = cell.lock().ok();
+            if crate::watch::is_cancelled() {
+                return None;
+            }
+            if let Some(cached) = cached
+                && let Some((cached_tol, volume)) = *cached
+                && cached_tol == key
+            {
+                return Some(volume);
+            }
         }
         let volume = self.tessellate(f64::from_bits(key)).ok()?.measure().volume;
-        if let Some(cell) = &self.volume
-            && let Ok(mut slot) = cell.lock()
-        {
-            *slot = Some((key, volume));
+        if crate::watch::is_cancelled() {
+            return None;
+        }
+        if let Some(cell) = &self.volume {
+            let slot = cell.lock().ok();
+            if crate::watch::is_cancelled() {
+                return None;
+            }
+            if let Some(mut slot) = slot {
+                *slot = Some((key, volume));
+            }
         }
         Some(volume)
     }
@@ -1703,14 +1718,37 @@ impl Body {
             let made = crate::profile::timed(crate::profile::Kind::Tessellate, || self.tessellate_within_untimed(tol, angle, refine));
             if crate::watch::is_cancelled() { Err(crate::watch::cancelled_error("tessellation")) } else { made }
         };
+        // A caller already cancelled must not wait for the memo's lock or take a cached mesh.
+        if crate::watch::is_cancelled() {
+            return Err(crate::watch::cancelled_error("tessellation"));
+        }
         let memo = self.meshes.as_ref().filter(|m| std::sync::Arc::ptr_eq(&m.solid, &self.solid));
-        // Held while meshing: threads asking for the same mesh wait for it rather than make it too.
-        let Some(Ok(mut made)) = memo.map(|m| m.made.lock()) else { return mesh() };
+        let Some(memo) = memo else { return mesh() };
         let key = (tol.to_bits(), angle.to_bits(), refine);
+        // The memo is locked only to read or store a mesh, never while meshing: a cancelled
+        // caller beside another thread's long tessellation does not wait for it, and checks
+        // cancellation again once it holds the lock so it never takes a cached success.
+        let made = memo.made.lock().ok();
+        if crate::watch::is_cancelled() {
+            return Err(crate::watch::cancelled_error("tessellation"));
+        }
+        let Some(made) = made else { return mesh() };
         if let Some((_, m)) = made.iter().find(|(k, _)| *k == key) {
             return Ok(Mesh::clone(m));
         }
+        drop(made);
         let m = mesh()?;
+        if crate::watch::is_cancelled() {
+            return Err(crate::watch::cancelled_error("tessellation"));
+        }
+        let made = memo.made.lock().ok();
+        if crate::watch::is_cancelled() {
+            return Err(crate::watch::cancelled_error("tessellation"));
+        }
+        let Some(mut made) = made else { return Ok(m) };
+        if let Some((_, existing)) = made.iter().find(|(k, _)| *k == key) {
+            return Ok(Mesh::clone(existing));
+        }
         if made.len() >= MEMO_MESHES {
             made.remove(0);
         }
@@ -1729,21 +1767,41 @@ impl Body {
     /// The meshes of this body's shells a boolean at `tol` makes, when the body keeps its meshes
     /// ([`Body::keeping_meshes`]); `None` otherwise.
     pub(crate) fn boolean_meshes(&self, tol: f64) -> Option<std::sync::Arc<Vec<truck_shapeops::MeshedShell>>> {
+        // A cancelled caller neither waits for the memo's lock nor takes cached shells.
+        if crate::watch::is_cancelled() {
+            return None;
+        }
         let memo = self.meshes.as_ref().filter(|m| std::sync::Arc::ptr_eq(&m.solid, &self.solid))?;
-        // Held while meshing, as in `tessellate_within`.
-        let mut shells = memo.shells.lock().ok()?;
-        if let Some((_, m)) = shells.iter().find(|(k, _)| *k == tol.to_bits()) {
-            return Some(m.clone());
+        let key = tol.to_bits();
+        {
+            let shells = memo.shells.lock().ok();
+            if crate::watch::is_cancelled() {
+                return None;
+            }
+            let shells = shells?;
+            if let Some((_, m)) = shells.iter().find(|(k, _)| *k == key) {
+                return Some(m.clone());
+            }
         }
         let made = std::sync::Arc::new(guard("boolean meshes", || Ok(truck_shapeops::meshes(&*self.solid, tol))).ok()?);
         // Cancelled meshing leaves faces unmeshed: never keep it.
         if crate::watch::is_cancelled() {
             return None;
         }
-        if shells.len() >= MEMO_MESHES {
-            shells.remove(0);
+        {
+            let shells = memo.shells.lock().ok();
+            if crate::watch::is_cancelled() {
+                return None;
+            }
+            let Some(mut shells) = shells else { return Some(made) };
+            if let Some((_, existing)) = shells.iter().find(|(k, _)| *k == key) {
+                return Some(existing.clone());
+            }
+            if shells.len() >= MEMO_MESHES {
+                shells.remove(0);
+            }
+            shells.push((key, made.clone()));
         }
-        shells.push((tol.to_bits(), made.clone()));
         Some(made)
     }
 
