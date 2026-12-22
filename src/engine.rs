@@ -55,7 +55,7 @@ pub struct Evaluation {
 /// One evaluation's live-node membership and published dependency revisions.
 /// Dense IDs use direct indexing; sparse/serialized IDs never determine allocation size.
 /// A live node not yet published has revision 0, just like an absent or disabled source
-/// in the existing cache key. Membership still distinguishes absent IDs for cache cleanup.
+/// in the existing cache key.
 struct RevisionTable {
     dense: Vec<Option<u64>>,
     sparse: BTreeMap<NodeId, u64>,
@@ -1682,7 +1682,8 @@ fn preflight_run(
         | NodeKind::MeshOnBed
         | NodeKind::MeshUnify => (shape(args)?.weight(), 1),
         NodeKind::CurveDivide => {
-            let count = num(args, 1)? as usize + 1;
+            // Saturate: a huge requested count must fail the budget below, not overflow.
+            let count = (num(args, 1)? as usize).saturating_add(1);
             (count, count)
         }
         // Outer and inner copies plus the stitched rim.
@@ -2306,7 +2307,10 @@ pub(crate) fn run(
         | SurfaceMeanCurvature
         | SurfacePrincipalCurvatures
         | SurfacePrincipalLines
+        | SurfaceCurvatureDirections
+        | SurfacePrincipalTrace
         | SurfaceNormalCurvature
+        | SurfaceGeodesic
         | SurfaceUvCondition
         | SurfaceInsertKnot
         | SurfaceTranspose
