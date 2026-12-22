@@ -295,7 +295,18 @@ impl FilePicker {
             && !self.ime_composing
             && !composing_this_frame
             && ctx.input(|input| {
-                input.modifiers == egui::Modifiers::NONE && input.key_pressed(egui::Key::Enter)
+                input.modifiers == egui::Modifiers::NONE
+                    && input.events.iter().any(|event| {
+                        matches!(
+                            event,
+                            egui::Event::Key {
+                                key: egui::Key::Enter,
+                                pressed: true,
+                                repeat: false,
+                                ..
+                            }
+                        )
+                    })
             });
         let return_key = enter.then_some(egui::KeyboardShortcut::new(
             egui::Modifiers::NONE,
@@ -1944,6 +1955,7 @@ mod directory_listing_tests {
             repeat: false,
             modifiers: egui::Modifiers::NONE,
         };
+        let saw_held_enter = std::cell::Cell::new(false);
         let frame = |ctx: &egui::Context, picker: &mut FilePicker, events| {
             let mut event = None;
             let _ = ctx.run(
@@ -1955,7 +1967,22 @@ mod directory_listing_tests {
                     events,
                     ..Default::default()
                 },
-                |ctx| event = event.take().or_else(|| picker.show(ctx)),
+                |ctx| {
+                    saw_held_enter.set(ctx.input(|input| {
+                        input.events.iter().any(|e| {
+                            matches!(
+                                e,
+                                egui::Event::Key {
+                                    key: egui::Key::Enter,
+                                    pressed: true,
+                                    repeat: true,
+                                    ..
+                                }
+                            )
+                        })
+                    }));
+                    event = event.take().or_else(|| picker.show(ctx));
+                },
             );
             event
         };
@@ -1981,6 +2008,26 @@ mod directory_listing_tests {
             )
             .is_none()
         );
+        assert_eq!(picker.filename, "part形");
+        let held = frame(&ctx, &mut picker, vec![enter.clone()]);
+        assert!(
+            saw_held_enter.get(),
+            "egui must recognize a held Enter, not a second fresh press"
+        );
+        assert!(
+            held.is_none(),
+            "held IME Enter must not choose a destination"
+        );
+        assert!(picker.overwrite.is_none());
+        assert!(fs::read_dir(&directory.0).unwrap().next().is_none());
+        let release = egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: Some(egui::Key::Enter),
+            pressed: false,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        assert!(frame(&ctx, &mut picker, vec![release]).is_none());
         assert!(
             matches!(frame(&ctx, &mut picker, vec![enter.clone()]), Some(PickerEvent::Chosen(path)) if path == directory.0.join("part形.stl"))
         );
