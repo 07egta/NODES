@@ -1022,6 +1022,27 @@ fn revolved_line(p: mt::Point3, d: mt::Vector3, o: mt::Point3, axis: mt::Vector3
         let v = q - o;
         v - axis * v.dot(axis)
     };
+    // A genuinely skew generator has no common meridian plane with the
+    // revolution axis, and never crosses that axis. Rotation preserves height,
+    // so use the axial component to recover its parameter instead.
+    let cross = d.cross(axis);
+    let perpendicular = cross.magnitude();
+    let height = d.dot(axis);
+    let origin = p - o;
+    let skew_distance = origin.dot(cross).abs();
+    if height.abs() > 1e-12 && perpendicular > 1e-12 && skew_distance > perpendicular * (1e-10 + origin.magnitude() * (32.0 * f64::EPSILON)) {
+        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        for q in extent {
+            let t = (q - p).dot(axis) / height;
+            lo = lo.min(t);
+            hi = hi.max(t);
+        }
+        if !(lo.is_finite() && hi.is_finite()) {
+            return Err("surface of revolution without extent".into());
+        }
+        let m = (hi - lo) * 0.02 + 1e-6;
+        return Ok(mt::Curve::Line(mt::Line(p + d * (lo - m), p + d * (hi + m))));
+    }
     // The meridian half-plane of the profile.
     let e = {
         let r = radial(p);
