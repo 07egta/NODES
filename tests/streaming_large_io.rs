@@ -152,11 +152,19 @@ fn malformed_and_future_project_never_publish() {
         assert!(persistence::load(&path).is_err());
         assert!(streaming::load_project(&path, budget(64), &never, &quiet).is_err());
     }
-    fs::write(&path, b"{\"schema_version\":2}").unwrap();
-    assert_eq!(
-        streaming::load_project(&path, budget(64), &never, &quiet).unwrap_err(),
-        persistence::load(&path).unwrap_err()
-    );
+    // A future format keeps its version diagnosis even with duplicate members.
+    for future in [
+        b"{\"schema_version\":2}".as_slice(),
+        b"{\"schema_version\":2,\"extra\":1,\"extra\":2}".as_slice(),
+    ] {
+        fs::write(&path, future).unwrap();
+        let expected = persistence::load(&path).unwrap_err();
+        assert!(expected.contains("形式 v2"), "{expected}");
+        assert_eq!(
+            streaming::load_project(&path, budget(64), &never, &quiet).unwrap_err(),
+            expected
+        );
+    }
     fs::write(&path, original).unwrap();
     assert!(streaming::load_project(&path, IoBudget::new(50, 1).unwrap(), &never, &quiet).is_err());
     let stop = Cell::new(false);

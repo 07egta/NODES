@@ -243,18 +243,20 @@ pub fn load_project(
     .map_err(io_error)?;
     check_cancel(cancel).map_err(io_error)?;
     stamp.verify(&file).map_err(io_error)?;
-    // Same duplicate-member guard and typed explanation as the ordinary v1
-    // decoder. Any other syntax error falls through to the decode/version path.
-    super::unique_json::reject_duplicates(&bytes, || {
-        serde_json::from_slice::<Project>(&bytes).map_err(parse_error)
-    })?;
-    check_cancel(cancel).map_err(io_error)?;
     #[derive(Deserialize)]
     struct Header {
         schema_version: u32,
     }
+    // Same duplicate-member guard and typed explanation as the ordinary v1
+    // decoder. Any other syntax error falls through to the decode/version path.
     let mut project = match serde_json::from_slice::<Project>(&bytes) {
-        Ok(project) => project,
+        Ok(project) => {
+            check_schema_version(project.schema_version)?;
+            super::unique_json::reject_duplicates(&bytes, || {
+                serde_json::from_slice::<Project>(&bytes).map_err(parse_error)
+            })?;
+            project
+        }
         Err(error) => {
             notify(progress, Phase::RetryingHeader, 0, Some(stamp.len));
             check_cancel(cancel).map_err(io_error)?;
@@ -263,13 +265,18 @@ pub fn load_project(
             check_cancel(cancel).map_err(io_error)?;
             stamp.verify(&file).map_err(io_error)?;
             if let Ok(header) = header {
+                // A future schema keeps its version error even when the
+                // document also carries duplicate members.
                 check_schema_version(header.schema_version)?;
             }
+            super::unique_json::reject_duplicates(&bytes, || {
+                serde_json::from_slice::<Project>(&bytes).map_err(parse_error)
+            })?;
             return Err(parse_error(error));
         }
     };
+    check_cancel(cancel).map_err(io_error)?;
     stamp.verify(&file).map_err(io_error)?;
-    check_schema_version(project.schema_version)?;
     notify(
         progress,
         Phase::ValidatingProject,
