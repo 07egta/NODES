@@ -123,7 +123,47 @@ impl<P> DisplayByStep for BSplineCurve<P>
 where P: Copy + ConstStepLength + DisplayByStep
 {
     fn fmt(&self, idx: usize, f: &mut Formatter<'_>) -> Result {
-        let (knots, multi) = self.knot_vec().to_single_multi();
+        let (mut knots, mut multi) = self.knot_vec().to_single_multi();
+        let degree = self.degree();
+        let multiplicities_are_valid = |mults: &[usize]| {
+            mults.iter().enumerate().all(|(i, &m)| {
+                (1..=degree + usize::from(i == 0 || i + 1 == mults.len())).contains(&m)
+            })
+        };
+        let exact_fallback = !multiplicities_are_valid(&multi);
+        if exact_fallback {
+            // The geometry helper groups tolerance-near values. When this
+            // merges two distinct interior knots, the sum can exceed the
+            // degree and STEP readers reject the curve. Serialize exact
+            // repeated knots in this case, without changing poles or knots.
+            knots.clear();
+            multi.clear();
+            for &knot in self.knot_vec().as_slice() {
+                if knots.last() == Some(&knot) {
+                    if let Some(count) = multi.last_mut() { *count += 1; }
+                } else {
+                    knots.push(knot);
+                    multi.push(1);
+                }
+            }
+            if !multiplicities_are_valid(&multi) {
+                return Err(std::fmt::Error);
+            }
+        }
+        let knots = if exact_fallback {
+            // Do not lose the recovered distinction through the traditional
+            // shorter exponent format for small STEP values.
+            let values: Vec<_> = knots.iter().map(|&value| {
+                if value != 0. && value.abs() < 1e-2 {
+                    format!("{value:.16E}")
+                } else {
+                    format!("{}", FloatDisplay(value))
+                }
+            }).collect();
+            format!("({})", values.join(", "))
+        } else {
+            format!("{}", SliceDisplay(&knots))
+        };
         let control_points_instances = self
             .control_points()
             .iter()
@@ -135,7 +175,7 @@ where P: Copy + ConstStepLength + DisplayByStep
             degree = self.degree(),
             control_points_list = IndexSliceDisplay((idx + 1..=idx + self.control_points().len() * P::LENGTH).step_by(P::LENGTH)),
 			knot_multiplicities = SliceDisplay(&multi),
-            knots = SliceDisplay(&knots),
+            knots = knots,
             control_points_instances = SliceDisplay(&control_points_instances),
 		))
     }
