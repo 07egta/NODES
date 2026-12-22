@@ -595,8 +595,11 @@ mod tests {
             let small = torus(at, 16.0 * s, 6.0 * s).unwrap();
             let m = measure_mass(&small).unwrap();
             let (volume, area) = (m.volume / s.powi(3), m.area / s.powi(2));
-            assert!((volume / full.volume - 1.0).abs() <= 1e-9, "scale {s:e}: volume {volume} against {}", full.volume);
-            assert!((area / full.area - 1.0).abs() <= 1e-9, "scale {s:e}: area {area} against {}", full.area);
+            // The torus's own far-off vertices are rounded to the offset's f64 spacing
+            // (4.9e-9 of the 0.006 mm tube radius at s=1e-3), so its volume and area differ
+            // from the origin copy's by a few parts in 1e9 before any measuring.
+            assert!((volume / full.volume - 1.0).abs() <= 1e-8, "scale {s:e}: volume {volume} against {}", full.volume);
+            assert!((area / full.area - 1.0).abs() <= 1e-8, "scale {s:e}: area {area} against {}", full.area);
             let want = at + full.centroid * s;
             assert!(m.centroid.dist(want) <= 4.0 * spacing, "scale {s:e}: centre {:?} against {want:?}, spacing {spacing:e}", m.centroid);
         }
