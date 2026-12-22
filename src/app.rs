@@ -1643,7 +1643,7 @@ impl NodesApp {
             self.block_for_oversized_drafts(ctx, DraftIntent::Departure(action));
             return;
         }
-        if self.block_for_changed_drafts(ctx, DraftIntent::Departure(action)) {
+        if self.block_for_changed_drafts(ctx, DraftIntent::Departure(action.clone())) {
             return;
         }
         // Menus, commands and drops can request departure before finish().
