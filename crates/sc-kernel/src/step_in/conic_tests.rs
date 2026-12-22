@@ -445,3 +445,130 @@ fn rooted_ellipse_sheet_preserves_periodic_loop_and_rejects_shared_off_plane_tri
     let err = step_import(&off_plane).unwrap_err().to_string();
     assert!(err.contains("conic trim point is off its basis curve"), "{err}");
 }
+
+#[test]
+fn open_rational_spline_uses_authored_trim_domain_and_sense() {
+    let reversed = include_str!("fixtures/rational-spline-trim-sheet.step");
+    let ascending = reversed
+        .replace("(PARAMETER_VALUE(25.)),(PARAMETER_VALUE(15.)),.F.,.PARAMETER.", "(PARAMETER_VALUE(15.)),(PARAMETER_VALUE(25.)),.T.,.PARAMETER.")
+        .replace("#22=EDGE_CURVE('',#10,#11,#5,.T.);", "#22=EDGE_CURVE('',#10,#11,#5,.F.);");
+    let short_span = reversed
+        .replace("(10.,30.),.UNSPECIFIED.", "(10.,10.000020),.UNSPECIFIED.")
+        .replace("PARAMETER_VALUE(25.)", "PARAMETER_VALUE(10.000015)")
+        .replace("PARAMETER_VALUE(15.)", "PARAMETER_VALUE(10.000005)");
+    let outside = ascending.replace("PARAMETER_VALUE(15.)", "PARAMETER_VALUE(16.)").replace("PARAMETER_VALUE(25.)", "PARAMETER_VALUE(24.)");
+    assert_ne!(ascending, reversed);
+    assert_ne!(short_span, reversed);
+    assert_ne!(outside, ascending);
+    for text in [reversed, ascending.as_str(), short_span.as_str()] {
+        assert_eq!(step_validate(text).unwrap(), 49);
+        let parsed = step_import(text).unwrap();
+        assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+        let [sheet] = parsed.bodies.as_slice() else { panic!("expected one open sheet") };
+        assert!(!sheet.closed);
+        assert_eq!((sheet.body.face_count(), sheet.body.edge_count(), sheet.body.vertex_count()), (1, 4, 4));
+        assert!((measure::measure(&sheet.body).unwrap().area - 80.0 / 11.0).abs() < 1e-8);
+    }
+    assert_eq!(step_validate(&outside).unwrap(), 49);
+    let err = step_import(&outside).unwrap_err().to_string();
+    assert!(err.contains("edge vertices") && err.contains("off their curve"), "{err}");
+}
+
+#[test]
+fn explicit_spline_trim_refuses_distinct_near_knots_but_keeps_exact_knot_cut() {
+    // At the million-millimetre coordinate scale, Truck's knot epsilon can
+    // otherwise preserve the numeric domain at 4-1e-8 but move this curve by
+    // over 0.01 mm. Check both sides, both trim endpoints and domain ends.
+    let input = |start, end| {
+        format!(
+            "{HEAD}#1=CARTESIAN_POINT('',(0.,-1000000.,0.));
+#2=CARTESIAN_POINT('',(3000000.,2000000.,500000.));
+#3=CARTESIAN_POINT('',(5000000.,-3000000.,2000000.));
+#4=CARTESIAN_POINT('',(8000000.,1000000.,1000000.));
+#5=(BOUNDED_CURVE()B_SPLINE_CURVE(2,(#1,#2,#3,#4),.UNSPECIFIED.,.F.,.F.)B_SPLINE_CURVE_WITH_KNOTS((3,1,3),(2.,4.,6.),.UNSPECIFIED.)CURVE()GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE((1.,3.,2.,1.))REPRESENTATION_ITEM(''));
+#6=TRIMMED_CURVE('',#5,(PARAMETER_VALUE({start})),(PARAMETER_VALUE({end})),.T.,.PARAMETER.);
+{TAIL}"
+        )
+    };
+    for (start, end) in
+        [(3.99999999, 5.), (4.00000001, 5.), (3., 3.99999999), (3., 4.00000001), (2.00000001, 5.), (3., 5.99999999), (4.5, 4.50000001)]
+    {
+        let ex = p21::parse(&input(start, end)).unwrap();
+        let cx = Ctx { ex: &ex, len: 1.0, ang: 1.0, tol: 1e-3, snap: 1e-3 };
+        let err = geom::curve(&cx, 6, 0).unwrap_err();
+        assert!(err.contains("too close to a distinct knot"), "{start}..{end}: {err}");
+    }
+    for (start, end) in [(2., 4.), (4., 6.), (2., 6.)] {
+        let ex = p21::parse(&input(start, end)).unwrap();
+        let cx = Ctx { ex: &ex, len: 1.0, ang: 1.0, tol: 1e-3, snap: 1e-3 };
+        let geom::CurveGeo::Nurbs(basis) = geom::curve(&cx, 5, 0).unwrap() else { panic!("rational basis expected") };
+        let geom::CurveGeo::Nurbs(cut) = geom::curve(&cx, 6, 0).unwrap() else { panic!("rational cut expected") };
+        assert_eq!(cut.range_tuple(), (start, end));
+        for i in 0..=8 {
+            let u = start + (end - start) * f64::from(i) / 8.;
+            assert!((cut.subs(u) - basis.subs(u)).magnitude() < 1e-7);
+        }
+    }
+}
+
+// Strictly monotone weighted quadratic on x: endpoint ambiguity cannot
+// explain a sheet continuing beyond declared Cartesian trim points.
+#[test]
+fn authored_cartesian_spline_trim_must_not_ignore_dual_verified_narrow_selectors() {
+    let good_parameter = include_str!("fixtures/spline-valid-parameter.step");
+    let good_points = include_str!("fixtures/spline-valid-point.step");
+    let good_dual = include_str!("fixtures/spline-valid-dual.step");
+    let bad_parameter = include_str!("fixtures/spline-narrow-parameter.step");
+    let bad_dual = include_str!("fixtures/spline-narrow-dual.step");
+    let bad_points = include_str!("fixtures/spline-narrow-point.step");
+    // Invalid secondary values do not override valid point selectors.
+    let mismatched_witness =
+        good_dual.replace("PARAMETER_VALUE(15.)", "PARAMETER_VALUE(16.)").replace("PARAMETER_VALUE(25.)", "PARAMETER_VALUE(24.)");
+    assert_ne!(mismatched_witness, good_dual);
+    for (source, entities) in [(good_parameter, 49), (good_points, 51), (good_dual, 51), (mismatched_witness.as_str(), 51)] {
+        assert_eq!(step_validate(source).unwrap(), entities);
+        let parsed = step_import(source).unwrap();
+        let [sheet] = parsed.bodies.as_slice() else { panic!("expected one open sheet") };
+        assert!(parsed.warnings.is_empty() && !sheet.closed);
+        assert_eq!((sheet.body.face_count(), sheet.body.edge_count(), sheet.body.vertex_count()), (1, 4, 4));
+        assert!((measure::measure(&sheet.body).unwrap().area - 80.0 / 11.0).abs() <= 1e-8);
+    }
+    assert_eq!(step_validate(bad_parameter).unwrap(), 49);
+    assert_eq!(step_validate(bad_dual).unwrap(), 51);
+    assert_eq!(step_validate(bad_points).unwrap(), 51);
+    // A nested typed value is not an authored scalar witness. Retain legacy
+    // handling rather than consulting a nested length measure as a parameter.
+    let nested = bad_dual.replace("PARAMETER_VALUE(16.)", "PARAMETER_VALUE(LENGTH_MEASURE(16.))");
+    assert_ne!(nested, bad_dual);
+    assert_eq!(step_validate(&nested).unwrap(), 51);
+    let parsed = step_import(&nested).unwrap();
+    let [legacy] = parsed.bodies.as_slice() else { panic!("expected unsupported selector fallback") };
+    assert!((measure::measure(&legacy.body).unwrap().area - 80.0 / 11.0).abs() <= 1e-8);
+    let err = step_import(bad_parameter).unwrap_err().to_string();
+    assert!(err.contains("edge vertices") && err.contains("off their curve"), "{err}");
+    // Point-only narrowing is a separate observation; it must not serve as
+    // proof for a general Cartesian inverse or justify overriding its master.
+    match step_import(bad_points) {
+        Ok(parsed) => {
+            let [shape] = parsed.bodies.as_slice() else { panic!("unexpected point-only shape count") };
+            let area = measure::measure(&shape.body).unwrap().area;
+            println!("POINT_ONLY_OBSERVED,{area:.12}");
+        }
+        Err(err) => println!("POINT_ONLY_REFUSED,{err}"),
+    }
+    match step_import(bad_dual) {
+        Ok(parsed) => {
+            let [shape] = parsed.bodies.as_slice() else { panic!("unexpected narrow dual shape count") };
+            let area = measure::measure(&shape.body).unwrap().area;
+            assert!((area - 80.0 / 11.0).abs() <= 1e-8, "unexpected width before explicit trim enforcement: {area}");
+            panic!("verified dual Cartesian selectors ignored: widened to {area:.12} mm^2");
+        }
+        Err(err) => {
+            let text = err.to_string();
+            assert!(
+                (text.contains("edge vertices") && text.contains("off their curve")) || text.contains("outside its declared trim interval"),
+                "{text}"
+            );
+        }
+    }
+}
