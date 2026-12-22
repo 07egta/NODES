@@ -129,6 +129,82 @@ pub fn boundary_surface(u: &[BoundaryCurve], v: &[BoundaryCurve]) -> Result<Body
     })
 }
 
+/// One face over a given control net `net[u][v]` of homogeneous points `(x·w, y·w, z·w, w)`,
+/// bounded by the net's four sides. At most one side may be a single point. Used where the
+/// boundary must be reproduced exactly rather than fitted.
+pub fn sheet_from_net(knots_u: Vec<f64>, knots_v: Vec<f64>, net: Vec<Vec<[f64; 4]>>) -> Result<Body> {
+    let invalid = |m: &str| KernelError::Invalid(format!("boundary surface: {m}"));
+    let columns = net.first().map_or(0, Vec::len);
+    if net.len() < 2
+        || columns < 2
+        || net.iter().any(|r| r.len() != columns)
+        || net.iter().flatten().any(|h| h[3] <= 0.0 || h.iter().any(|x| !x.is_finite()))
+    {
+        return Err(invalid("the control net is not usable"));
+    }
+    let rational = net.iter().flatten().any(|h| (h[3] - 1.0).abs() > 1e-12);
+    let at = |h: [f64; 4]| mt::Point3::new(h[0] / h[3], h[1] / h[3], h[2] / h[3]);
+    let h4 = |h: [f64; 4]| mt::Vector4::new(h[0], h[1], h[2], h[3]);
+    let (uk, vk) = (mt::KnotVec::from(knots_u), mt::KnotVec::from(knots_v));
+    let curve = |pts: Vec<[f64; 4]>, knots: &mt::KnotVec| -> Result<mt::Curve> {
+        let fail = |e: String| invalid(&e);
+        Ok(if rational {
+            let inner = mt::BSplineCurve::try_new(knots.clone(), pts.into_iter().map(h4).collect()).map_err(|e| fail(e.to_string()))?;
+            mt::Curve::NurbsCurve(mt::NurbsCurve::new(inner))
+        } else {
+            mt::Curve::BSplineCurve(mt::BSplineCurve::try_new(knots.clone(), pts.into_iter().map(at).collect()).map_err(|e| fail(e.to_string()))?)
+        })
+    };
+    guard("boundary surface", || {
+        let surface = if rational {
+            let ctrl = net.iter().map(|r| r.iter().copied().map(h4).collect()).collect();
+            let inner = mt::BSplineSurface::try_new((uk.clone(), vk.clone()), ctrl).map_err(|e| invalid(&e.to_string()))?;
+            mt::Surface::NurbsSurface(mt::NurbsSurface::new(inner))
+        } else {
+            let ctrl = net.iter().map(|r| r.iter().copied().map(at).collect()).collect();
+            mt::Surface::BSplineSurface(mt::BSplineSurface::try_new((uk.clone(), vk.clone()), ctrl).map_err(|e| invalid(&e.to_string()))?)
+        };
+        let (Some(first), Some(last)) = (net.first(), net.last()) else { return Err(invalid("control net")) };
+        let column = |end: bool| -> Vec<[f64; 4]> { net.iter().filter_map(|r| if end { r.last() } else { r.first() }.copied()).collect() };
+        // bottom, right, top, left
+        let sides = [column(false), last.clone(), column(true), first.clone()];
+        let (Some(a), Some(b)) = (sides[0].first(), sides[0].last()) else { return Err(invalid("control net")) };
+        let (Some(c), Some(d)) = (sides[2].last(), sides[2].first()) else { return Err(invalid("control net")) };
+        let corners = [at(*a), at(*b), at(*c), at(*d)].map(from_p3);
+        let size = corners.iter().map(|p| p.dist(corners[0])).fold(1.0, f64::max);
+        let mut verts: Vec<mt::Vertex> = Vec::with_capacity(4);
+        for p in corners {
+            let same = verts.iter().find(|v| from_p3(v.point()).dist(p) <= size * 1e-9).cloned();
+            verts.push(same.unwrap_or_else(|| mt::Vertex::new(p3(p))));
+        }
+        let (Some(v00), Some(v10), Some(v11), Some(v01)) = (verts.first(), verts.get(1), verts.get(2), verts.get(3)) else {
+            return Err(invalid("corners"));
+        };
+        let collapsed = sides.iter().map(|s| {
+            let Some(start) = s.first().map(|h| from_p3(at(*h))) else { return true };
+            s.iter().all(|h| from_p3(at(*h)).dist(start) <= size * 1e-9)
+        });
+        let ends = [(v00, v10, &uk, false), (v10, v11, &vk, false), (v01, v11, &uk, true), (v00, v01, &vk, true)];
+        let mut wire: Vec<mt::Edge> = Vec::new();
+        let mut shrunk = 0;
+        for ((pts, point), (from, to, knots, backwards)) in sides.iter().cloned().zip(collapsed).zip(ends) {
+            if point {
+                shrunk += 1;
+                continue;
+            }
+            let edge = mt::Edge::new(from, to, curve(pts, knots)?);
+            wire.push(if backwards { edge.inverse() } else { edge });
+        }
+        if shrunk > 1 {
+            return Err(invalid("more than one side is a single point"));
+        }
+        let face = mt::Face::try_new(vec![wire.into()], surface).map_err(|e| invalid(&e.to_string()))?;
+        let mut rec = Rebuild::default();
+        rec.made(&face, Vec::new());
+        crate::surfaces::body_of(vec![face], &[], &rec)
+    })
+}
+
 /// `made` (a boundary surface) sewn into `target` along the edges they share: one body, a solid
 /// when it closes the gap. Refused when they share no edge.
 pub fn boundary_join(target: &Body, made: &Body) -> Result<Body> {

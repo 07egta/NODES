@@ -1009,7 +1009,114 @@ fn planar_boundary_holes_islands_order_and_orientation() {
         &[[0., 0., 0.], [1., 0., 0.], [1., 1., 1.], [0., 1., 0.]],
         true,
     );
-    assert!(run_list(K::BoundarySurfaces, &[&[bent]], &|| false).is_err());
+    // A non-planar loop is patched instead of refused.
+    let (faces, error) =
+        nodes::gh_curve_surface::boundary_surfaces_with_error(&[bent], &|| false).unwrap();
+    assert_eq!(faces.len(), 1);
+    assert!(error <= 1e-10, "{error}");
+}
+
+fn exact_curve(g: nodes::curve_geometry::CurveGeometry) -> Value {
+    Value::Curve(Arc::new(Curve {
+        points: g.preview(64, &|| false).unwrap(),
+        closed: g.closed().unwrap(),
+        geometry: Some(g),
+    }))
+}
+
+fn preview_vertices(value: &Value) -> Vec<[f64; 3]> {
+    let Value::Brep(b) = value else {
+        panic!("expected brep")
+    };
+    let mesh = b.preview();
+    assert!(!mesh.triangles.is_empty());
+    mesh.vertices.clone()
+}
+
+#[test]
+fn boundary_surfaces_coons_from_open_sides_is_exact() {
+    use nodes::gh_curve_surface::boundary_surfaces_with_error as build;
+    // Four lines on z = x*y, given out of order and direction.
+    let sides = [
+        poly(&[[0., 0., 0.], [1., 0., 0.]], false),
+        poly(&[[0., 1., 0.], [1., 1., 1.]], false),
+        poly(&[[1., 1., 1.], [1., 0., 0.]], false),
+        poly(&[[0., 1., 0.], [0., 0., 0.]], false),
+    ];
+    let (out, error) = build(&sides, &|| false).unwrap();
+    assert_eq!(out.len(), 1);
+    assert!(error <= 1e-10, "{error}");
+    for p in preview_vertices(&out[0]) {
+        assert!((p[2] - p[0] * p[1]).abs() < 1e-6, "{p:?}");
+    }
+    // A rational quarter circle with lines: a quarter cylinder-like ruled face,
+    // and three sides.
+    let arc = |z: f64| {
+        exact_curve(
+            nodes::curve_geometry::CurveGeometry::arc(
+                [0., 0., z],
+                [2., 0., 0.],
+                [0., 2., 0.],
+                0.,
+                std::f64::consts::FRAC_PI_2,
+            )
+            .unwrap(),
+        )
+    };
+    let wall = [
+        arc(0.),
+        poly(&[[0., 2., 0.], [0., 2., 3.]], false),
+        arc(3.),
+        poly(&[[2., 0., 3.], [2., 0., 0.]], false),
+    ];
+    let (out, error) = build(&wall, &|| false).unwrap();
+    assert!(error <= 1e-10, "{error}");
+    for p in preview_vertices(&out[0]) {
+        assert!((p[0].hypot(p[1]) - 2.).abs() < 1e-6, "{p:?}");
+    }
+    let three = [
+        arc(0.),
+        poly(&[[0., 2., 0.], [0., 0., 2.]], false),
+        poly(&[[0., 0., 2.], [2., 0., 0.]], false),
+    ];
+    let (out, error) = build(&three, &|| false).unwrap();
+    assert_eq!(out.len(), 1);
+    assert!(error <= 1e-10, "{error}");
+    // Five sides are grouped into four without moving the boundary.
+    let p = [
+        [0., 0., 0.],
+        [2., 0., 0.],
+        [3., 1., 1.],
+        [1., 2., 0.],
+        [-1., 1., 0.],
+    ];
+    let five: Vec<Value> = (0..5)
+        .map(|i| poly(&[p[i], p[(i + 1) % 5]], false))
+        .collect();
+    let (out, error) = build(&five, &|| false).unwrap();
+    assert_eq!(out.len(), 1);
+    assert!(error <= 1e-10, "{error}");
+    assert!(build(&five[..3], &|| false).is_err());
+    assert!(build(&five, &|| true).is_err());
+}
+
+#[test]
+fn boundary_surfaces_curved_planar_loops_keep_holes() {
+    let circle = |r: f64| {
+        exact_curve(
+            nodes::curve_geometry::CurveGeometry::circle([0., 0., 4.], [0., 0., 1.], r).unwrap(),
+        )
+    };
+    let out = run_list(K::BoundarySurfaces, &[&[circle(1.), circle(2.)]], &|| false).unwrap();
+    assert_eq!(out.len(), 1);
+    let area = boundary_preview_area(&out[0]);
+    let exact = 3. * std::f64::consts::PI;
+    assert!((area - exact).abs() < 0.02 * exact, "{area}");
+    assert!(
+        preview_vertices(&out[0])
+            .iter()
+            .all(|p| (p[2] - 4.).abs() < 1e-9)
+    );
 }
 
 #[test]

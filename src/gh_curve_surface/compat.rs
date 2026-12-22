@@ -238,7 +238,8 @@ fn inside(p: Vec2, ring: &[Vec2]) -> bool {
     inside
 }
 
-pub(super) fn boundary(list: &[Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>> {
+/// Coplanar closed polygons: outer loops, holes and islands.
+pub(super) fn polygons(list: &[Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>> {
     if !(1..=MAX_SECTIONS).contains(&list.len()) {
         return Err("閉じた境界を1〜64本指定してください。".into());
     }
@@ -284,6 +285,31 @@ pub(super) fn boundary(list: &[Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
             return Err("境界が同一平面上にありません。非平面境界は未対応です。".into());
         }
     }
+    check_rings(&rings, stop)?;
+    let local: Vec<Vec<Vec2>> = rings
+        .iter()
+        .map(|ring| ring.iter().map(|p| plane.to_local(kb::v3(*p))).collect())
+        .collect();
+    let loops: Vec<Loop2> = local
+        .iter()
+        .map(|ring| Loop2 {
+            segs: (0..ring.len())
+                .map(|i| Seg2::Line {
+                    a: ring[i],
+                    b: ring[(i + 1) % ring.len()],
+                })
+                .collect(),
+        })
+        .collect();
+    nest(&plane, &local, &loops, stop)
+}
+
+/// Rings may not cross or touch themselves or each other.
+pub(super) fn check_rings(rings: &[Vec<P>], stop: &dyn Fn() -> bool) -> R<()> {
+    let total: usize = rings.iter().map(Vec::len).sum();
+    if total.saturating_mul(total) > MAX_PAIRS * 2 {
+        return Err("境界の交差候補が多すぎます。".into());
+    }
     // Reject touching or intersecting rings, and self-intersections before
     // creating any B-rep. Adjacent edges may meet only at their shared vertex.
     let mut edges = Vec::with_capacity(total);
@@ -311,21 +337,16 @@ pub(super) fn boundary(list: &[Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
             }
         }
     }
-    let local: Vec<Vec<Vec2>> = rings
-        .iter()
-        .map(|ring| ring.iter().map(|p| plane.to_local(kb::v3(*p))).collect())
-        .collect();
-    let loops: Vec<Loop2> = local
-        .iter()
-        .map(|ring| Loop2 {
-            segs: (0..ring.len())
-                .map(|i| Seg2::Line {
-                    a: ring[i],
-                    b: ring[(i + 1) % ring.len()],
-                })
-                .collect(),
-        })
-        .collect();
+    Ok(())
+}
+
+/// Build one trimmed planar face per outer loop, by containment parity.
+pub(super) fn nest(
+    plane: &solidcraft_geom::Plane,
+    local: &[Vec<Vec2>],
+    loops: &[Loop2],
+    stop: &dyn Fn() -> bool,
+) -> R<Vec<Value>> {
     let area: Vec<f64> = loops.iter().map(|lp| lp.signed_area().abs()).collect();
     if area
         .iter()
@@ -365,7 +386,7 @@ pub(super) fn boundary(list: &[Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
                 .collect(),
         };
         let body = kb::kernel("境界曲面", stop, || {
-            solidcraft_kernel::patch_region(&plane, &region)
+            solidcraft_kernel::patch_region(plane, &region)
         })?;
         result.push(Value::Brep(Arc::new(kb::brep(body, stop)?)));
     }
