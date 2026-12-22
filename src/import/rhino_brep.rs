@@ -550,7 +550,12 @@ fn nurbs_surface(nurbs: &NurbsSurface) -> Result<PortableSurface, String> {
                         return Err("NURBS 面の有理重みが正の有限値ではありません".into());
                     }
                     let point = point.get();
-                    out.push([point.x * weight, point.y * weight, point.z * weight, weight]);
+                    let homogeneous_point =
+                        [point.x * weight, point.y * weight, point.z * weight, weight];
+                    if !homogeneous_point.iter().all(|value| value.is_finite()) {
+                        return Err("NURBS 面の有理制御点が有限ではありません".into());
+                    }
+                    out.push(homogeneous_point);
                 }
                 homogeneous.push(out);
             }
@@ -812,7 +817,12 @@ fn nurbs_curve(nurbs: &NurbsCurve) -> Result<PortableCurve, String> {
                     return Err("NURBS 稜線の有理重みが正の有限値ではありません".into());
                 }
                 let point = point.get();
-                homogeneous.push([point.x * weight, point.y * weight, point.z * weight, weight]);
+                let homogeneous_point =
+                    [point.x * weight, point.y * weight, point.z * weight, weight];
+                if !homogeneous_point.iter().all(|value| value.is_finite()) {
+                    return Err("NURBS 稜線の有理制御点が有限ではありません".into());
+                }
+                homogeneous.push(homogeneous_point);
             }
             Ok(PortableCurve::RationalSpline { knots, homogeneous })
         }
@@ -1629,6 +1639,41 @@ mod tests {
         let error = trimmed_line(&ir.model, &edge, &line, [0.0, 1.0e308])
             .expect_err("an overflowing trimmed line must be refused");
         assert!(error.contains("評価できません"), "{error}");
+    }
+
+    #[test]
+    fn rational_nurbs_control_products_must_stay_finite() {
+        use cadmpeg_ir::geometry::nurbs::NurbsPoles3;
+
+        let pole = |x: f64| WeightedPole3 {
+            point: finite_point([x, 0.0, 0.0]),
+            weight: NonZeroReal::new(1.0e10).expect("weight"),
+        };
+        let line = NurbsCurve::new(
+            1,
+            vec![0.0, 0.0, 1.0, 1.0],
+            NurbsPoles3::Rational {
+                points: vec![pole(1.0e300), pole(1.0e300)],
+            },
+            false,
+        )
+        .expect("degree-1 rational line");
+        let error = nurbs_curve(&line)
+            .expect_err("overflowing rational line control points must be refused");
+        assert!(error.contains("有限"), "{error}");
+
+        let sheet = NurbsSurface::new(
+            NurbsSurfaceAxis::new(1, vec![0.0, 0.0, 1.0, 1.0], false),
+            NurbsSurfaceAxis::new(1, vec![0.0, 0.0, 1.0, 1.0], false),
+            NurbsPoleGrid::Rational {
+                rows: vec![vec![pole(1.0e300), pole(0.0)], vec![pole(0.0), pole(0.0)]],
+            },
+            false,
+        )
+        .expect("degree-1 rational sheet");
+        let error = nurbs_surface(&sheet)
+            .expect_err("overflowing rational surface control points must be refused");
+        assert!(error.contains("有限"), "{error}");
     }
 
     #[test]
