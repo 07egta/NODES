@@ -1101,6 +1101,32 @@ impl<'a> SurfaceIntersection<'a> {
         }
         Some((guesses, normals, p))
     }
+
+    /// Whether this edge really is the intersection of its two surfaces: solved at nine
+    /// parameters, with every point close to the stored curve and the surfaces meeting at a
+    /// clear angle. A seam, where both sides are the same surface, has no such direction and is
+    /// refused, so the stored curve stays the answer there.
+    pub fn sound(&self) -> bool {
+        let [a, b] = self.range;
+        let never = || false;
+        let mut work = Work { evaluations: 0, limit: 200_000, stop: &never };
+        for k in 0..=8 {
+            let t = a + (b - a) * f64::from(k) / 8.0;
+            let Some([start, _, along, _]) = (self.leader)(t) else {
+                return false;
+            };
+            let Some((_, normals, p)) = self.solve(start, along, None, &mut work) else {
+                return false;
+            };
+            if !(len(cross(normals[0], normals[1])) > 0.2) {
+                return false;
+            }
+            if (0..3).any(|d| (p[d] - start[d]).abs() > 1e-4 * self.size) {
+                return false;
+            }
+        }
+        true
+    }
 }
 
 impl TrimCurve for SurfaceIntersection<'_> {
@@ -1127,10 +1153,24 @@ impl TrimCurve for SurfaceIntersection<'_> {
                 break;
             }
         }
-        let (guesses, normals, p) = solved?;
+        let Some((guesses, normals, p)) = solved else {
+            // The two surfaces do not determine this point; the stored curve is the answer.
+            return Some((start, step_along));
+        };
         self.last.set(Some(guesses));
         let d = cross(normals[0], normals[1]);
-        let speed = (dot(along, step_along) - dot(sub(p, start), bend)) / dot(d, along);
+        let dl = len(d);
+        let den = dot(d, along);
+        // A seam, or two surfaces that touch at a shallow angle, leaves no intersection
+        // direction: dividing by it would turn rounding into a huge tangent, so the stored
+        // curve stays the answer.
+        if !(dl > 0.2) || !(den.abs() > 1e-3 * dl * al) {
+            return Some((start, step_along));
+        }
+        let speed = (dot(along, step_along) - dot(sub(p, start), bend)) / den;
+        if !speed.is_finite() {
+            return Some((start, step_along));
+        }
         Some((p, [d[0] * speed, d[1] * speed, d[2] * speed]))
     }
 }
