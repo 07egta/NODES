@@ -1244,7 +1244,9 @@ impl Viewport {
             && let Some(pointer) = cube.interact_pointer_pos()
             && let Some(look) = orientation::hit(area, self.camera(rect), pointer)
         {
+            let framed = self.framed_bounds();
             (self.yaw, self.pitch) = orientation::angles(look);
+            self.preserve_framing(framed);
             self.auto_rotate = false;
             self.projected = None;
         }
@@ -4810,6 +4812,82 @@ mod box_select_gesture_tests {
             orientation::region(fixture.view.test_viewport_rect().unwrap()),
             Some(area)
         );
+    }
+
+    #[test]
+    fn orientation_cube_keeps_an_already_framed_long_model_in_view() {
+        let mut fixture = BoxGestureFixture::new();
+        let no = egui::Modifiers::NONE;
+        let ends = [[0.0, -150.0, 0.0], [0.0, 150.0, 0.0]];
+        fixture.items = vec![
+            PreviewItem {
+                node_id: POINT_NODE,
+                tree: Tree::single(Value::Point([4.0, 0.0, 4.0])),
+                selected: false,
+            },
+            PreviewItem {
+                node_id: CURVE_NODE,
+                tree: Tree::single(Value::Curve(Arc::new(Curve {
+                    points: ends.to_vec(),
+                    closed: false,
+                    geometry: None,
+                }))),
+                selected: false,
+            },
+        ];
+        fixture.view.set_view("front");
+        fixture.view.show_orientation_cube = true;
+        fixture.view.span = 24.0;
+        fixture.view.target = [0.0; 3];
+        fixture.frame(no, vec![]);
+        let rect = fixture.view.test_viewport_rect().unwrap();
+        let corner = orientation::region(rect).unwrap().center() + Vec2::new(14.0, -14.0);
+        let generation = fixture.view.generation;
+        assert!(fixture.view.framed_bounds().is_some(), "front view premise");
+        assert!(
+            ends.iter()
+                .all(|&point| rect.contains(fixture.view.test_project(point).unwrap()))
+        );
+
+        fixture.press(corner, no);
+        fixture.release(corner, no);
+        assert!((fixture.view.yaw + FRAC_PI_4).abs() < 1e-12);
+        assert!((fixture.view.pitch - (1_f64 / 2_f64.sqrt()).atan()).abs() < 1e-12);
+        assert_eq!(fixture.view.generation, generation);
+        assert_eq!(fixture.view.target, [0.0; 3]);
+        assert!(fixture.picked.is_none());
+        assert!(
+            ends.iter()
+                .all(|&point| rect.contains(fixture.view.test_project(point).unwrap())),
+            "the orientation cube clipped an already-framed long model: span={}",
+            fixture.view.span
+        );
+    }
+
+    #[test]
+    fn orientation_cube_does_not_refit_an_intentional_close_up() {
+        let mut fixture = BoxGestureFixture::new();
+        let no = egui::Modifiers::NONE;
+        fixture.view.set_view("front");
+        fixture.view.show_orientation_cube = true;
+        fixture.view.span = 2.0;
+        fixture.view.target = [1.0, 0.0, 0.5];
+        fixture.frame(no, vec![]);
+        assert!(fixture.view.framed_bounds().is_none(), "close-up premise");
+        let rect = fixture.view.test_viewport_rect().unwrap();
+        let corner = orientation::region(rect).unwrap().center() + Vec2::new(14.0, -14.0);
+        let span = fixture.view.span.to_bits();
+        let target = fixture.view.target.map(f64::to_bits);
+        let generation = fixture.view.generation;
+
+        fixture.press(corner, no);
+        fixture.release(corner, no);
+        assert!((fixture.view.yaw + FRAC_PI_4).abs() < 1e-12);
+        assert!((fixture.view.pitch - (1_f64 / 2_f64.sqrt()).atan()).abs() < 1e-12);
+        assert_eq!(fixture.view.span.to_bits(), span);
+        assert_eq!(fixture.view.target.map(f64::to_bits), target);
+        assert_eq!(fixture.view.generation, generation);
+        assert!(fixture.picked.is_none());
     }
 
     #[test]
