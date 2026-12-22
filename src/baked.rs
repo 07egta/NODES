@@ -228,6 +228,13 @@ fn preview_within_limits(preview: &Mesh) -> bool {
                 && p.iter()
                     .all(|coordinate| coordinate.abs() <= kb::limits::MAX_COORDINATE)
         })
+        // Every index must be in range before the reader's volume/bounds pass
+        // indexes the vertices directly.
+        && preview
+            .triangles
+            .iter()
+            .flatten()
+            .all(|&id| (id as usize) < preview.vertices.len())
 }
 
 /// The same checks the reader applies, so a preview that would be dropped on
@@ -414,7 +421,14 @@ fn decode_item(
                 // The preview is a display-only cache. A preview that no longer
                 // matches the exact body must never stop a project from opening:
                 // keep the body and report the drop to the caller.
-                if !body.native_is_closed() {
+                let indices_valid = preview
+                    .triangles
+                    .iter()
+                    .flatten()
+                    .all(|&id| (id as usize) < preview.vertices.len());
+                if !indices_valid {
+                    notices.push(preview_dropped_notice("三角形の頂点番号が範囲外です"));
+                } else if !body.native_is_closed() {
                     notices.push(preview_dropped_notice(
                         "回復した表示メッシュには閉じた B-rep が必要です",
                     ));
@@ -982,6 +996,23 @@ mod tests {
         assert_eq!(notices.len(), 1);
         assert!(notices[0].contains("表示用プレビュー"), "{notices:?}");
         assert!(notices[0].contains("形状データは保持"), "{notices:?}");
+
+        // Out-of-range triangle indices are dropped before the reader indexes
+        // the vertex list, so a corrupt preview cannot panic the load.
+        let mut out_of_range = data.clone();
+        out_of_range["branches"][0]["items"][0]["recovered_preview"] = serde_json::json!({
+            "vertices": [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]],
+            "triangles": [[0, 1, 3]]
+        });
+        let mut notices = Vec::new();
+        let decoded = decode_tree_noticing(&out_of_range, &|| false, &mut notices).unwrap();
+        let mut items = decoded.branches.values().flatten();
+        let Some(Value::Brep(body)) = items.next() else {
+            panic!("expected brep");
+        };
+        assert!(items.next().is_none());
+        assert!(!body.uses_recovered_preview());
+        assert_eq!(notices.len(), 1, "{notices:?}");
     }
 
     // The recovered Boolean fallback fixture used by the persistence tests.
