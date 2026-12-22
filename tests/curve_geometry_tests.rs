@@ -1111,6 +1111,153 @@ mod curve_tween_identity {
     }
 }
 
+// Hostile-input regressions: degenerate, tiny, huge and non-finite inputs must
+// return Ok or Err and never panic or hang.
+#[test]
+fn hostile_inputs_never_panic_bh_geom() {
+    use nodes::subd::Cage;
+    let no = &|| false;
+    let nan = f64::NAN;
+    let inf = f64::INFINITY;
+    let tau = std::f64::consts::TAU;
+
+    // Tiny radius arcs used to be rejected because cross(x, y) underflowed to zero.
+    let tiny = CurveGeometry::arc([0.; 3], [1e-170, 0., 0.], [0., 1e-170, 0.], 0., 1.).unwrap();
+    // Adaptive quadrature: a relative error near 3e-13 is expected, not round-off only.
+    close(tiny.length_value(no).unwrap(), 1e-170, 1e-182);
+    let _ = CurveGeometry::arc([0.; 3], [1e-310, 0., 0.], [0., 1e-310, 0.], 0., 1.)
+        .map(|c| c.point(0.5));
+    let _ =
+        CurveGeometry::arc([0.; 3], [1., 0., 0.], [0., 1., 0.], 0., 1e-300).map(|c| c.point(0.5));
+    let _ = CurveGeometry::arc([0.; 3], [1., 0., 0.], [1., 1e-9, 0.], 0., 1.).map(|c| c.point(1.));
+    assert!(CurveGeometry::arc([0.; 3], [1., 0., 0.], [2., 0., 0.], 0., 1.).is_err());
+    assert!(CurveGeometry::arc([0.; 3], [0.; 3], [0., 1., 0.], 0., 1.).is_err());
+    let _ = CurveGeometry::arc([0.; 3], [1., 0., 0.], [0., 1., 0.], 1e300, PI_HALF())
+        .map(|c| c.point(1.));
+    let _ = CurveGeometry::arc([0.; 3], [1., 0., 0.], [0., 1., 0.], -1e300, tau)
+        .map(|c| c.preview(64, no));
+    let _ = CurveGeometry::arc([1e9; 3], [1., 0., 0.], [0., 1., 0.], 0., 1e-9)
+        .map(|c| c.length_table(no));
+    let _ = CurveGeometry::arc([0.; 3], [1., 0., 0.], [0., 1., 0.], 0., f64::NAN);
+
+    // Huge coordinates used to overflow the area product and reject valid triangles.
+    let huge =
+        CurveGeometry::through_three([0.; 3], [1e160, 0., 0.], [0., 1e160, 0.], false).unwrap();
+    near(huge.point(0.).unwrap(), [0.; 3], 1e146);
+    near(huge.point(1.).unwrap(), [0., 1e160, 0.], 1e146);
+    let _ = CurveGeometry::through_three([0.; 3], [1e100, 0., 0.], [0., 1e100, 0.], true)
+        .map(|c| c.length_value(no));
+    // The arc must run a -> b -> c at every scale, on whichever side b lies.
+    for r in [1e-160, 1., 1e160] {
+        for deg in [[40_f64, 100.], [100., 40.], [170., 300.], [300., 170.]] {
+            let at = |d: f64| [r * d.to_radians().cos(), r * d.to_radians().sin(), 0.];
+            let (b, c) = (at(deg[0]), at(deg[1]));
+            let arc = CurveGeometry::through_three(at(0.), b, c, false).unwrap();
+            near(arc.point(0.).unwrap(), at(0.), 1e-11 * r);
+            near(arc.point(1.).unwrap(), c, 1e-11 * r);
+            let miss = (0..=4096)
+                .map(|i| cg::norm(cg::sub(arc.point(i as f64 / 4096.).unwrap(), b)) / r)
+                .fold(f64::INFINITY, f64::min);
+            assert!(miss < 2e-3, "r={r:e} {deg:?}: passes {miss:e} from b");
+        }
+    }
+    let tiny3 =
+        CurveGeometry::through_three([0.; 3], [1e-170, 0., 0.], [0., 1e-170, 0.], true).unwrap();
+    assert!(tiny3.length_value(no).unwrap() > 0.);
+    assert!(CurveGeometry::through_three([0.; 3], [1., 0., 0.], [2., 0., 0.], false).is_err());
+    assert!(CurveGeometry::through_three([0.; 3], [0.; 3], [1., 0., 0.], false).is_err());
+    let _ = CurveGeometry::through_three([nan, 0., 0.], [1., 0., 0.], [0., 1., 0.], false);
+    let _ = CurveGeometry::through_three([0.; 3], [inf, 0., 0.], [0., 1., 0.], false);
+
+    // Circles and helices at extreme scale and parameters.
+    for r in [1e-310, 1e-170, 1e150, 1e300] {
+        let _ = CurveGeometry::circle([0.; 3], [0., 0., 1.], r).map(|c| c.length_table(no));
+    }
+    let _ = CurveGeometry::circle([0.; 3], [1e-300, 0., 0.], 1.).map(|c| c.point(0.25));
+    let _ = CurveGeometry::helix([0.; 3], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.], 100., -1.)
+        .map(|c| c.preview(512, no));
+    let _ = CurveGeometry::helix(
+        [0.; 3],
+        [1., 0., 0.],
+        [0., 1., 0.],
+        [0., 0., 1.],
+        1e-300,
+        0.,
+    )
+    .map(|c| c.length_value(no));
+    let _ = CurveGeometry::helix([0.; 3], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.], 2., 0.)
+        .map(|c| c.point(nan));
+    let _ = CurveGeometry::helix(
+        [0.; 3],
+        [1e-150, 0., 0.],
+        [0., 1e-150, 0.],
+        [0., 0., 1.],
+        5.,
+        100.,
+    )
+    .map(|c| c.length_table(no));
+
+    // NURBS constructors and evaluation with hostile values.
+    assert!(NurbsCurve::bezier(vec![]).is_err());
+    let _ = NurbsCurve::polyline(vec![[0.; 3]; 4], true);
+    let _ = NurbsCurve::polyline(vec![[0.; 3]], false);
+    let _ = NurbsCurve::interpolate(&[[0.; 3], [0.; 3], [0.; 3], [1., 0., 0.]], 3, no);
+    let _ = NurbsCurve::uniform(vec![[0.; 3], [1., 0., 0.], [0., 1., 0.]], 2, true);
+    let _ = NurbsCurve::new(
+        1,
+        vec![[0.; 3], [1., 0., 0.]],
+        vec![1e300, 1e-300],
+        vec![0., 0., 1., 1.],
+    );
+    let _ = NurbsCurve::new(
+        1,
+        vec![[0.; 3], [1., 0., 0.]],
+        vec![1., 1.],
+        vec![0., 0., 0., 0.],
+    );
+    let line = CurveGeometry::nurbs(NurbsCurve::bezier(vec![[0.; 3], [1., 0., 0.]]).unwrap());
+    assert!(line.point(nan).is_err());
+    assert!(line.point(inf).is_err());
+    assert!(line.preview(0, no).is_err());
+    assert!(line.preview(usize::MAX, no).is_err());
+    let _ = line.preview(4096, &|| true);
+    assert!(line.subcurve(0.5, 0.5).is_err());
+    assert!(line.subcurve(nan, 0.5).is_err());
+    let _ = line.unit_domain();
+    let _ = line.closest_parameter([nan, 0., 0.], no);
+    let _ = line.closest_parameter([inf, 0., 0.], no);
+    let _ = CurveGeometry::nurbs(NurbsCurve::bezier(vec![[0.; 3], [1e-300, 0., 0.]]).unwrap())
+        .length_table(no);
+    let _ = CurveGeometry::nurbs(NurbsCurve::bezier(vec![[0.; 3], [1e300, 0., 0.]]).unwrap())
+        .length_table(no);
+    let _ = NurbsCurve::bezier(vec![[0.; 3], [1., 0., 0.]])
+        .unwrap()
+        .insert_knot(nan);
+    let _ = line.affine(|_| [nan, 0., 0.]);
+
+    // SubD primitives and edits.
+    let _ = Cage::box_cage(1e300, 1., 1., no);
+    let _ = Cage::box_cage(nan, 1., 1., no);
+    let _ = Cage::cylinder_cage(1., 1., 4, 4, -0.9499, no);
+    let _ = Cage::cylinder_cage(1., 1., 4, 4, 10., no);
+    let _ = Cage::plane_cage(1., 1., 1, 1, no).and_then(|c| c.subdivide(no));
+    let _ = Cage::box_cage(1., 1., 1., no).and_then(|c| c.extrude_face(1, 0., no));
+    let _ = Cage::box_cage(1., 1., 1., no).and_then(|c| c.extrude_face(1, nan, no));
+    let _ = Cage::box_cage(1., 1., 1., no).and_then(|c| c.extrude_face(99, 1., no));
+    let _ = Cage::box_cage(1., 1., 1., no).and_then(|c| c.extrude_face(0, 1e300, no));
+    let _ = Cage::box_cage(1., 1., 1., no).and_then(|c| c.crease(&[], no));
+    let _ = Cage::box_cage(1., 1., 1., no).and_then(|c| c.crease(&[9999], no));
+    let _ = Cage::box_cage(1., 1., 1., no).and_then(|c| c.semi_sharp_crease(&[0], nan, no));
+    let _ = Cage::box_cage(1., 1., 1., no).and_then(|c| c.semi_sharp_crease(&[0], inf, no));
+    let _ = Cage::quadball_cage(1e-8, 2, no).and_then(|c| c.to_brep(true, no));
+    let _ = Cage::box_cage(1., 1., 1., no).and_then(|c| c.refine_faces(&[7], no));
+}
+
+#[allow(non_snake_case)]
+fn PI_HALF() -> f64 {
+    std::f64::consts::FRAC_PI_2
+}
+
 #[test]
 fn curve_split_at_crossings_preserves_exact_rational_spans() {
     let source = val(CurveGeometry::nurbs(

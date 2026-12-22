@@ -826,7 +826,13 @@ impl StlExportUi {
         );
         ui.horizontal_wrapped(|ui| {
             ui.label("単位");
-            ui.label(RichText::new("mm で書き出します").strong());
+            let unit_label =
+                if matches!(self.options.format, OutputFormat::Gltf | OutputFormat::Glb) {
+                    "作業単位: mm / ファイル内: m（Y-up）"
+                } else {
+                    "mm で書き出します"
+                };
+            ui.label(RichText::new(unit_label).strong());
             ui.label("倍率");
             ui.add(
                 egui::DragValue::new(&mut self.options.scale)
@@ -853,9 +859,14 @@ impl StlExportUi {
                 );
             }
         });
-        ui.label(theme::small(
-            "STL には単位が書かれないため、スライサーは mm と見なします。cm のデータなら ×10、inch なら ×25.4 を押してください。",
-        ));
+        if matches!(
+            self.options.format,
+            OutputFormat::StlAscii | OutputFormat::StlBinary
+        ) {
+            ui.label(theme::small(
+                "STL には単位が書かれないため、スライサーは mm と見なします。cm のデータなら ×10、inch なら ×25.4 を押してください。",
+            ));
+        }
         ui.horizontal_wrapped(|ui| {
             ui.label("印刷できる最大の大きさ");
             ui.add(
@@ -1020,6 +1031,64 @@ mod tests {
     }
 
     #[test]
+    fn export_placement_draws_units_for_selected_file_format() {
+        fn collect(shape: &egui::Shape, labels: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => labels.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect(shape, labels);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        for format in [OutputFormat::Gltf, OutputFormat::Glb].into_iter().chain(
+            OutputFormat::ALL
+                .into_iter()
+                .filter(|format| !matches!(format, OutputFormat::Gltf | OutputFormat::Glb)),
+        ) {
+            let ctx = egui::Context::default();
+            let mut dialog = StlExportUi::new();
+            dialog.options.format = format;
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(950.0, 700.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        dialog.placement_options(ui);
+                    });
+                },
+            );
+            let mut labels = Vec::new();
+            for clipped in output.shapes {
+                collect(&clipped.shape, &mut labels);
+            }
+            let gltf = matches!(format, OutputFormat::Gltf | OutputFormat::Glb);
+            let expected = if gltf {
+                "作業単位: mm / ファイル内: m（Y-up）"
+            } else {
+                "mm で書き出します"
+            };
+            assert!(
+                labels.iter().any(|label| label == expected),
+                "placement must display correct file units for {format:?}; expected {expected}"
+            );
+            assert_eq!(
+                labels.iter().any(|label| label.starts_with("STL には単位")),
+                matches!(format, OutputFormat::StlAscii | OutputFormat::StlBinary),
+                "STL-only note should only appear for STL: {format:?}"
+            );
+        }
+    }
+
+    #[test]
     fn export_settings_are_lazy_and_loaded_only_once() {
         let mut dialog = StlExportUi::new();
         assert!(!dialog.settings_loaded);
@@ -1034,6 +1103,12 @@ mod tests {
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let serial = format!(
+            "{serial}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let dir =
             std::env::temp_dir().join(format!("nodes-export-lazy-{}-{serial}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();

@@ -107,11 +107,60 @@ impl SurfaceJet2 {
         if half_gap.hypot(off_diagonal) <= 1e-10 {
             return Err("主曲率が等しい点では方向が定まりません。別のUVを選んでください。".into());
         }
-        let (s, c) = (0.5 * off_diagonal.atan2(half_gap)).sin_cos();
+        // Diagonalize with a bounded Jacobi rotation. Evaluating cos(pi/2)
+        // instead would introduce a spurious component along an exact axis.
+        let t = off_diagonal / (half_gap.hypot(off_diagonal) + half_gap.abs());
+        let unit = 1. / t.hypot(1.);
+        let (s, c) = if half_gap >= 0. {
+            (t * unit, unit)
+        } else {
+            (unit.copysign(off_diagonal), t.abs() * unit)
+        };
         Ok([
             std::array::from_fn(|i| -s * shape.u[i] + c * shape.v[i]),
             std::array::from_fn(|i| c * shape.u[i] + s * shape.v[i]),
         ])
+    }
+
+    /// Invert Euler's normal curvature equation. Return unoriented unit
+    /// tangents. A target outside the principal range gives an empty set;
+    /// an isolated principal direction gives one line. If the solution is
+    /// the entire tangent plane there is no finite list of directions.
+    pub fn curvature_directions(self, target: f64) -> R<Vec<Point3>> {
+        if !target.is_finite() {
+            return Err("目標法曲率は有限値を指定してください。".into());
+        }
+        let [low, high] = self.curvature()?.principal;
+        let close = |x: f64| (x - target).abs() <= 16. * f64::EPSILON * x.abs().max(target.abs());
+        if (target < low && !close(low)) || (target > high && !close(high)) {
+            return Ok(Vec::new());
+        }
+        let [a, b] = self
+            .principal_directions()
+            .map_err(|_| "主曲率が同じか近すぎるため方向を特定できません。")?;
+        if close(low) {
+            return Ok(vec![a]);
+        }
+        if close(high) {
+            return Ok(vec![b]);
+        }
+        // k = low cos²(theta) + high sin²(theta). Work with square
+        // roots of the two differences, never acos or 1 - cos².
+        let root = |x: f64, y: f64| {
+            if (x - y).is_finite() {
+                (x - y).sqrt()
+            } else {
+                (x * 0.5 - y * 0.5).sqrt() * std::f64::consts::SQRT_2
+            }
+        };
+        let x = root(high, target);
+        let y = root(target, low);
+        let z = x.hypot(y);
+        let (c, s) = (x / z, y / z);
+        Ok([s, -s]
+            .into_iter()
+            .map(|w| std::array::from_fn(|i| c.mul_add(a[i], w * b[i])))
+            .collect())
     }
 
     /// Signed normal curvature in a tangent direction measured from increasing U.
@@ -120,13 +169,23 @@ impl SurfaceJet2 {
             return Err("角度が有限値ではありません。".into());
         }
         let [q11, q12, q22] = self.tangent_shape()?.q;
-        let (s, c) = angle_deg.rem_euclid(360.).to_radians().sin_cos();
-        let scale = q11.abs().max(q12.abs()).max(q22.abs());
-        if scale == 0. {
-            return Ok(0.);
+        // Reduce by quadrants in degrees, so 90 degrees returns q22
+        // exactly even if q11 is hundreds of orders of magnitude larger.
+        let angle = angle_deg % 180.;
+        let quadrant = (angle / 90.).round();
+        let (s, c) = (angle - quadrant * 90.).to_radians().sin_cos();
+        let (s, c) = if quadrant.abs() == 1. {
+            (c, -s)
+        } else {
+            (s, c)
+        };
+        if s == 0. {
+            return Ok(q11);
         }
-        let k = scale
-            * ((q11 / scale * c).mul_add(c, (q12 / scale) * (2. * c * s)) + (q22 / scale) * s * s);
+        if c == 0. {
+            return Ok(q22);
+        }
+        let k = (q11 * c).mul_add(c, (q22 * s) * s) + q12 * (2. * c * s);
         if !k.is_finite() {
             return Err("法曲率が有限値になりません。".into());
         }
@@ -153,8 +212,11 @@ impl SurfaceJet2 {
         let f = dot(normal, self.duv) / a / b;
         let g = dot(normal, self.dvv) / b / b;
         let q11 = e;
-        let q12 = (f - cosine * e) / sine;
-        let q22 = (g - 2. * cosine * f + cosine * cosine * e) / sine / sine;
+        // Two fused projections avoid cancellation in the skew UV shear
+        // and do not form the potentially overflowing factor 2*cosine*f.
+        let shear = (-cosine).mul_add(e, f);
+        let q12 = shear / sine;
+        let q22 = (-cosine).mul_add(shear, (-cosine).mul_add(f, g)) / sine / sine;
         if [q11, q12, q22].iter().any(|x| !x.is_finite()) {
             return Err("曲率が有限値になりません。寸法または接線を確認してください。".into());
         }
