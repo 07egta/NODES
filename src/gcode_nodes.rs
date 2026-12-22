@@ -13,8 +13,13 @@
 use crate::engine::cancelled;
 use crate::gcode;
 use crate::gcode_job::{
-    ColorBy, GcodeJob, Issue, MAX_COLOR_CHANGES, MAX_POINTS, Nonplanar, PathKind, PathSeg, Preset,
-    Preview, Printer, Script, ScriptMode, Slice, Texture, dist3, gradient_layers, validate_script,
+    ColorBy, GcodeJob, Issue, MAX_COLOR_CHANGES, MAX_POINTS, NONPLANAR_AMPLITUDE_RANGE_MM,
+    NONPLANAR_LAYER_MAX, NONPLANAR_MODE_MAX, NONPLANAR_PHASE_RANGE_DEG,
+    NONPLANAR_WAVELENGTH_RANGE_MM, Nonplanar, PathKind, PathSeg, Preset, Preview, Printer,
+    SPLIT_CORNER_RANGE_DEG, SPLIT_MAX_LEN_RANGE, Script, ScriptMode, Slice,
+    TEXTURE_AMPLITUDE_RANGE_MM, TEXTURE_MODE_MAX, TEXTURE_TWIST_RANGE_DEG,
+    TEXTURE_WAVELENGTH_RANGE_MM, TEXTURE_Z_WAVELENGTH_RANGE_MM, Texture, dist3, gradient_layers,
+    validate_script,
 };
 use crate::model::{
     DataType as D, InputSpec, Mesh, Node, NodeKind as K, NodeSpec, Tree, Value, g, i, n,
@@ -68,6 +73,21 @@ pub fn uses_script(kind: K) -> bool {
 const CATEGORY: &str = "Gコード";
 const MAX_LOOPS_PER_LAYER: usize = 400;
 const MAX_BUCKET_ENTRIES: usize = 8_000_000;
+/// Prefix of the non-fatal note for dropped tiny cross-section loops. The contour,
+/// spiral and safety nodes keep notes with this prefix when they replace `job.notes`.
+const TINY_LOOP_NOTE_PREFIX: &str = "最小面積";
+/// Mode input label derived from the mode maximum, so the shown range and the
+/// validation constant cannot drift apart. Out-of-table maximums fall back to a
+/// plain label instead of claiming a wrong range.
+const fn mode_label(max: u8) -> &'static str {
+    match max {
+        0 => "モード（0）",
+        1 => "モード（0〜1）",
+        2 => "モード（0〜2）",
+        3 => "モード（0〜3）",
+        _ => "モード",
+    }
+}
 const JOB: InputSpec = g("job", "Gコード", D::Gcode);
 
 macro_rules! spec {
@@ -254,13 +274,20 @@ pub fn spec(kind: K) -> &'static NodeSpec {
             Gcode,
             [
                 JOB,
-                n("max_len", "最大長 (mm)", 50., 1., 1000., 1.),
+                n(
+                    "max_len",
+                    "最大長 (mm)",
+                    50.,
+                    SPLIT_MAX_LEN_RANGE.0,
+                    SPLIT_MAX_LEN_RANGE.1,
+                    1.
+                ),
                 n(
                     "corner_deg",
                     "角で分ける角度（0=分けない）",
                     0.,
-                    0.,
-                    179.,
+                    SPLIT_CORNER_RANGE_DEG.0,
+                    SPLIT_CORNER_RANGE_DEG.1,
                     1.
                 )
             ]
@@ -366,12 +393,51 @@ pub fn spec(kind: K) -> &'static NodeSpec {
             Gcode,
             [
                 JOB,
-                i("mode", "モード（0〜3）", 0., 0., 3.),
-                n("amplitude", "振幅 (mm)", 2., -20., 20., 0.1),
-                n("wavelength", "波長 (mm)", 30., 1., 1000., 1.),
-                n("phase", "位相 (度)", 0., -360., 360., 1.),
-                i("start_layer", "開始する層", 3., 0., 3000.),
-                i("fade_layers", "フェード層数", 5., 1., 3000.)
+                i(
+                    "mode",
+                    mode_label(NONPLANAR_MODE_MAX),
+                    0.,
+                    0.,
+                    NONPLANAR_MODE_MAX as f64
+                ),
+                n(
+                    "amplitude",
+                    "振幅 (mm)",
+                    2.,
+                    NONPLANAR_AMPLITUDE_RANGE_MM.0,
+                    NONPLANAR_AMPLITUDE_RANGE_MM.1,
+                    0.1
+                ),
+                n(
+                    "wavelength",
+                    "波長 (mm)",
+                    30.,
+                    NONPLANAR_WAVELENGTH_RANGE_MM.0,
+                    NONPLANAR_WAVELENGTH_RANGE_MM.1,
+                    1.
+                ),
+                n(
+                    "phase",
+                    "位相 (度)",
+                    0.,
+                    NONPLANAR_PHASE_RANGE_DEG.0,
+                    NONPLANAR_PHASE_RANGE_DEG.1,
+                    1.
+                ),
+                i(
+                    "start_layer",
+                    "開始する層",
+                    3.,
+                    0.,
+                    NONPLANAR_LAYER_MAX as f64
+                ),
+                i(
+                    "fade_layers",
+                    "フェード層数",
+                    5.,
+                    1.,
+                    NONPLANAR_LAYER_MAX as f64
+                )
             ]
         ),
         K::GcodeTexture => spec!(
@@ -381,11 +447,45 @@ pub fn spec(kind: K) -> &'static NodeSpec {
             Gcode,
             [
                 JOB,
-                i("mode", "モード（0〜2）", 0., 0., 2.),
-                n("amplitude", "振幅 (mm)", 0.6, 0., 20., 0.05),
-                n("wavelength", "波長 (mm)", 12., 1., 200., 0.5),
-                n("z_wavelength", "縦の波長 (mm・0=なし)", 0., 0., 500., 1.),
-                n("twist", "層ごとのねじり (度)", 0., -360., 360., 1.)
+                i(
+                    "mode",
+                    mode_label(TEXTURE_MODE_MAX),
+                    0.,
+                    0.,
+                    TEXTURE_MODE_MAX as f64
+                ),
+                n(
+                    "amplitude",
+                    "振幅 (mm)",
+                    0.6,
+                    TEXTURE_AMPLITUDE_RANGE_MM.0,
+                    TEXTURE_AMPLITUDE_RANGE_MM.1,
+                    0.05
+                ),
+                n(
+                    "wavelength",
+                    "波長 (mm)",
+                    12.,
+                    TEXTURE_WAVELENGTH_RANGE_MM.0,
+                    TEXTURE_WAVELENGTH_RANGE_MM.1,
+                    0.5
+                ),
+                n(
+                    "z_wavelength",
+                    "縦の波長 (mm・0=なし)",
+                    0.,
+                    TEXTURE_Z_WAVELENGTH_RANGE_MM.0,
+                    TEXTURE_Z_WAVELENGTH_RANGE_MM.1,
+                    1.
+                ),
+                n(
+                    "twist",
+                    "層ごとのねじり (度)",
+                    0.,
+                    TEXTURE_TWIST_RANGE_DEG.0,
+                    TEXTURE_TWIST_RANGE_DEG.1,
+                    1.
+                )
             ]
         ),
         K::GcodeClay => spec!(
@@ -729,12 +829,15 @@ fn apply(
             }
             let (paths, notes) = contour_paths(&job, cfg, cancel)?;
             job.paths = paths;
-            job.notes = notes;
+            job.notes
+                .retain(|note| !note.error && note.text.starts_with(TINY_LOOP_NOTE_PREFIX));
+            job.notes.extend(notes);
         }
         K::GcodeSpiral => {
             let bottom = index_of(inputs, 1)?.clamp(1, 50) as usize;
             job.paths = spiral_paths(&job, bottom, s(2)?, index_of(inputs, 3)? == 1, cancel)?;
-            job.notes.clear();
+            job.notes
+                .retain(|note| !note.error && note.text.starts_with(TINY_LOOP_NOTE_PREFIX));
         }
         K::GcodeSort => {
             require_paths(&job)?;
@@ -786,20 +889,44 @@ fn apply(
         }
         K::GcodeNonplanar => {
             require_paths(&job)?;
+            let mode = index_of(inputs, 1)?;
+            if !(0..=i64::from(NONPLANAR_MODE_MAX)).contains(&mode) {
+                return Err(format!(
+                    "ノンプラナーのモードは 0〜{NONPLANAR_MODE_MAX} で指定してください。"
+                ));
+            }
+            let start_layer = index_of(inputs, 5)?;
+            if !(0..=i64::from(NONPLANAR_LAYER_MAX)).contains(&start_layer) {
+                return Err(format!(
+                    "ノンプラナーの開始する層は 0〜{NONPLANAR_LAYER_MAX} で指定してください。"
+                ));
+            }
+            let fade_layers = index_of(inputs, 6)?;
+            if !(1..=i64::from(NONPLANAR_LAYER_MAX)).contains(&fade_layers) {
+                return Err(format!(
+                    "ノンプラナーのフェード層数は 1〜{NONPLANAR_LAYER_MAX} で指定してください。"
+                ));
+            }
             let np = Nonplanar {
-                mode: index_of(inputs, 1)?.clamp(0, 3) as u8,
+                mode: mode as u8,
                 amplitude: s(2)?,
                 wavelength: s(3)?,
                 phase_deg: s(4)?,
-                start_layer: index_of(inputs, 5)?.clamp(0, 3000) as u32,
-                fade_layers: index_of(inputs, 6)?.clamp(1, 3000) as u32,
+                start_layer: start_layer as u32,
+                fade_layers: fade_layers as u32,
             };
             job.apply_nonplanar(np, cancel)?;
         }
         K::GcodeTexture => {
             require_paths(&job)?;
+            let mode = index_of(inputs, 1)?;
+            if !(0..=i64::from(TEXTURE_MODE_MAX)).contains(&mode) {
+                return Err(format!(
+                    "テクスチャのモードは 0〜{TEXTURE_MODE_MAX} で指定してください。"
+                ));
+            }
             let tx = Texture {
-                mode: index_of(inputs, 1)?.clamp(0, 2) as u8,
+                mode: mode as u8,
                 amplitude: s(2)?,
                 wavelength: s(3)?,
                 z_wavelength: s(4)?,
@@ -971,7 +1098,14 @@ fn apply(
             }
         }
         K::GcodeSafety => {
+            let tiny_loop_notes: Vec<Issue> = job
+                .notes
+                .iter()
+                .filter(|note| !note.error && note.text.starts_with(TINY_LOOP_NOTE_PREFIX))
+                .cloned()
+                .collect();
             job.notes = job.check(cancel)?;
+            job.notes.extend(tiny_loop_notes);
             if index_of(inputs, 1)? == 1 && job.notes.iter().any(|n| n.error) {
                 let lines: Vec<&str> = job
                     .notes
@@ -1122,6 +1256,23 @@ fn paths_z_range(paths: &[PathSeg]) -> Option<(f64, f64)> {
     found.then_some((bottom, top))
 }
 
+/// The tiny cross-section warning comes from 輪切り and must survive the nodes
+/// that rebuild `job.notes`; only non-error notes with the dedicated prefix
+/// count, so stale or unrelated notes are not carried over.
+fn is_tiny_loop_note(note: &Issue) -> bool {
+    !note.error && note.text.starts_with(TINY_LOOP_NOTE_PREFIX)
+}
+
+/// Merge another job's tiny-loop warnings. Identical text is kept once, so a
+/// job that appears on both join inputs is not warned about twice.
+fn merge_tiny_loop_notes(into: &mut Vec<Issue>, job: &GcodeJob) {
+    for note in job.notes.iter().filter(|note| is_tiny_loop_note(note)) {
+        if !into.iter().any(|seen| seen.text == note.text) {
+            into.push(note.clone());
+        }
+    }
+}
+
 fn join(inputs: &[Tree]) -> Result<Tree, String> {
     let a = jobs_of(inputs.first())?;
     let b = jobs_of(inputs.get(1))?;
@@ -1131,10 +1282,13 @@ fn join(inputs: &[Tree]) -> Result<Tree, String> {
         .next()
         .ok_or("A に Gコードがありません。")?;
     let mut job = (**first).clone();
+    let mut tiny_loop_notes = Vec::new();
+    merge_tiny_loop_notes(&mut tiny_loop_notes, first);
     let mut layer_shift = job.layer_count();
     let mut z_top = paths_z_range(&job.paths).map(|(_, top)| top);
     for extra in a.iter().flat_map(|(_, j)| j.iter()).skip(1) {
         append(&mut job, extra, &mut layer_shift, &mut z_top, None)?;
+        merge_tiny_loop_notes(&mut tiny_loop_notes, extra);
     }
     let b_jobs: Vec<&GcodeJob> = b
         .iter()
@@ -1146,6 +1300,7 @@ fn join(inputs: &[Tree]) -> Result<Tree, String> {
     for (index, &extra) in b_jobs.iter().enumerate() {
         let end = (last_end_index == Some(index)).then_some(&extra.end);
         append(&mut job, extra, &mut layer_shift, &mut z_top, end)?;
+        merge_tiny_loop_notes(&mut tiny_loop_notes, extra);
     }
     if let Some(end) = last_end_index
         .and_then(|index| b_jobs.get(index))
@@ -1154,7 +1309,7 @@ fn join(inputs: &[Tree]) -> Result<Tree, String> {
         job.end = end;
     }
     job.slices.clear();
-    job.notes.clear();
+    job.notes = tiny_loop_notes;
     let job = finish(job)?;
     Ok(Tree::single(Value::Gcode(Arc::new(job))))
 }
@@ -1230,9 +1385,10 @@ fn slice(inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Result<Tree, String> {
         for job in jobs {
             let mut job = (*job).clone();
             job.profile.layer_h = height;
-            job.slices = slice_mesh(mesh_tree, mesh, &job, height, place, cancel)?;
+            let (slices, notes) = slice_mesh(mesh_tree, mesh, &job, height, place, cancel)?;
+            job.slices = slices;
             job.paths.clear();
-            job.notes.clear();
+            job.notes = notes;
             list.push(finish(job)?);
         }
         result.push((path, list));
@@ -1247,7 +1403,7 @@ fn slice_mesh(
     h: f64,
     place: bool,
     cancel: &dyn Fn() -> bool,
-) -> Result<Vec<Slice>, String> {
+) -> Result<(Vec<Slice>, Vec<Issue>), String> {
     if !persistence::mesh_stats(std::slice::from_ref(tree))?.is_closed() {
         return Err(
             "閉じた形状ではないため、輪切りにできません。「肉厚」などで閉じた立体にしてください。"
@@ -1310,17 +1466,27 @@ fn slice_mesh(
 
     let mut slices = Vec::with_capacity(layers);
     let mut points = 0usize;
+    let mut dropped_loops = 0usize;
+    let mut dropped_layers = 0usize;
     for (k, bucket) in buckets.iter().enumerate() {
         cancelled(cancel)?;
         let plane = (k as f64 + 0.5) * h;
-        let loops: Vec<Vec<[f64; 2]>> = gcode::slice_plane(&verts, bucket, plane)
-            .into_iter()
-            .filter(|l| gcode::signed_area(l).abs() >= 1.0)
-            .collect();
+        let (loops, dropped) = gcode::filter_tiny_loops(gcode::slice_plane(&verts, bucket, plane));
+        if dropped > 0 {
+            dropped_loops += dropped;
+            dropped_layers += 1;
+        }
         if loops.is_empty() {
-            return Err(format!(
-                "高さ {plane:.2} mm で断面が得られません。形状が閉じているか確認してください。"
-            ));
+            return Err(if dropped > 0 {
+                format!(
+                    "高さ {plane:.2} mm で断面が得られません（最小面積 {:.1} mm² 未満の輪郭 {dropped} 個を省略）。形状を大きくするか、厚みを増やしてください。",
+                    gcode::MIN_LOOP_AREA_MM2
+                )
+            } else {
+                format!(
+                    "高さ {plane:.2} mm で断面が得られません。形状が閉じているか確認してください。"
+                )
+            });
         }
         points += loops.iter().map(Vec::len).sum::<usize>();
         if points > MAX_POINTS {
@@ -1334,7 +1500,17 @@ fn slice_mesh(
             loops,
         });
     }
-    Ok(slices)
+    let mut notes = Vec::new();
+    if dropped_loops > 0 {
+        notes.push(Issue {
+            error: false,
+            text: format!(
+                "{TINY_LOOP_NOTE_PREFIX} {:.1} mm² 未満の小さな断面輪郭を {dropped_loops} 個（{dropped_layers} 層）省略しました。細い部分は印刷されません。形状を太くするか確認してください。",
+                gcode::MIN_LOOP_AREA_MM2
+            ),
+        });
+    }
+    Ok((slices, notes))
 }
 
 // ---------------------------------------------------------------------------
@@ -2786,9 +2962,65 @@ mod tests {
         let mut job = GcodeJob::new(Printer::from_preset(Preset::BambuA1MiniCorner));
         let mesh = cube_mesh(20.0);
         let tree = Tree::single(Value::Mesh(Arc::new(mesh.clone())));
-        job.slices = slice_mesh(&tree, &mesh, &job, 1.0, true, &never).unwrap();
+        job.slices = slice_mesh(&tree, &mesh, &job, 1.0, true, &never).unwrap().0;
         job.profile.layer_h = 1.0;
         job
+    }
+
+    fn graph_with_job_node(kind: K) -> (Graph, u64) {
+        let mut g = Graph::default();
+        let cube = g.add(K::Box, [0., 0.]).unwrap();
+        let printer = g.add(K::GcodePrinter, [0., 0.]).unwrap();
+        let slice = g.add(K::GcodeSlice, [0., 0.]).unwrap();
+        g.connect(cube, slice, "mesh").unwrap();
+        g.connect(printer, slice, "job").unwrap();
+        // Keep the test mesh small: 20 mm cube in 2 layers of 10 mm.
+        set_params(
+            &mut g,
+            cube,
+            &[("width", 20.0), ("depth", 20.0), ("height", 20.0)],
+        );
+        set_params(&mut g, slice, &[("layer_height", 10.0)]);
+        let contour = g.add(K::GcodeContour, [0., 0.]).unwrap();
+        g.connect(slice, contour, "job").unwrap();
+        let node = g.add(kind, [0., 0.]).unwrap();
+        g.connect(contour, node, "job").unwrap();
+        (g, node)
+    }
+
+    fn set_params(g: &mut Graph, id: u64, params: &[(&str, f64)]) {
+        let node = g.node_mut(id).unwrap();
+        for &(key, value) in params {
+            node.params.insert(key.to_string(), value);
+        }
+    }
+
+    /// Run one G-code node on `job` with the given numeric inputs after the job.
+    fn apply_node(kind: K, job: &GcodeJob, values: &[f64]) -> Result<GcodeJob, String> {
+        let mut g = Graph::default();
+        let id = g.add(kind, [0., 0.]).unwrap();
+        let node = g.node(id).unwrap().clone();
+        let mut inputs = vec![Tree::single(Value::Gcode(Arc::new(job.clone())))];
+        inputs.extend(values.iter().map(|&v| Tree::single(Value::Number(v))));
+        apply(&node, &inputs, job, &never)
+    }
+
+    /// Two disjoint closed boxes in one mesh, both from z = 0 to `height`. The small
+    /// box is `big_side + 2` to the right of the big one.
+    fn combined_boxes(big_side: f64, small_side: f64, height: f64) -> Mesh {
+        let mut mesh = Mesh::default();
+        for (side, x) in [(big_side, 0.0), (small_side, big_side + 2.0)] {
+            let mut b = cube_mesh(side);
+            for v in &mut b.vertices {
+                v[0] += x;
+                v[2] *= height / side;
+            }
+            let base = mesh.vertices.len() as u32;
+            mesh.vertices.extend(b.vertices);
+            mesh.triangles
+                .extend(b.triangles.into_iter().map(|t| t.map(|i| i + base)));
+        }
+        mesh
     }
 
     fn max_x(paths: &[PathSeg], layer: u32) -> f64 {
@@ -3062,7 +3294,7 @@ mod tests {
         let job = GcodeJob::new(printer);
         let mesh = cube_mesh(20.0);
         let tree = Tree::single(Value::Mesh(Arc::new(mesh.clone())));
-        let slices = slice_mesh(&tree, &mesh, &job, 1.0, true, &never).unwrap();
+        let (slices, _) = slice_mesh(&tree, &mesh, &job, 1.0, true, &never).unwrap();
         let mut j = job.clone();
         j.slices = slices;
         j.profile.layer_h = 1.0;
@@ -3106,7 +3338,7 @@ mod tests {
         let job = GcodeJob::new(printer);
         let mesh = cube_mesh(20.0);
         let tree = Tree::single(Value::Mesh(Arc::new(mesh.clone())));
-        let slices = slice_mesh(&tree, &mesh, &job, 1.0, true, &never).unwrap();
+        let (slices, _) = slice_mesh(&tree, &mesh, &job, 1.0, true, &never).unwrap();
         assert_eq!(slices.len(), 20);
         // Placed on the bed centre.
         let first = slices[0].loops[0][0];
@@ -3156,7 +3388,7 @@ mod tests {
         let mut job = GcodeJob::new(printer);
         let mesh = cube_mesh(20.0);
         let tree = Tree::single(Value::Mesh(Arc::new(mesh.clone())));
-        job.slices = slice_mesh(&tree, &mesh, &job, 0.5, true, &never).unwrap();
+        job.slices = slice_mesh(&tree, &mesh, &job, 0.5, true, &never).unwrap().0;
         job.profile.layer_h = 0.5;
         let paths = spiral_paths(&job, 2, 1.0, true, &never).unwrap();
         let spiral = paths.iter().find(|p| p.kind == PathKind::Spiral).unwrap();
@@ -3839,7 +4071,7 @@ mod tests {
         let job = GcodeJob::new(printer);
         let mesh = hollow_box(0., 20., 5., 15.);
         let tree = Tree::single(Value::Mesh(Arc::new(mesh.clone())));
-        let slices = slice_mesh(&tree, &mesh, &job, 1.0, false, &never).unwrap();
+        let (slices, _) = slice_mesh(&tree, &mesh, &job, 1.0, false, &never).unwrap();
         assert!(slices.iter().all(|s| s.loops.len() == 2));
         let mut j = job.clone();
         j.slices = slices;
@@ -3887,7 +4119,7 @@ mod tests {
         let job = GcodeJob::new(printer);
         let mesh = torus_mesh(48, 16);
         let tree = Tree::single(Value::Mesh(Arc::new(mesh.clone())));
-        let slices = slice_mesh(&tree, &mesh, &job, 1.0, true, &never).unwrap();
+        let (slices, _) = slice_mesh(&tree, &mesh, &job, 1.0, true, &never).unwrap();
         let two_loop_layers: Vec<usize> = slices
             .iter()
             .enumerate()
@@ -3939,7 +4171,7 @@ mod tests {
         let job = GcodeJob::new(printer);
         let mesh = cube_mesh(20.);
         let tree = Tree::single(Value::Mesh(Arc::new(mesh.clone())));
-        let slices = slice_mesh(&tree, &mesh, &job, 1.0, true, &never).unwrap();
+        let (slices, _) = slice_mesh(&tree, &mesh, &job, 1.0, true, &never).unwrap();
         let mut j = job.clone();
         j.slices = slices;
         j.profile.layer_h = 1.0;
@@ -3998,7 +4230,7 @@ mod tests {
             let job = GcodeJob::new(printer);
             let mesh = cube_mesh(20.);
             let tree = Tree::single(Value::Mesh(Arc::new(mesh.clone())));
-            let slices = slice_mesh(&tree, &mesh, &job, 1.0, true, &never).unwrap();
+            let (slices, _) = slice_mesh(&tree, &mesh, &job, 1.0, true, &never).unwrap();
             let mut j = job.clone();
             j.slices = slices;
             let cfg = ContourConfig {
@@ -5120,5 +5352,425 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.contains("計算を停止しました"), "{error}");
+    }
+
+    #[test]
+    fn transform_node_spec_ranges_match_validation_constants() {
+        let bounds = |kind: K, key: &str| {
+            let input = spec(kind)
+                .inputs
+                .iter()
+                .find(|input| input.key == key)
+                .unwrap_or_else(|| panic!("missing {kind:?}.{key}"));
+            (input.min, input.max)
+        };
+        assert_eq!(bounds(K::GcodeSplit, "max_len"), SPLIT_MAX_LEN_RANGE);
+        assert_eq!(bounds(K::GcodeSplit, "corner_deg"), SPLIT_CORNER_RANGE_DEG);
+        assert_eq!(
+            bounds(K::GcodeNonplanar, "mode"),
+            (0.0, f64::from(NONPLANAR_MODE_MAX))
+        );
+        assert_eq!(
+            bounds(K::GcodeNonplanar, "amplitude"),
+            NONPLANAR_AMPLITUDE_RANGE_MM
+        );
+        assert_eq!(
+            bounds(K::GcodeNonplanar, "wavelength"),
+            NONPLANAR_WAVELENGTH_RANGE_MM
+        );
+        assert_eq!(
+            bounds(K::GcodeNonplanar, "phase"),
+            NONPLANAR_PHASE_RANGE_DEG
+        );
+        assert_eq!(
+            bounds(K::GcodeNonplanar, "start_layer"),
+            (0.0, f64::from(NONPLANAR_LAYER_MAX))
+        );
+        assert_eq!(
+            bounds(K::GcodeNonplanar, "fade_layers"),
+            (1.0, f64::from(NONPLANAR_LAYER_MAX))
+        );
+        assert_eq!(
+            bounds(K::GcodeTexture, "mode"),
+            (0.0, f64::from(TEXTURE_MODE_MAX))
+        );
+        assert_eq!(
+            bounds(K::GcodeTexture, "amplitude"),
+            TEXTURE_AMPLITUDE_RANGE_MM
+        );
+        assert_eq!(
+            bounds(K::GcodeTexture, "wavelength"),
+            TEXTURE_WAVELENGTH_RANGE_MM
+        );
+        assert_eq!(
+            bounds(K::GcodeTexture, "z_wavelength"),
+            TEXTURE_Z_WAVELENGTH_RANGE_MM
+        );
+        assert_eq!(bounds(K::GcodeTexture, "twist"), TEXTURE_TWIST_RANGE_DEG);
+    }
+
+    #[test]
+    fn mode_labels_follow_the_mode_maxima() {
+        for (kind, max) in [
+            (K::GcodeNonplanar, NONPLANAR_MODE_MAX),
+            (K::GcodeTexture, TEXTURE_MODE_MAX),
+        ] {
+            let input = spec(kind)
+                .inputs
+                .iter()
+                .find(|input| input.key == "mode")
+                .unwrap_or_else(|| panic!("missing {kind:?}.mode"));
+            assert_eq!(input.label, mode_label(max));
+            assert_eq!(input.max, f64::from(max));
+            assert!(
+                input.label.contains(&format!("0〜{max}")),
+                "{kind:?}: {}",
+                input.label
+            );
+        }
+    }
+
+    #[test]
+    fn transform_nodes_reject_out_of_range_parameters_and_accept_boundaries() {
+        // `apply` is called directly here: through a graph, `node_inputs` already
+        // refuses numeric values outside the spec ranges (checked against the
+        // validation constants above) before the node runs. Non-finite values are
+        // refused by `Value::number()`, and direct job tests cover them as well.
+        let printer = Printer::from_preset(Preset::BambuA1MiniCorner);
+        let mut source = GcodeJob::new(printer);
+        let mesh = cube_mesh(20.0);
+        let tree = Tree::single(Value::Mesh(Arc::new(mesh.clone())));
+        let (slices, _) = slice_mesh(&tree, &mesh, &source, 10.0, true, &never).unwrap();
+        source.slices = slices;
+        source.profile.layer_h = 10.0;
+        let contour_values = [
+            1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        ];
+        let base = apply_node(K::GcodeContour, &source, &contour_values).unwrap();
+        assert!(!base.paths.is_empty());
+
+        type Case = (K, Vec<f64>, Vec<&'static str>);
+        // Values are [max_len, corner_deg] for split, [mode, amplitude,
+        // wavelength, phase, start_layer, fade_layers] for nonplanar and [mode,
+        // amplitude, wavelength, z_wavelength, twist] for texture.
+        let split = |max_len: f64, corner_deg: f64| vec![max_len, corner_deg];
+        let nonplanar =
+            |mode: f64, amplitude: f64, wavelength: f64, phase: f64, start: f64, fade: f64| {
+                vec![mode, amplitude, wavelength, phase, start, fade]
+            };
+        let texture =
+            |mode: f64, amplitude: f64, wavelength: f64, z_wavelength: f64, twist: f64| {
+                vec![mode, amplitude, wavelength, z_wavelength, twist]
+            };
+        let cases: Vec<Case> = vec![
+            (K::GcodeSplit, split(0.5, 0.0), vec!["最大長", "1〜1000"]),
+            (K::GcodeSplit, split(1001.0, 0.0), vec!["最大長", "1〜1000"]),
+            (
+                K::GcodeSplit,
+                split(50.0, -1.0),
+                vec!["角で分ける角度", "0〜179"],
+            ),
+            (
+                K::GcodeSplit,
+                split(50.0, 180.0),
+                vec!["角で分ける角度", "0〜179"],
+            ),
+            (
+                K::GcodeNonplanar,
+                nonplanar(4.0, 2.0, 30.0, 0.0, 3.0, 5.0),
+                vec!["モード", "0〜3"],
+            ),
+            (
+                K::GcodeNonplanar,
+                nonplanar(-1.0, 2.0, 30.0, 0.0, 3.0, 5.0),
+                vec!["モード", "0〜3"],
+            ),
+            (
+                K::GcodeNonplanar,
+                nonplanar(0.0, -20.1, 30.0, 0.0, 3.0, 5.0),
+                vec!["振幅", "-20〜20"],
+            ),
+            (
+                K::GcodeNonplanar,
+                nonplanar(0.0, 20.5, 30.0, 0.0, 3.0, 5.0),
+                vec!["振幅", "-20〜20"],
+            ),
+            (
+                K::GcodeNonplanar,
+                nonplanar(0.0, 2.0, 0.5, 0.0, 3.0, 5.0),
+                vec!["波長", "1〜1000"],
+            ),
+            (
+                K::GcodeNonplanar,
+                nonplanar(0.0, 2.0, 1000.5, 0.0, 3.0, 5.0),
+                vec!["波長", "1〜1000"],
+            ),
+            (
+                K::GcodeNonplanar,
+                nonplanar(0.0, 2.0, 30.0, 360.5, 3.0, 5.0),
+                vec!["位相", "-360〜360"],
+            ),
+            (
+                K::GcodeNonplanar,
+                nonplanar(0.0, 2.0, 30.0, 0.0, 3001.0, 5.0),
+                vec!["開始する層", "0〜3000"],
+            ),
+            (
+                K::GcodeNonplanar,
+                nonplanar(0.0, 2.0, 30.0, 0.0, 3.0, 0.0),
+                vec!["フェード層数", "1〜3000"],
+            ),
+            (
+                K::GcodeTexture,
+                texture(3.0, 0.6, 12.0, 0.0, 0.0),
+                vec!["モード", "0〜2"],
+            ),
+            (
+                K::GcodeTexture,
+                texture(0.0, -0.1, 12.0, 0.0, 0.0),
+                vec!["振幅", "0〜20"],
+            ),
+            (
+                K::GcodeTexture,
+                texture(0.0, 20.5, 12.0, 0.0, 0.0),
+                vec!["振幅", "0〜20"],
+            ),
+            (
+                K::GcodeTexture,
+                texture(0.0, 0.6, 0.5, 0.0, 0.0),
+                vec!["波長", "1〜200"],
+            ),
+            (
+                K::GcodeTexture,
+                texture(0.0, 0.6, 200.5, 0.0, 0.0),
+                vec!["波長", "1〜200"],
+            ),
+            (
+                K::GcodeTexture,
+                texture(0.0, 0.6, 12.0, -1.0, 0.0),
+                vec!["縦の波長", "0〜500"],
+            ),
+            (
+                K::GcodeTexture,
+                texture(0.0, 0.6, 12.0, 500.5, 0.0),
+                vec!["縦の波長", "0〜500"],
+            ),
+            (
+                K::GcodeTexture,
+                texture(0.0, 0.6, 12.0, 0.0, 361.0),
+                vec!["ねじり", "-360〜360"],
+            ),
+            (
+                K::GcodeTexture,
+                texture(0.0, 0.6, 12.0, 0.0, -361.0),
+                vec!["ねじり", "-360〜360"],
+            ),
+        ];
+        for (kind, values, needles) in cases {
+            let err = match apply_node(kind, &base, &values) {
+                Ok(_) => panic!("expected an error for {kind:?} {values:?}"),
+                Err(err) => err,
+            };
+            for needle in needles {
+                assert!(err.contains(needle), "{kind:?} {values:?}: {err}");
+            }
+        }
+        let (mut g, id) = graph_with_job_node(K::GcodeSplit);
+        set_params(&mut g, id, &[("max_len", 1000.0), ("corner_deg", 179.0)]);
+        assert!(eval(&g, id).is_ok());
+        let (mut g, id) = graph_with_job_node(K::GcodeNonplanar);
+        set_params(
+            &mut g,
+            id,
+            &[
+                ("mode", 3.0),
+                ("amplitude", 20.0),
+                ("wavelength", 1000.0),
+                ("phase", -360.0),
+                ("start_layer", 0.0),
+                ("fade_layers", 3000.0),
+            ],
+        );
+        assert!(eval(&g, id).is_ok());
+        // Negative amplitudes stay valid: they invert the wave, and mode 3
+        // cannot be reproduced by a phase shift. Both the lower boundary and a
+        // small negative value pass the node input range check.
+        for amplitude in [-20.0, -0.1] {
+            set_params(&mut g, id, &[("amplitude", amplitude)]);
+            assert!(eval(&g, id).is_ok(), "{amplitude}");
+        }
+        let (mut g, id) = graph_with_job_node(K::GcodeTexture);
+        set_params(
+            &mut g,
+            id,
+            &[
+                ("mode", 2.0),
+                ("amplitude", 20.0),
+                ("wavelength", 200.0),
+                ("z_wavelength", 500.0),
+                ("twist", 360.0),
+            ],
+        );
+        assert!(eval(&g, id).is_ok());
+    }
+
+    #[test]
+    fn tiny_section_loops_are_warned_and_large_loops_are_kept() {
+        // The helper keeps loops at exactly 1.0 mm² and drops smaller ones.
+        let ring = |side: f64| vec![[0.0, 0.0], [side, 0.0], [side, side], [0.0, side]];
+        let (kept, dropped) = gcode::filter_tiny_loops(vec![ring(0.9), ring(1.0), ring(1.1)]);
+        assert_eq!((kept.len(), dropped), (2, 1));
+
+        let job = GcodeJob::new(Printer::from_preset(Preset::BambuA1MiniCorner));
+
+        // Only a loop below 1 mm²: the error explains the minimum area.
+        let tiny = cube_mesh(0.8);
+        let tiny_tree = Tree::single(Value::Mesh(Arc::new(tiny.clone())));
+        let err = slice_mesh(&tiny_tree, &tiny, &job, 0.5, false, &never).unwrap_err();
+        assert!(err.contains("断面が得られません"), "{err}");
+        assert!(err.contains("最小面積 1.0 mm²"), "{err}");
+        assert!(err.contains("1 個"), "{err}");
+
+        // Just below and at the 1.0 mm² boundary (no bed offset, so area is exact).
+        let below = cube_mesh(0.9999);
+        let below_tree = Tree::single(Value::Mesh(Arc::new(below.clone())));
+        let err = slice_mesh(&below_tree, &below, &job, 0.5, false, &never).unwrap_err();
+        assert!(err.contains("最小面積 1.0 mm²"), "{err}");
+        let at = cube_mesh(1.0);
+        let at_tree = Tree::single(Value::Mesh(Arc::new(at.clone())));
+        let (slices, notes) = slice_mesh(&at_tree, &at, &job, 0.5, false, &never).unwrap();
+        assert_eq!(slices.len(), 2);
+        assert!(slices.iter().all(|s| s.loops.len() == 1));
+        assert!(
+            slices
+                .iter()
+                .flat_map(|s| s.loops.iter())
+                .all(|l| (gcode::signed_area(l).abs() - 1.0).abs() < 1e-9)
+        );
+        assert!(notes.is_empty());
+        let above = cube_mesh(1.001);
+        let above_tree = Tree::single(Value::Mesh(Arc::new(above.clone())));
+        let (slices, notes) = slice_mesh(&above_tree, &above, &job, 0.5, false, &never).unwrap();
+        assert_eq!(slices.len(), 2);
+        assert!(notes.is_empty());
+
+        // Mixed: a 20 mm square plus a 0.8 mm square. Only the tiny loop is dropped,
+        // the large loop is untouched, and a non-fatal note explains the drop.
+        let mixed = combined_boxes(20.0, 0.8, 2.0);
+        let tree = Tree::single(Value::Mesh(Arc::new(mixed.clone())));
+        assert!(
+            crate::persistence::mesh_stats(std::slice::from_ref(&tree))
+                .unwrap()
+                .is_closed()
+        );
+        let (slices, notes) = slice_mesh(&tree, &mixed, &job, 1.0, false, &never).unwrap();
+        assert_eq!(slices.len(), 2);
+        for slice in &slices {
+            assert_eq!(slice.loops.len(), 1);
+            let area = gcode::signed_area(&slice.loops[0]).abs();
+            assert!((area - 400.0).abs() < 1e-6, "{area}");
+        }
+        assert_eq!(notes.len(), 1);
+        assert!(!notes[0].error);
+        assert!(
+            notes[0].text.contains("最小面積 1.0 mm²"),
+            "{}",
+            notes[0].text
+        );
+        assert!(notes[0].text.contains("2 個（2 層）"), "{}", notes[0].text);
+
+        // The warning survives the slice → contour / spiral → safety chain.
+        let inputs = [
+            tree.clone(),
+            Tree::single(Value::Gcode(Arc::new(job.clone()))),
+            Tree::single(Value::Number(1.0)),
+            Tree::single(Value::Number(0.0)),
+        ];
+        let sliced_tree = slice(&inputs, &never).unwrap();
+        let Some(Value::Gcode(sliced)) = sliced_tree.branches.values().flatten().next() else {
+            panic!("no job");
+        };
+        let sliced = (**sliced).clone();
+        assert!(
+            sliced
+                .notes
+                .iter()
+                .any(|n| n.text.starts_with(TINY_LOOP_NOTE_PREFIX))
+        );
+        let contour_values = [
+            2.0, 0.0, 2.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 100.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        ];
+        let contoured = apply_node(K::GcodeContour, &sliced, &contour_values).unwrap();
+        assert!(
+            contoured
+                .notes
+                .iter()
+                .any(|n| n.text.starts_with(TINY_LOOP_NOTE_PREFIX)),
+            "{:?}",
+            contoured.notes
+        );
+        let spiraled = apply_node(K::GcodeSpiral, &sliced, &[1.0, 1.0, 1.0]).unwrap();
+        assert!(
+            spiraled
+                .notes
+                .iter()
+                .any(|n| n.text.starts_with(TINY_LOOP_NOTE_PREFIX)),
+            "{:?}",
+            spiraled.notes
+        );
+        let checked = apply_node(K::GcodeSafety, &contoured, &[0.0]).unwrap();
+        assert!(
+            checked
+                .notes
+                .iter()
+                .any(|n| n.text.starts_with(TINY_LOOP_NOTE_PREFIX)),
+            "{:?}",
+            checked.notes
+        );
+    }
+
+    #[test]
+    fn join_keeps_the_tiny_loop_warning_without_duplicates_or_other_notes() {
+        // Slice a 20 mm box plus a 0.8 mm box: the tiny loop is dropped and 輪切り
+        // leaves one non-fatal warning.
+        let job = GcodeJob::new(Printer::from_preset(Preset::BambuA1MiniCorner));
+        let mixed = combined_boxes(20.0, 0.8, 2.0);
+        let tree = Tree::single(Value::Mesh(Arc::new(mixed.clone())));
+        let inputs = [
+            tree,
+            Tree::single(Value::Gcode(Arc::new(job))),
+            Tree::single(Value::Number(1.0)),
+            Tree::single(Value::Number(0.0)),
+        ];
+        let sliced_tree = slice(&inputs, &never).unwrap();
+        let Some(Value::Gcode(sliced)) = sliced_tree.branches.values().flatten().next() else {
+            panic!("no sliced job");
+        };
+        let mut sliced = (**sliced).clone();
+        let warning = sliced
+            .notes
+            .iter()
+            .find(|note| is_tiny_loop_note(note))
+            .expect("the slice should warn about the tiny loop")
+            .clone();
+        assert!(!warning.error);
+        assert!(
+            warning.text.contains("最小面積 1.0 mm²"),
+            "{}",
+            warning.text
+        );
+        // An unrelated non-fatal note must not be carried through join.
+        sliced.notes.push(Issue {
+            error: false,
+            text: "関係のない注意".into(),
+        });
+        let a = Tree::single(Value::Gcode(Arc::new(sliced)));
+
+        // The same job on both inputs still yields exactly one warning.
+        let joined = join(&[a.clone(), a]).unwrap();
+        let Some(Value::Gcode(joined)) = joined.branches.values().flatten().next() else {
+            panic!("no joined job");
+        };
+        assert_eq!(joined.notes, vec![warning]);
     }
 }
