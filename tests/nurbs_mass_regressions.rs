@@ -1247,6 +1247,10 @@ fn zz_quadrature_trace() {
 
     for r in [1e-2, 1e4] {
         let s = kb::sphere([0.; 3], r, &go).unwrap();
+        eprintln!(
+            "=== scaled {r:e}: tessellated {:?}",
+            ko::mass_properties(&s, &go).map(|m| (m.area, m.volume))
+        );
         solidcraft_geom::green_mass::set_trace(true);
         let quad = s
             .body()

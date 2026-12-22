@@ -712,6 +712,9 @@ fn trace_face<'a>(chart: &Chart<'_>, face: &Face<'a>, edges: &mut usize, work: &
             let (end, _) = curve_at(piece.curve, piece.t[1])?;
             let (start, _) = curve_at(next.curve, next.t[0])?;
             if len(sub(end, start)) > 1e-7 * chart.size {
+                if tracing() {
+                    eprintln!("[gm] loop gap {:e} of size", len(sub(end, start)) / chart.size);
+                }
                 return Err(GAP);
             }
         }
@@ -1060,6 +1063,11 @@ pub fn polyline_leader(mut points: Vec<P3>) -> Option<([f64; 2], Vec<f64>, Leade
 
 type LeaderRef<'a> = &'a dyn Fn(f64) -> Option<[P3; 4]>;
 
+/// How far a stored leader may lie from the true intersection of its two surfaces and still be
+/// taken for an approximation of it: a boolean's polyline chords and a healed arc both sag by
+/// thousandths of the body size, while the solved point it leads to is exact to rounding.
+const LEADER_NEAR: f64 = 1e-2;
+
 /// The intersection of two surfaces near a leader curve: each point is solved on both surfaces
 /// in the leader's plane, so the trim is exact rather than the leader's chord.
 pub struct SurfaceIntersection<'a> {
@@ -1145,7 +1153,7 @@ impl<'a> SurfaceIntersection<'a> {
         let (residual, guesses, normals, p) = best?;
         // Rounding itself limits the residual when the coordinates are large; what is left is
         // still orders finer than the stored curve the leader came from.
-        if !(residual <= 1e-9 * self.size) || len(sub(p, start)) > 1e-3 * self.size {
+        if !(residual <= 1e-9 * self.size) || len(sub(p, start)) > LEADER_NEAR * self.size {
             if tracing() {
                 eprintln!("[gm] fb solve reject residual {:e} move {:e}", residual / self.size, len(sub(p, start)) / self.size);
             }
@@ -1176,7 +1184,7 @@ impl<'a> SurfaceIntersection<'a> {
                 }
                 return false;
             }
-            if (0..3).any(|d| (p[d] - start[d]).abs() > 1e-4 * self.size) {
+            if len(sub(p, start)) > LEADER_NEAR * self.size {
                 if tracing() {
                     eprintln!("[gm] fb sound move {:e} at {k}", len(sub(p, start)));
                 }
