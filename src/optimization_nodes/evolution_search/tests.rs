@@ -344,6 +344,64 @@ fn native_graph_failure_and_nonscalar_output_are_not_fitness_values() {
 }
 
 #[test]
+fn duplicate_objective_crowding_uses_gene_spread_instead_of_attempt_id() {
+    let candidate = |id, gene| Candidate {
+        id,
+        genes: vec![gene],
+        objectives: vec![3.],
+        constraints: Vec::new(),
+        violation: 0.,
+    };
+    let pop = vec![
+        candidate(0, 0.4),
+        candidate(1, 0.45),
+        candidate(2, 0.5),
+        candidate(3, 0.55),
+        candidate(4, 0.0),
+        candidate(5, 0.25),
+        candidate(6, 0.75),
+        candidate(7, 1.0),
+    ];
+    let survivors = select(pop, 4, &[Direction::Minimize]);
+    let genes: Vec<f64> = survivors
+        .iter()
+        .map(|candidate| candidate.genes[0])
+        .collect();
+    assert!(genes.contains(&0.0), "{genes:?}");
+    assert!(genes.contains(&1.0), "{genes:?}");
+    assert!(
+        genes.iter().any(|&gene| (0.0..1.0).contains(&gene)),
+        "{genes:?}"
+    );
+}
+
+#[test]
+fn partial_duplicate_objective_crowding_uses_gene_spread_without_touching_distinct() {
+    let candidate = |id, gene, objective| Candidate {
+        id,
+        genes: vec![gene],
+        objectives: vec![objective],
+        constraints: Vec::new(),
+        violation: 0.,
+    };
+    let pop = vec![
+        candidate(0, 0.0, 0.),
+        candidate(1, 0.1, 1.),
+        candidate(2, 0.2, 1.),
+        candidate(3, 0.5, 1.),
+        candidate(4, 0.8, 1.),
+        candidate(5, 1.0, 2.),
+    ];
+    let front: Vec<usize> = (0..pop.len()).collect();
+    let mut distance = vec![0.; pop.len()];
+    crowding(&pop, &front, 1, &mut distance);
+    assert_eq!(distance[1], 0.5, "{distance:?}");
+    assert_eq!(distance[4], 0.5, "{distance:?}");
+    assert!(distance[2] > 0., "{distance:?}");
+    assert!(distance[3] > distance[2], "{distance:?}");
+}
+
+#[test]
 fn observed_graph_progress_and_verified_atomic_adoption() {
     let mut graph = Graph::default();
     let x = node(&mut graph, NodeKind::Number);
