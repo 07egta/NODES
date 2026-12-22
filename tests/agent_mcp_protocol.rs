@@ -713,3 +713,90 @@ fn typed_ports_over_actual_agent_tools() {
     );
     assert_eq!(invalid["result"]["isError"], true);
 }
+
+#[test]
+fn port_output_discovery_admits_successful_plane_path_and_null_summaries() {
+    let mut server = Server::start(true);
+    let status = server.tool("agent_status", json!({}));
+    let project = status["result"]["structuredContent"]["project"]
+        .as_str()
+        .unwrap();
+    let advertised = server.request("tools/list", json!({}));
+    let output_tool = advertised["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "agent_port_output")
+        .unwrap();
+    let cases = &output_tool["outputSchema"]["properties"]["branch"]["oneOf"][0]["properties"]["items"]
+        ["items"]["oneOf"];
+    let summary = cases
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["properties"]["representation"]["const"] == "summary")
+        .unwrap();
+    let kinds = summary["properties"]["kind"]["enum"].as_array().unwrap();
+    let edits = server.tool(
+        "agent_edit",
+        json!({"project":project,"revision":0,
+            "request":{"api_version":1,"edits":[
+                {"op":"add","alias":"n","kind":"number","position":[0,0]},
+                {"op":"set","node":"n","input":"value","value":7},
+                {"op":"add","alias":"path","kind":"construct_path","position":[150,0]},
+                {"op":"connect","from":"n","to":"path","input":"tree"},
+                {"op":"add","alias":"null","kind":"null_value","position":[0,100]},
+                {"op":"add","alias":"o","kind":"point","position":[0,200]},
+                {"op":"add","alias":"x","kind":"point","position":[0,260]},
+                {"op":"set","node":"x","input":"x","value":1},
+                {"op":"add","alias":"y","kind":"point","position":[0,320]},
+                {"op":"set","node":"y","input":"y","value":1},
+                {"op":"add","alias":"plane","kind":"construct_plane","position":[150,200]},
+                {"op":"connect","from":"o","to":"plane","input":"origin"},
+                {"op":"connect","from":"x","to":"plane","input":"axis_x"},
+                {"op":"connect","from":"y","to":"plane","input":"axis_y"}
+            ]}
+        }),
+    );
+    assert_eq!(edits["result"]["isError"], false, "{edits}");
+    let aliases = &edits["result"]["structuredContent"]["aliases"];
+    let mut miss = Vec::new();
+    for (alias, kind) in [("plane", "Plane"), ("path", "Path"), ("null", "Null")] {
+        let response = server.tool(
+            "agent_port_output",
+            json!({
+                "project":project,"revision":1,"node":aliases[alias],"port":0
+            }),
+        );
+        assert_eq!(response["result"]["isError"], false, "{response}");
+        let data = &response["result"]["structuredContent"];
+        assert_eq!(data["state"], "ok");
+        let item = &data["branch"]["items"][0];
+        assert_eq!(
+            item,
+            &json!({"kind":kind,"representation":"summary","weight":1})
+        );
+        if !kinds.contains(&item["kind"]) {
+            miss.push(kind);
+        }
+    }
+    let point = server.tool(
+        "agent_port_output",
+        json!({
+            "project":project,"revision":1,"node":aliases["x"],"port":1
+        }),
+    );
+    assert_eq!(point["result"]["isError"], false, "{point}");
+    assert_eq!(
+        point["result"]["structuredContent"]["branch"]["items"][0],
+        json!({"kind":"Number","representation":"value","value":1.0})
+    );
+    assert!(
+        miss.is_empty(),
+        "successful summary kind absent from advertised agent schema: {miss:?}"
+    );
+    assert!(kinds.contains(&json!("Text")));
+    for non_summary in ["Number", "Point", "Geometry", "DisplayGeometry", "Any"] {
+        assert!(!kinds.contains(&json!(non_summary)));
+    }
+}
