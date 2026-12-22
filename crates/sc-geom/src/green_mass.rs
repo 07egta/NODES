@@ -552,6 +552,32 @@ fn panels(chart: &Chart<'_>, piece: &Piece<'_>, work: &mut Work<'_>) -> Result<V
             }
         }
     }
+    // A trim curve that leaves the region: the projection clamps to the edge, so the path turns a
+    // corner there and retraces the edge, and the integrand is continuous but not smooth across
+    // that parameter. The crossing search above cannot find it, because a clamped sample sits
+    // exactly on the edge instead of beyond it, so the corner is located from the samples here.
+    for w in piece.samples.windows(2) {
+        let [a, b] = w else { continue };
+        for d in 0..2 {
+            let Some([lo, hi]) = chart.bounds[d] else { continue };
+            for x in [lo, hi] {
+                let on_a = a.1[d] == x;
+                if on_a == (b.1[d] == x) {
+                    continue;
+                }
+                let (mut left, mut right) = (a.0, b.0);
+                for _ in 0..60 {
+                    let mid = 0.5 * (left + right);
+                    if (uv_at(chart, piece, mid, work)?.0[d] == x) == on_a {
+                        left = mid;
+                    } else {
+                        right = mid;
+                    }
+                }
+                cuts.push(0.5 * (left + right));
+            }
+        }
+    }
     cuts.sort_by(f64::total_cmp);
     let width = (piece.t[1] - piece.t[0]).abs();
     cuts.dedup_by(|x, y| (*x - *y).abs() <= 1e-10 * width);
