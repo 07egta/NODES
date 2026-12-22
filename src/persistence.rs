@@ -432,7 +432,7 @@ fn decode_lock_token(value: &str) -> Option<Option<String>> {
         return None;
     }
     let mut bytes = Vec::with_capacity(value.len() / 2);
-    for pair in value.as_bytes().chunks_exact(2) {
+    for pair in value.as_bytes().as_chunks::<2>().0 {
         let hi = match pair[0] {
             byte @ b'0'..=b'9' => byte - b'0',
             byte @ b'a'..=b'f' => byte - b'a' + 10,
@@ -797,9 +797,7 @@ fn probe_process(pid: u32) -> ProcessProbe {
 
 fn owner_process_start(pid: u32, _boot_id: Option<&str>) -> Option<u64> {
     #[cfg(target_os = "linux")]
-    if _boot_id.is_none() {
-        return None;
-    }
+    _boot_id?;
     match probe_process(pid) {
         ProcessProbe::Alive(start) => start,
         ProcessProbe::Dead | ProcessProbe::Unverifiable => None,
