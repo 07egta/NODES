@@ -1484,6 +1484,7 @@ fn trim_sheet(sheet: &truck_modeling::Surface, pts: &[V3]) -> Option<truck_model
         let (u, v) = near(sheet, *p)?;
         (ua, ub, va, vb) = (ua.min(u), ub.max(u), va.min(v), vb.max(v));
     }
+    let (live_u, live_v) = ((ua, ub), (va, vb));
     let (du, dv) = ((ub - ua) * SHEET_MARGIN, (vb - va) * SHEET_MARGIN);
     let (ua, ub, va, vb) = ((ua - du).max(u0), (ub + du).min(u1), (va - dv).max(v0), (vb + dv).min(v1));
     // Worth it only where a parameter keeps less than four fifths of its range.
@@ -1515,6 +1516,13 @@ fn trim_sheet(sheet: &truck_modeling::Surface, pts: &[V3]) -> Option<truck_model
         Surface::NurbsSurface(n) => Surface::NurbsSurface(cut!(n)),
         _ => return None,
     };
+    // A near-knot split can snap inward. The nearest-parameter solver may
+    // extrapolate outside the cropped surface and report a small residual.
+    // Keep the original support when the cropped domain excludes a sample.
+    let (Some((cu0, cu1)), Some((cv0, cv1))) = piece.try_range_tuple() else { return None };
+    if cu0 > live_u.0 || cu1 < live_u.1 || cv0 > live_v.0 || cv1 < live_v.1 {
+        return None;
+    }
     pts.iter().all(|p| near(&piece, *p).is_some()).then_some(piece)
 }
 
@@ -2270,6 +2278,71 @@ pub fn step_export_bodies(bodies: &[ExportBody], header: &StepHeader) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn step_export_sheet_crop_keeps_the_rail_beyond_a_nearby_knot() {
+        use truck_modeling::{BSplineSurface, KnotVec, MetricSpace, ParametricSurface, Point3, Surface};
+
+        // Exact C1 sheet: x=200000*(u-0.5), y=250*v. Its z gradient starts
+        // at zero at u=0.5, with a quadratic rise just on the right.
+        let ku = vec![0.0, 0.0, 0.0, 0.5, 0.50001, 0.50002, 1.0, 1.0, 1.0];
+        let zv = [0., 0., 0., 10., 0., 0.];
+        let poles = zv
+            .into_iter()
+            .enumerate()
+            .map(|(i, z)| {
+                let greville = (ku[i + 1] + ku[i + 2]) * 0.5;
+                let x = 200000.0 * (greville - 0.5);
+                vec![Point3::new(x, 0.0, z), Point3::new(x, 250.0, z)]
+            })
+            .collect();
+        let sheet = Surface::BSplineSurface(BSplineSurface::new((KnotVec::from(ku), KnotVec::from(vec![0., 0., 1., 1.])), poles));
+        let (lo, v0, v1) = (0.49999, 0.2, 0.6);
+        let samples = |hi: f64| {
+            (0..=8)
+                .flat_map(|i| {
+                    let t = f64::from(i) / 8.0;
+                    let (u, v) = (lo + (hi - lo) * t, v0 + (v1 - v0) * t);
+                    [sheet.subs(u, v0), sheet.subs(u, v1), sheet.subs(lo, v), sheet.subs(hi, v)]
+                })
+                .map(|p| [p.x, p.y, p.z])
+                .collect::<Vec<_>>()
+        };
+        // The same nonlinear sheet and face span, but the padded upper cut
+        // is >2e-6 beyond the knot so the optimizer can crop it faithfully.
+        let safe = 0.500002;
+        let safe_rail = Point3::new(0.4, 100.0, 0.2);
+        assert!(sheet.subs(safe, 0.4).distance(safe_rail) < 1e-8);
+        let safe_cut = trim_sheet(&sheet, &samples(safe)).expect("safe control is a useful exact crop");
+        let (Some((safe_lo, safe_hi)), Some((safe_v0, safe_v1))) = safe_cut.try_range_tuple() else {
+            panic!("expected a finite safe-crop domain");
+        };
+        assert!(safe_lo <= safe && safe <= safe_hi && safe_v0 <= 0.4 && 0.4 <= safe_v1);
+        assert!(safe_cut.subs(safe, 0.4).distance(safe_rail) < 1e-7, "safe crop lost the authored rail");
+
+        let near = 0.5000004;
+        let authored_rail = Point3::new(0.08, 100.0, 0.008);
+        assert!(sheet.subs(near, 0.4).distance(authored_rail) < 1e-8);
+        let padded = near + (near - lo) * SHEET_MARGIN;
+        assert!(padded > 0.5 && padded - 0.5 < truck_modeling::TOLERANCE);
+        let Some(cropped) = trim_sheet(&sheet, &samples(near)) else {
+            return; // Keeping the exact original support is always safe.
+        };
+        let (Some((_, hi)), Some((va, vb))) = cropped.try_range_tuple() else {
+            panic!("expected a finite cropped support");
+        };
+        assert!(va <= 0.4 && 0.4 <= vb);
+        if hi < near {
+            // On this specific affine-X patch the cropped upper rail at
+            // v=0.4 is the physical closest point, not an extrapolation.
+            assert!((hi - 0.5).abs() < 1e-12, "unexpected upper knot={hi}");
+            let error = cropped.subs(hi, 0.4).distance(authored_rail);
+            let expected = f64::hypot(0.08, 0.008);
+            assert!((error - expected).abs() < 1e-7, "unexpected residual={error}");
+            panic!("STEP export sheet crop snapped behind its live trim rail: {error:.9} mm");
+        }
+        assert!(cropped.subs(near, 0.4).distance(authored_rail) < 1e-7);
+    }
 
     #[test]
     fn islands_are_solids_of_their_own_not_voids() {

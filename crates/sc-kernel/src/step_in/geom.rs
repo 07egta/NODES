@@ -158,7 +158,12 @@ pub(super) fn transformation_basis(
     // The orthogonal complement of X and Z is one-dimensional. Projecting
     // axis 2 therefore selects a sign, including an explicitly mirrored basis.
     let side = axis2.unwrap_or_else(mt::Vector3::unit_y).dot(y);
-    if !side.is_finite() || side.abs() <= 1e-12 {
+    // For two orthogonal, exactly cardinal authored axes, y is also cardinal.
+    // Its projection reads a single authored ratio with no cancellation. Keep
+    // the existing ambiguity guard for default or non-cardinal axes.
+    let cardinal = |v: mt::Vector3| [mt::Vector3::unit_x(), mt::Vector3::unit_y(), mt::Vector3::unit_z()].into_iter().any(|a| v == a || v == -a);
+    let exact_projection = || axis2.is_some() && axis1.is_some_and(cardinal) && axis3.is_some_and(cardinal);
+    if !side.is_finite() || side == 0.0 || (side.abs() <= 1e-12 && !exact_projection()) {
         return Err("transformation axis 2 is in the plane of axes 1 and 3".into());
     }
     Ok((x, if side < 0.0 { -y } else { y }, z))
@@ -643,6 +648,114 @@ fn open_conic_param(g: &CurveGeo, p: mt::Point3, tol: f64) -> R<f64> {
     Ok(t)
 }
 
+/// A Cartesian master can carry a point and a redundant finite parameter in
+/// either order. Do not let the alternate parameter override the authored point.
+fn explicit_cartesian_trim_ref(entry: Option<&Param>) -> Option<u64> {
+    let parameter = |value: &Param| match value {
+        Param::Typed(name, values) if name == "PARAMETER_VALUE" => match values.as_slice() {
+            [Param::Int(_)] => true,
+            [Param::Real(value)] => value.is_finite(),
+            _ => false,
+        },
+        _ => false,
+    };
+    match entry?.as_list()? {
+        [Param::Ref(id)] => Some(*id),
+        [Param::Ref(id), other] | [other, Param::Ref(id)] if parameter(other) => Some(*id),
+        _ => None,
+    }
+}
+
+/// Resolve exactly one unambiguous 3D-master surface wrapper. Other wrapper
+/// kinds, PCURVE masters and nested wrappers retain the previous route.
+fn open_conic_explicit_trim_entity<'a>(cx: &Ctx<'a>, id: u64) -> R<&'a Entity> {
+    let source = entity(cx, id)?;
+    if source.name() == "SURFACE_CURVE"
+        && source.params().get(3).and_then(Param::as_enum) == Some("CURVE_3D")
+        && let Some(inner) = source.params().get(1).and_then(Param::as_ref_id)
+    {
+        return entity(cx, inner);
+    }
+    Ok(source)
+}
+
+/// A singleton STEP parameter selector is strictly a finite real or integer,
+/// not a nested measure and not an alternate Cartesian/parameter pair.
+fn explicit_single_parameter(entry: Option<&Param>) -> Option<f64> {
+    let [Param::Typed(name, values)] = entry?.as_list()? else {
+        return None;
+    };
+    if name != "PARAMETER_VALUE" {
+        return None;
+    }
+    let parameter = match values.as_slice() {
+        [Param::Int(n)] => *n as f64,
+        [Param::Real(n)] => *n,
+        _ => return None,
+    };
+    parameter.is_finite().then_some(parameter)
+}
+
+/// Respect the explicitly authored interval before building a legacy open-
+/// parabola edge from its vertices. Other trim forms keep their old route;
+/// this does not convert swept profiles or reinterpret an edge's direction.
+pub(super) fn validate_explicit_parabola_edge_trim(cx: &Ctx, id: u64, basis: &CurveGeo, front: mt::Point3, back: mt::Point3) -> R<()> {
+    let CurveGeo::Parabola { f, focal } = basis else {
+        return Ok(());
+    };
+    let curve = open_conic_explicit_trim_entity(cx, id)?;
+    let p = curve.params();
+    if curve.name() != "TRIMMED_CURVE" {
+        return Ok(());
+    }
+    let Some(inner) = p.get(1).and_then(Param::as_ref_id) else {
+        return Ok(());
+    };
+    let master = p.get(5).and_then(Param::as_enum);
+    let (start, end, sense) = match master {
+        Some("CARTESIAN") => {
+            let (Some(first), Some(second)) = (explicit_cartesian_trim_ref(p.get(2)), explicit_cartesian_trim_ref(p.get(3))) else {
+                return Ok(());
+            };
+            if entity(cx, inner)?.name() != "PARABOLA" {
+                return Ok(());
+            }
+            let sense = p.get(4).and_then(Param::as_bool).ok_or("parabola trim without a sense")?;
+            let selector =
+                |id| open_conic_param(basis, point(cx, id)?, cx.snap).map_err(|err| format!("parabola trim selector is off its basis: {err}"));
+            (selector(first)?, selector(second)?, sense)
+        }
+        // A directly authored PARABOLA parameter is dimensionless in STEP:
+        // P(u)=C+F(u²x+2uy). Do not convert it with the angle-unit scale.
+        Some("PARAMETER") if entity(cx, id)?.name() == "TRIMMED_CURVE" => {
+            let (Some(first), Some(second)) = (explicit_single_parameter(p.get(2)), explicit_single_parameter(p.get(3))) else {
+                return Ok(());
+            };
+            if entity(cx, inner)?.name() != "PARABOLA" {
+                return Ok(());
+            }
+            let sense = p.get(4).and_then(Param::as_bool).ok_or("parabola trim without a sense")?;
+            (first, second, sense)
+        }
+        _ => return Ok(()),
+    };
+    if (sense && start >= end) || (!sense && start <= end) {
+        return Err("parabola trim sense disagrees with its endpoints".into());
+    }
+    let (lo, hi) = (start.min(end), start.max(end));
+    for vertex in [front, back] {
+        let t = open_conic_param(basis, vertex, cx.snap)?;
+        let bound = t.clamp(lo, hi);
+        // Do not compare distances in dimensionless parameter units. Accept exporter
+        // rounding only when the topological vertex stays within the existing
+        // model-space snap of the endpoint, and preserve the original edge builder.
+        if bound != t && !(vertex.distance(f.at(focal * bound * bound, 2.0 * focal * bound, 0.0)) <= cx.snap) {
+            return Err("parabola edge vertex lies outside its declared trim interval".into());
+        }
+    }
+    Ok(())
+}
+
 /// The open conic between parameters `t0` and `t1` as a kernel curve.
 fn open_conic_curve(g: &CurveGeo, t0: f64, t1: f64) -> R<mt::Curve> {
     match g {
@@ -650,6 +763,75 @@ fn open_conic_curve(g: &CurveGeo, t0: f64, t1: f64) -> R<mt::Curve> {
         CurveGeo::Parabola { f, focal } => Ok(mt::Curve::BSplineCurve(parabola_arc(f, *focal, t0, t1))),
         _ => Err("not an open conic".into()),
     }
+}
+
+/// Validate an explicit Cartesian or directly authored parameter trim of an open hyperbola edge.
+/// Existing geometry stays vertex-built, and ORIENTED_EDGE use remains separate.
+pub(super) fn validate_explicit_hyperbola_edge_trim(
+    cx: &Ctx,
+    id: u64,
+    basis: &CurveGeo,
+    front: mt::Point3,
+    back: mt::Point3,
+    edge_same_sense: bool,
+) -> R<()> {
+    let CurveGeo::Hyperbola { f, a, b } = basis else {
+        return Ok(());
+    };
+    let curve = open_conic_explicit_trim_entity(cx, id)?;
+    let p = curve.params();
+    if curve.name() != "TRIMMED_CURVE" {
+        return Ok(());
+    }
+    let Some(inner) = p.get(1).and_then(Param::as_ref_id) else {
+        return Ok(());
+    };
+    let (start, end, trim_sense) = match p.get(5).and_then(Param::as_enum) {
+        Some("CARTESIAN") => {
+            let (Some(first), Some(second)) = (explicit_cartesian_trim_ref(p.get(2)), explicit_cartesian_trim_ref(p.get(3))) else {
+                return Ok(());
+            };
+            if entity(cx, inner)?.name() != "HYPERBOLA" {
+                return Ok(());
+            }
+            let sense = p.get(4).and_then(Param::as_bool).ok_or("hyperbola trim without a sense")?;
+            let selector =
+                |id| open_conic_param(basis, point(cx, id)?, cx.snap).map_err(|err| format!("hyperbola trim selector is off its basis: {err}"));
+            (selector(first)?, selector(second)?, sense)
+        }
+        // The direct hyperbola uses x=a cosh(t), y=b sinh(t); t is
+        // dimensionless. Preserve the existing fallback for wrappers.
+        Some("PARAMETER") if entity(cx, id)?.name() == "TRIMMED_CURVE" => {
+            let (Some(first), Some(second)) = (explicit_single_parameter(p.get(2)), explicit_single_parameter(p.get(3))) else {
+                return Ok(());
+            };
+            if entity(cx, inner)?.name() != "HYPERBOLA" {
+                return Ok(());
+            }
+            let sense = p.get(4).and_then(Param::as_bool).ok_or("hyperbola trim without a sense")?;
+            (first, second, sense)
+        }
+        _ => return Ok(()),
+    };
+    if start == end || (start < end) != trim_sense {
+        return Err("hyperbola trim sense disagrees with its endpoints".into());
+    }
+    let (lo, hi) = (start.min(end), start.max(end));
+    let vertex_parameter = |vertex: mt::Point3| -> R<f64> {
+        let t = open_conic_param(basis, vertex, cx.snap)?;
+        let bound = t.clamp(lo, hi);
+        // Allow exporter rounding in physical space without changing the existing
+        // vertex or using a dimensionless parameter epsilon.
+        if bound != t && !(vertex.distance(f.at(a * bound.cosh(), b * bound.sinh(), 0.0)) <= cx.snap) {
+            return Err("hyperbola edge vertex lies outside its declared trim interval".into());
+        }
+        Ok(t)
+    };
+    let (front_t, back_t) = (vertex_parameter(front)?, vertex_parameter(back)?);
+    if front_t == back_t || edge_same_sense != ((front_t < back_t) == trim_sense) {
+        return Err("hyperbola edge sense disagrees with its trimmed geometry".into());
+    }
+    Ok(())
 }
 
 fn conic_angle(f: &Frame, a: f64, b: f64, p: mt::Point3) -> f64 {
@@ -1078,6 +1260,28 @@ pub(crate) fn revolved_oriented(curve: mt::Curve, o: mt::Point3, axis: mt::Vecto
     revolved(curve, o, -axis)
 }
 
+/// NURBS is projective: every homogeneous pole can share one scale.
+/// Normalize only uniformly tiny STEP surface weights. Truck's rational
+/// derivative uses w squared and cubed, even when the represented shape has
+/// ordinary model-space coordinates. Preserve ordinary and broad-ratio nets.
+fn stabilize_extreme_surface_weights(weights: &mut [Vec<f64>]) {
+    const EXPONENT: u64 = 0x7ff << 52;
+    const SAFE_LOW: f64 = f64::from_bits((1023 - 128) << 52);
+    let (least, largest) = weights.iter().flatten().fold((f64::INFINITY, 0.0_f64), |(lo, hi), &w| (lo.min(w), hi.max(w)));
+    if largest == 0.0 || largest >= SAFE_LOW {
+        return;
+    }
+    // Use a finite power of two, including MIN_POSITIVE if the largest
+    // input is subnormal. Scaling is exact when the results stay normal.
+    let scale = f64::from_bits((largest.to_bits() & EXPONENT).max(f64::MIN_POSITIVE.to_bits()));
+    if least / scale < SAFE_LOW {
+        return; // Do not collapse tiny relative weights in a broad-ratio net.
+    }
+    for weight in weights.iter_mut().flatten() {
+        *weight /= scale;
+    }
+}
+
 pub(crate) fn bspline_surface(cx: &Ctx, e: &Entity) -> R<mt::Surface> {
     let (base, knots, kind): (Vec<Param>, Option<[Option<&Param>; 4]>, &str) = if e.is_complex() {
         let b = e.record("B_SPLINE_SURFACE").ok_or("complex surface without B_SPLINE_SURFACE")?;
@@ -1130,7 +1334,7 @@ pub(crate) fn bspline_surface(cx: &Ctx, e: &Entity) -> R<mt::Surface> {
     let bsp = mt::BSplineSurface::try_new((ku, kv), ctrl).map_err(|e| format!("B-spline surface: {e}"))?;
     match e.record("RATIONAL_B_SPLINE_SURFACE") {
         Some(r) => {
-            let w: Vec<Vec<f64>> = r
+            let mut w: Vec<Vec<f64>> = r
                 .first()
                 .and_then(Param::as_list)
                 .ok_or("rational surface without weights")?
@@ -1140,10 +1344,148 @@ pub(crate) fn bspline_surface(cx: &Ctx, e: &Entity) -> R<mt::Surface> {
             if w.len() != nu || w.iter().any(|r| r.len() != nv) {
                 return Err("weights do not match the control net".into());
             }
+            stabilize_extreme_surface_weights(&mut w);
             let n = mt::NurbsSurface::<mt::Vector4>::try_from_bspline_and_weights(bsp, w).map_err(|e| format!("rational surface: {e}"))?;
             Ok(mt::Surface::NurbsSurface(mt::NurbsSurface::new(clamped_surface(n.into_non_rationalized()))))
         }
         None => Ok(mt::Surface::BSplineSurface(clamped_surface(bsp))),
+    }
+}
+
+#[cfg(test)]
+mod nurbs_weight_scale_tests {
+    use super::*;
+    use mt::ParametricSurface;
+    use solidcraft_geom::Vec3;
+
+    #[test]
+    fn common_weight_scale_preserves_a_rational_step_quarter_cylinder() {
+        // A single quadratic rational quarter circle of radius 2 swept
+        // over 3 mm. Only the common weight multiplier changes between files.
+        let h = std::f64::consts::FRAC_1_SQRT_2;
+        let source = |scale: f64| {
+            let mid = scale * h;
+            format!(
+                "ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION(('Rational surface common weight scale witness'),'2;1');
+FILE_NAME('rational-quarter-cylinder.step','',(''),(''),'','hand','');
+FILE_SCHEMA(('AUTOMOTIVE_DESIGN {{ 1 0 10303 214 1 1 1 1 }}'));
+ENDSEC;
+DATA;
+#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=DIRECTION('',(0.,0.,1.));
+#3=DIRECTION('',(1.,0.,0.));
+#4=AXIS2_PLACEMENT_3D('',#1,#2,#3);
+#5=CARTESIAN_POINT('',(2.,0.,0.));
+#6=CARTESIAN_POINT('',(2.,2.,0.));
+#7=CARTESIAN_POINT('',(0.,2.,0.));
+#8=CARTESIAN_POINT('',(2.,0.,3.));
+#9=CARTESIAN_POINT('',(2.,2.,3.));
+#10=CARTESIAN_POINT('',(0.,2.,3.));
+#11=CARTESIAN_POINT('',(0.,0.,3.));
+#12=AXIS2_PLACEMENT_3D('',#11,#2,#3);
+#13=CIRCLE('',#4,2.);
+#14=CIRCLE('',#12,2.);
+#15=VECTOR('',#2,1.);
+#16=LINE('',#7,#15);
+#17=LINE('',#5,#15);
+#18=VERTEX_POINT('',#5);
+#19=VERTEX_POINT('',#7);
+#20=VERTEX_POINT('',#10);
+#21=VERTEX_POINT('',#8);
+#22=EDGE_CURVE('',#18,#19,#13,.T.);
+#23=EDGE_CURVE('',#19,#20,#16,.T.);
+#24=EDGE_CURVE('',#20,#21,#14,.F.);
+#25=EDGE_CURVE('',#21,#18,#17,.F.);
+#26=ORIENTED_EDGE('',*,*,#22,.T.);
+#27=ORIENTED_EDGE('',*,*,#23,.T.);
+#28=ORIENTED_EDGE('',*,*,#24,.T.);
+#29=ORIENTED_EDGE('',*,*,#25,.T.);
+#30=EDGE_LOOP('',(#26,#27,#28,#29));
+#31=FACE_OUTER_BOUND('',#30,.T.);
+#32=(BOUNDED_SURFACE()B_SPLINE_SURFACE(2,1,((#5,#8),(#6,#9),(#7,#10)),.UNSPECIFIED.,.F.,.F.,.F.)
+B_SPLINE_SURFACE_WITH_KNOTS((3,3),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.)GEOMETRIC_REPRESENTATION_ITEM()
+RATIONAL_B_SPLINE_SURFACE((({scale:.16E},{scale:.16E}),({mid:.16E},{mid:.16E}),({scale:.16E},{scale:.16E})))REPRESENTATION_ITEM('')SURFACE());
+#33=ADVANCED_FACE('',(#31),#32,.T.);
+#34=OPEN_SHELL('',(#33));
+#35=SHELL_BASED_SURFACE_MODEL('Rational quarter cylinder',(#34));
+#36=SHAPE_REPRESENTATION('',(#35),#37);
+#37=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#38))GLOBAL_UNIT_ASSIGNED_CONTEXT((#39,#40))REPRESENTATION_CONTEXT('',''));
+#38=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-6),#39,'','');
+#39=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#40=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+#41=APPLICATION_CONTEXT('configuration controlled 3d designs of mechanical parts and assemblies');
+#42=PRODUCT_CONTEXT('',#41,'mechanical');
+#43=PRODUCT('NURBS-WEIGHTS','Rational quarter cylinder','',(#42));
+#44=PRODUCT_DEFINITION_FORMATION('','',#43);
+#45=PRODUCT_DEFINITION_CONTEXT('part definition',#41,'design');
+#46=PRODUCT_DEFINITION('design','',#44,#45);
+#47=PRODUCT_DEFINITION_SHAPE('','',#46);
+#48=SHAPE_DEFINITION_REPRESENTATION(#47,#36);
+ENDSEC;
+END-ISO-10303-21;
+"
+            )
+        };
+        let read_surface = |text: &str| {
+            assert_eq!(crate::step_validate(text).unwrap(), 48);
+            let ex = super::super::p21::parse(text).unwrap();
+            let cx = Ctx { ex: &ex, len: 1.0, ang: 1.0, tol: 1e-6, snap: 1e-6 };
+            let trim = [5, 7, 10, 8].map(|id| point(&cx, id).unwrap());
+            let support = surface(&cx, 32, &trim, &[], true, 0).unwrap();
+            assert!(matches!(support, mt::Surface::NurbsSurface(_)), "expected parsed rational surface");
+            support
+        };
+        let finite = |v: mt::Vector3| [v.x, v.y, v.z].into_iter().all(f64::is_finite);
+        let check_position = |s: &mt::Surface| {
+            let z_middle = 1.5;
+            let midpoint = mt::Point3::new(2.0 * h, 2.0 * h, z_middle);
+            assert!(s.subs(0.5, 0.5).distance(midpoint) < 1e-10, "midpoint {:?}", s.subs(0.5, 0.5));
+        };
+        let check_derivatives = |s: &mt::Surface| {
+            let d = 4.0 / (1.0 + h);
+            let du = s.uder(0.5, 0.5);
+            let dv = s.vder(0.5, 0.5);
+            let normal = s.normal(0.5, 0.5);
+            assert!(finite(du) && (du - mt::Vector3::new(-d, d, 0.0)).magnitude() < 1e-9, "du={du:?}");
+            assert!(finite(dv) && (dv - mt::Vector3::new(0., 0., 3.)).magnitude() < 1e-9, "dv={dv:?}");
+            assert!(finite(normal) && (normal - mt::Vector3::new(h, h, 0.)).magnitude() < 1e-9, "normal={normal:?}");
+        };
+        let check_import = |text: &str| {
+            let doc = crate::step_import(text).unwrap();
+            let [body] = doc.bodies.as_slice() else { panic!("expected one authored open NURBS face: {:?}", doc.warnings) };
+            assert!(doc.warnings.is_empty() && !body.closed && body.file_faces == 1, "{:?}", doc.warnings);
+            assert_eq!((body.body.face_count(), body.body.edge_count(), body.body.vertex_count()), (1, 4, 4));
+            let m = crate::measure(&body.body).unwrap();
+            assert!((m.area - 3.0 * PI).abs() < 1.5e-2, "quarter-cylinder area={}", m.area);
+            assert!(m.bbox.min.dist(Vec3::ZERO) < 1e-5 && m.bbox.max.dist(Vec3::new(2., 2., 3.)) < 1e-5);
+        };
+        for scale in [1.0, 8.0] {
+            let text = source(scale);
+            let s = read_surface(&text);
+            check_position(&s);
+            check_derivatives(&s);
+            check_import(&text);
+        }
+
+        let text = source(1e-200);
+        let s = read_surface(&text);
+        check_position(&s);
+        // A homogeneous point still projects correctly in the old path,
+        // but squaring its tiny weight underflows in the derivative quotient.
+        let (du, dv, n) = (s.uder(0.5, 0.5), s.vder(0.5, 0.5), s.normal(0.5, 0.5));
+        if !finite(du) && !finite(dv) && !finite(n) {
+            let public_read = match crate::step_import(&text) {
+                Ok(doc) => format!("bodies={} warnings={:?}", doc.bodies.len(), doc.warnings),
+                Err(e) => e.to_string(),
+            };
+            panic!(
+                "common tiny STEP NURBS weights made both tangents and normal nonfinite: du={du:?} dv={dv:?} normal={n:?}; public import: {public_read}"
+            );
+        }
+        check_derivatives(&s);
+        check_import(&text);
     }
 }
 
@@ -1215,6 +1557,7 @@ pub(crate) fn surface(cx: &Ctx, id: u64, extent: &[mt::Point3], seam: &[mt::Poin
     if depth > MAX_GEOM_DEPTH {
         return Err("surface definitions nested too deeply".into());
     }
+    let source_id = id;
     let (id, offset) = offset_basis(cx, id, depth)?;
     let e = entity(cx, id)?;
     if e.is_complex() {
@@ -1248,9 +1591,26 @@ pub(crate) fn surface(cx: &Ctx, id: u64, extent: &[mt::Point3], seam: &[mt::Poin
             }
             let t = a.tan();
             let (mut lo, mut hi) = span_along(extent, f.o, f.z);
+            // ISO 10303-42 permits a signed radial law on either side of the apex.
+            // Recognize the negative nappe only from the authored boundary, not
+            // the padded profile range. Keep wrapped/offset and mixed cases on
+            // the existing path.
+            let negative_nappe = if depth == 0 && source_id == id && offset == 0.0 {
+                let mut negative = false;
+                let all_nonpositive = extent.iter().all(|q| {
+                    let axial_radius = (q - f.o).dot(f.z) * t;
+                    let signed_radius = r + axial_radius;
+                    let rounding = 32.0 * f64::EPSILON * (r.abs() + axial_radius.abs());
+                    negative |= signed_radius < -rounding;
+                    signed_radius.is_finite() && signed_radius <= 0.0
+                });
+                all_nonpositive && negative
+            } else {
+                false
+            };
             // Stop at the apex.
             let apex = -r / t;
-            if t > 0.0 {
+            if (t > 0.0) != negative_nappe {
                 lo = lo.max(apex);
             } else {
                 hi = hi.min(apex);
@@ -1258,8 +1618,10 @@ pub(crate) fn surface(cx: &Ctx, id: u64, extent: &[mt::Point3], seam: &[mt::Poin
             if hi - lo <= 1e-9 {
                 return Err("cone face has no extent".into());
             }
-            let line = mt::Curve::Line(mt::Line(f.at(r + lo * t, 0.0, lo), f.at(r + hi * t, 0.0, hi)));
-            Ok(revolved_oriented(line, f.o, f.z, 0.5, (f.x * a.cos() - f.z * a.sin()) * sign))
+            let (radius_lo, radius_hi, normal_z) =
+                if negative_nappe { ((-r - lo * t).max(0.0), (-r - hi * t).max(0.0), a.sin()) } else { (r + lo * t, r + hi * t, -a.sin()) };
+            let line = mt::Curve::Line(mt::Line(f.at(radius_lo, 0.0, lo), f.at(radius_hi, 0.0, hi)));
+            Ok(revolved_oriented(line, f.o, f.z, 0.5, (f.x * a.cos() + f.z * normal_z) * sign))
         }
         "SPHERICAL_SURFACE" => {
             let f = placement()?;
@@ -1367,5 +1729,127 @@ pub(crate) fn surface(cx: &Ctx, id: u64, extent: &[mt::Point3], seam: &[mt::Poin
             surface(cx, p.get(1).and_then(Param::as_ref_id).ok_or("trimmed surface without basis")?, extent, seam, sense, depth + 1)
         }
         n => Err(format!("unsupported surface {n}")),
+    }
+}
+
+#[cfg(test)]
+mod cone_nappe_tests {
+    use super::*;
+    use mt::ParametricSurface;
+    use solidcraft_geom::Vec3;
+    use std::f64::consts::FRAC_PI_4;
+
+    #[test]
+    fn conical_surface_preserves_a_quarter_frustum_on_the_negative_nappe() {
+        let source = |side: i32, axis: i32| {
+            let (z2, z4) = (2 * side, 4 * side);
+            // For decreasing world Z the loop order is reversed, so the
+            // exterior normal still points away from the axis.
+            let (su, order) = if side > 0 { ("T", "#31,#32,#33,#34") } else { ("F", "#34,#33,#32,#31") };
+            format!(
+                "ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION(('Conical surface nappe witness'),'2;1');
+FILE_NAME('cone-quarter-frustum.step','',(''),(''),'','hand','');
+FILE_SCHEMA(('AUTOMOTIVE_DESIGN {{ 1 0 10303 214 1 1 1 1 }}'));
+ENDSEC;
+DATA;
+#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=DIRECTION('',(0.,0.,1.));
+#3=DIRECTION('',(1.,0.,0.));
+#4=DIRECTION('',(0.,0.,{axis}.));
+#5=AXIS2_PLACEMENT_3D('',#1,#4,#3);
+#6=CONICAL_SURFACE('',#5,0.,{FRAC_PI_4:.16E});
+#7=DIRECTION('',(0.,1.,{side}.));
+#8=DIRECTION('',(1.,0.,{side}.));
+#9=VECTOR('',#7,1.);
+#10=VECTOR('',#8,1.);
+#11=CARTESIAN_POINT('',(2.,0.,{z2}.));
+#12=CARTESIAN_POINT('',(0.,2.,{z2}.));
+#13=CARTESIAN_POINT('',(0.,4.,{z4}.));
+#14=CARTESIAN_POINT('',(4.,0.,{z4}.));
+#15=VERTEX_POINT('',#11);
+#16=VERTEX_POINT('',#12);
+#17=VERTEX_POINT('',#13);
+#18=VERTEX_POINT('',#14);
+#19=CARTESIAN_POINT('',(0.,0.,{z2}.));
+#20=CARTESIAN_POINT('',(0.,0.,{z4}.));
+#21=AXIS2_PLACEMENT_3D('',#19,#2,#3);
+#22=AXIS2_PLACEMENT_3D('',#20,#2,#3);
+#23=CIRCLE('',#21,2.);
+#24=CIRCLE('',#22,4.);
+#25=LINE('',#12,#9);
+#26=LINE('',#11,#10);
+#27=EDGE_CURVE('',#15,#16,#23,.T.);
+#28=EDGE_CURVE('',#16,#17,#25,.T.);
+#29=EDGE_CURVE('',#17,#18,#24,.F.);
+#30=EDGE_CURVE('',#18,#15,#26,.F.);
+#31=ORIENTED_EDGE('',*,*,#27,.{su}.);
+#32=ORIENTED_EDGE('',*,*,#28,.{su}.);
+#33=ORIENTED_EDGE('',*,*,#29,.{su}.);
+#34=ORIENTED_EDGE('',*,*,#30,.{su}.);
+#35=EDGE_LOOP('',({order}));
+#36=FACE_OUTER_BOUND('',#35,.T.);
+#37=ADVANCED_FACE('',(#36),#6,.T.);
+#38=OPEN_SHELL('',(#37));
+#39=SHELL_BASED_SURFACE_MODEL('Quarter cone',(#38));
+#40=SHAPE_REPRESENTATION('',(#39),#41);
+#41=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#42))GLOBAL_UNIT_ASSIGNED_CONTEXT((#43,#44))REPRESENTATION_CONTEXT('',''));
+#42=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-6),#43,'','');
+#43=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#44=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+#45=APPLICATION_CONTEXT('configuration controlled 3d designs of mechanical parts and assemblies');
+#46=PRODUCT_CONTEXT('',#45,'mechanical');
+#47=PRODUCT('CONE-NAPPE','Quarter cone','',(#46));
+#48=PRODUCT_DEFINITION_FORMATION('','',#47);
+#49=PRODUCT_DEFINITION_CONTEXT('part definition',#45,'design');
+#50=PRODUCT_DEFINITION('design','',#48,#49);
+#51=PRODUCT_DEFINITION_SHAPE('','',#50);
+#52=SHAPE_DEFINITION_REPRESENTATION(#51,#40);
+ENDSEC;
+END-ISO-10303-21;
+"
+            )
+        };
+        let support = |text: &str| {
+            assert_eq!(crate::step_validate(text).unwrap(), 52);
+            let ex = super::super::p21::parse(text).unwrap();
+            let cx = Ctx { ex: &ex, len: 1.0, ang: 1.0, tol: 1e-6, snap: 1e-6 };
+            let trim = [11, 12, 13, 14].map(|id| point(&cx, id).unwrap());
+            surface(&cx, 6, &trim, &[], true, 0)
+        };
+        let check_surface = |surface: &mt::Surface, side: f64| {
+            let h = std::f64::consts::FRAC_1_SQRT_2;
+            let q = mt::Point3::new(3.0 * h, 3.0 * h, 3.0 * side);
+            let uv = truck_meshalgo::tessellation::project_trim_point(surface, q, None, 1e-6).unwrap();
+            assert!(surface.subs(uv.0, uv.1).distance(q) < 1e-6);
+            let normal = mt::Vector3::new(h, h, -side).normalize();
+            assert!(surface.normal(uv.0, uv.1).dot(normal) > 0.99);
+        };
+        let check_import = |text: &str, side: i32| {
+            let doc = crate::step_import(text).unwrap();
+            let [body] = doc.bodies.as_slice() else { panic!("expected one conical sheet: {:?}", doc.warnings) };
+            assert!(doc.warnings.is_empty() && !body.closed && body.file_faces == 1, "{:?}", doc.warnings);
+            assert_eq!((body.body.face_count(), body.body.edge_count(), body.body.vertex_count()), (1, 4, 4));
+            let m = crate::measure(&body.body).unwrap();
+            // ∫[2,4] ∫[0,π/2] |z|√2 du d|z| = 3π√2.
+            let area = 3.0 * PI * 2.0_f64.sqrt();
+            assert!((m.area - area).abs() < 3e-2, "actual area={} expected={area}", m.area);
+            let (lo, hi) = if side > 0 { (2., 4.) } else { (-4., -2.) };
+            assert!(m.bbox.min.dist(Vec3::new(0., 0., lo)) < 1e-5 && m.bbox.max.dist(Vec3::new(4., 4., hi)) < 1e-5);
+        };
+        // Positive reference, and exactly the intended negative-world-Z
+        // geometry on the positive nappe of an explicitly reversed axis.
+        for (side, axis) in [(1, 1), (-1, -1)] {
+            let text = source(side, axis);
+            check_surface(&support(&text).unwrap(), f64::from(side));
+            check_import(&text, side);
+        }
+
+        // With +Z authored, the ISO 10303-42 axial parameter v may be negative.
+        // Radius R+v*tan(α) is then signed; u shifts by π, not the physical face.
+        let text = source(-1, 1);
+        check_surface(&support(&text).expect("valid lower-nappe conical support"), -1.);
+        check_import(&text, -1);
     }
 }

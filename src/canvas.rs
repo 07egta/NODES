@@ -4106,6 +4106,9 @@ impl GraphCanvas {
 }
 
 #[cfg(test)]
+#[path = "canvas_group_name_ime_tests.rs"]
+mod group_name_ime_tests;
+#[cfg(test)]
 #[path = "canvas_minimap_tests.rs"]
 mod minimap_tests;
 
@@ -4172,7 +4175,7 @@ impl GraphCanvas {
                 );
             }
             let lr = ui
-                .interact(band, Id::new(("group_band", gi)), Sense::click_and_drag())
+                .interact(band, Id::new(("group_band", self.wire_menu_epoch, gi)), Sense::click_and_drag())
                 .on_hover_text(format!(
                     "{name}\n{}\nクリックで選択 · ドラッグで移動 · ダブルクリックで折りたたみ／展開 · 右クリックで名前・色・説明・解除\n折りたたみ中はカードと関連配線を非表示（計算・接続は維持）",
                     group.description
@@ -4225,19 +4228,25 @@ impl GraphCanvas {
                     }
                 }
             }
-            lr.context_menu(|ui| {
+            // This menu contains editable fields. The default context
+            // menu closes even when the user clicks or selects inside them.
+            let group_menu = egui::Popup::context_menu(&lr)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+            group_menu.show(|ui| {
                 canvas_menu_placement::constrain_menu(ui);
                 if let Some(g) = p.graph.groups.get_mut(gi) {
                     ui.label(theme::small("グループ名"));
-                    if ui.text_edit_singleline(&mut g.name).changed() {
-                        g.name = annotations::truncate_bytes(&g.name, MAX_GROUP_NAME_BYTES);
+                    let id = ui.make_persistent_id(("group-name", self.wire_menu_epoch, gi));
+                    if let Some(name) = crate::app::canvas_annotation_name_edit(ui, id, &g.name) {
+                        g.name = annotations::truncate_bytes(&name, MAX_GROUP_NAME_BYTES);
                     }
                     ui.label(theme::small("グループの説明"));
-                    if ui.text_edit_multiline(&mut g.description).changed() {
-                        g.description = annotations::truncate_bytes(
-                            &g.description,
-                            MAX_GROUP_DESCRIPTION_BYTES,
-                        );
+                    let id = ui.make_persistent_id(("group-description", self.wire_menu_epoch, gi));
+                    if let Some(description) =
+                        crate::app::canvas_annotation_description_edit(ui, id, &g.description)
+                    {
+                        g.description =
+                            annotations::truncate_bytes(&description, MAX_GROUP_DESCRIPTION_BYTES);
                     }
                     ui.horizontal(|ui| {
                         for c in GROUP_COLORS {
@@ -4257,6 +4266,7 @@ impl GraphCanvas {
                             }
                             if resp.clicked() {
                                 g.color = c;
+                                ui.close();
                             }
                         }
                     });

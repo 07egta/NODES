@@ -499,6 +499,7 @@ impl CommandUi {
                 matches!(event, egui::Event::Key {
                     key: egui::Key::Escape,
                     pressed: true,
+                    repeat: false,
                     modifiers,
                     ..
                 } if *modifiers == egui::Modifiers::NONE)
@@ -1236,34 +1237,92 @@ mod tests {
 
     #[test]
     fn ime_preedit_owns_escape_until_composition_ends() {
-        let ctx = egui::Context::default();
-        let mut graph = Graph::default();
-        let before = graph.clone();
-        let mut modal = CommandUi::default();
-        modal.open();
-        let _ = frame(&ctx, &mut modal, &mut graph, 1, vec![]);
-        let _ = frame(
-            &ctx,
-            &mut modal,
-            &mut graph,
-            1,
-            vec![
-                egui::Event::Ime(egui::ImeEvent::Preedit("ちょく".into())),
+        for batched_terminal in [false, true] {
+            let ctx = egui::Context::default();
+            let mut graph = Graph::default();
+            let before = graph.clone();
+            let mut modal = CommandUi::default();
+            modal.open();
+            modal
+                .runner
+                .start(CommandKind::Line, &graph, 1, [0., 0.])
+                .unwrap();
+            let first = Arg::Point([0., 1., 2.]);
+            modal.runner.submit(first).unwrap();
+            modal.focus_entry = true;
+            assert!(frame(&ctx, &mut modal, &mut graph, 1, vec![]).is_none());
+            let mut events = vec![
+                egui::Event::Ime(egui::ImeEvent::Enabled),
+                egui::Event::Ime(egui::ImeEvent::Preedit("いちてん".into())),
                 escape(),
-            ],
-        );
-        assert!(modal.is_open());
-        assert!(modal.runner.kind().is_none());
-        let _ = frame(
-            &ctx,
-            &mut modal,
-            &mut graph,
-            1,
-            vec![egui::Event::Ime(egui::ImeEvent::Disabled)],
-        );
-        let _ = frame(&ctx, &mut modal, &mut graph, 1, vec![escape()]);
-        assert!(!modal.is_open());
-        assert_eq!(graph, before);
+            ];
+            if batched_terminal {
+                events.push(egui::Event::Ime(egui::ImeEvent::Commit(String::new())));
+            }
+            assert!(frame(&ctx, &mut modal, &mut graph, 1, events).is_none());
+            assert!(modal.is_open());
+            assert_eq!(modal.runner.args(), std::slice::from_ref(&first));
+
+            if !batched_terminal {
+                assert!(
+                    frame(
+                        &ctx,
+                        &mut modal,
+                        &mut graph,
+                        1,
+                        vec![egui::Event::Ime(egui::ImeEvent::Disabled)],
+                    )
+                    .is_none()
+                );
+            }
+            let entry = modal.entry.clone();
+            let outcomes = modal.outcomes.clone();
+            assert!(frame(&ctx, &mut modal, &mut graph, 1, vec![escape()]).is_none());
+            assert!(ctx.input(|input| {
+                input.raw.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        egui::Event::Key {
+                            key: egui::Key::Escape,
+                            pressed: true,
+                            repeat: true,
+                            ..
+                        }
+                    )
+                })
+            }));
+            assert!(
+                modal.is_open(),
+                "a repeat from the IME Escape is not a cancel"
+            );
+            assert_eq!(modal.runner.args(), std::slice::from_ref(&first));
+            assert_eq!(modal.entry, entry);
+            assert_eq!(modal.outcomes, outcomes);
+            assert_eq!(graph, before);
+
+            let release = egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: Some(egui::Key::Escape),
+                modifiers: egui::Modifiers::NONE,
+                pressed: false,
+                repeat: false,
+            };
+            assert!(frame(&ctx, &mut modal, &mut graph, 1, vec![release]).is_none());
+            assert!(modal.is_open());
+            assert!(frame(&ctx, &mut modal, &mut graph, 1, vec![escape()]).is_none());
+            assert!(!modal.is_open());
+            assert!(modal.runner.kind().is_none());
+            assert_eq!(modal.outcomes.len(), outcomes.len() + 1);
+            assert_eq!(
+                modal.outcomes.back(),
+                Some(&HistoryEntry {
+                    kind: Some(CommandKind::Line),
+                    outcome: HistoryOutcome::Cancelled,
+                    phase: "操作",
+                })
+            );
+            assert_eq!(graph, before);
+        }
     }
 
     #[test]

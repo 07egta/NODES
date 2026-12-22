@@ -192,16 +192,41 @@ const OBJECT_TYPES: [DataType; 6] = [
     DataType::Cage,
 ];
 
+/// Match the same width and kana variants as the palette while retaining
+/// the former Unicode case-insensitive matching for object names.
+fn object_search_key(text: &str) -> String {
+    if text.is_ascii() {
+        text.to_ascii_lowercase()
+    } else {
+        crate::ui_polish::normalize(text).to_lowercase()
+    }
+}
+
 /// Rebuild only lightweight rows, only when the object list is open.
 /// The existing scene ID order is retained. No geometry decoding or cloning.
 fn filtered_rows(scene: &CadScene, state: &ObjectListState) -> Vec<ObjectRow> {
-    let query = state.query.trim().to_lowercase();
+    let query = object_search_key(state.query.trim());
+    // Bound the work of each candidate comparison. Longer needles retain
+    // the standard library substring search instead of a repeated scan.
+    let ascii_query = (query.len() <= 8 && query.is_ascii()).then_some(query.as_bytes());
     scene
         .objects()
         .iter()
         .filter_map(|object| {
-            if !query.is_empty() && !object.metadata().name.to_lowercase().contains(&query) {
-                return None;
+            if !query.is_empty() {
+                let name = &object.metadata().name;
+                // Ordinary ASCII names need no per-row allocation. The
+                // Unicode path still supports fullwidth and kana aliases.
+                let matches = if let Some(needle) = ascii_query.filter(|_| name.is_ascii()) {
+                    name.as_bytes()
+                        .windows(needle.len())
+                        .any(|candidate| candidate.eq_ignore_ascii_case(needle))
+                } else {
+                    object_search_key(name).contains(&query)
+                };
+                if !matches {
+                    return None;
+                }
             }
             let kind = object.geometry_type();
             if state.kind.is_some() && state.kind != kind {
@@ -248,7 +273,14 @@ fn edit_object(
     let mut local = object.presentation().clone();
     let before = (metadata.clone(), local.clone());
     ui.label("名前");
-    ui.text_edit_singleline(&mut metadata.name);
+    let name_id = ui.make_persistent_id(("cad-object-name", id.0));
+    if let (_, Some(name)) =
+        super::ime_input::singleline(ui, name_id, &metadata.name, |ui, text, id| {
+            ui.add(egui::TextEdit::singleline(text).id(id))
+        })
+    {
+        metadata.name = name;
+    }
     egui::ComboBox::from_id_salt("object_layer")
         .selected_text(&metadata.layer)
         .show_ui(ui, |ui| {
@@ -373,11 +405,22 @@ fn show_object_list(
         if state.selected.is_some() {
             if rows.iter().any(|row| row.id == id) {
                 ui.push_id(id.0, |ui| {
-                    ui.menu_button("選択中の属性を編集", |ui| {
+                    let draw = |ui: &mut egui::Ui| {
                         if let Err(message) = edit_object(ui, project, id, paths) {
                             error = Some(message);
                         }
-                    });
+                    };
+                    let config = egui::containers::menu::MenuConfig::new()
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+                    if egui::containers::menu::is_in_menu(ui) {
+                        let _ = egui::containers::menu::SubMenuButton::new("選択中の属性を編集")
+                            .config(config)
+                            .ui(ui, draw);
+                    } else {
+                        let _ = egui::containers::menu::MenuButton::new("選択中の属性を編集")
+                            .config(config)
+                            .ui(ui, draw);
+                    }
                 });
             } else {
                 ui.label("選択中のオブジェクトは絞り込み対象外です。");
@@ -452,6 +495,101 @@ mod tests {
     use nodes::model::{Graph, Mesh, Value};
     use nodes::persistence;
     use std::sync::Arc;
+
+    #[test]
+    fn cad_object_name_only_publishes_committed_ime_text() {
+        use egui::{Event, ImeEvent, Key, Modifiers, PointerButton};
+        let ctx = egui::Context::default();
+        let mut project = Project::new("属性", Graph::default());
+        let id = insert(&mut project, "部品", &Value::Point([0.; 3]), "Default");
+        let object = project.cad_scene.get(id).unwrap();
+        let mut metadata = object.metadata().clone();
+        let mut presentation = object.presentation().clone();
+        metadata.color = [21, 43, 65, 255];
+        metadata.attributes.insert("製造".into(), "未検査".into());
+        presentation.visible = false;
+        project
+            .cad_set_object_properties(id, metadata.clone(), presentation.clone())
+            .unwrap();
+        let original = project.clone();
+        let frame = |project: &mut Project, events: Vec<Event>| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(640., 520.),
+                    )),
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default()
+                        .show(ctx, |ui| edit_object(ui, project, id, &[]).unwrap());
+                },
+            )
+        };
+        let _ = frame(&mut project, vec![]);
+        let output = frame(&mut project, vec![]);
+        let pos = find_text(&output, "部品").expect("actual CAD name editor painted");
+        let click = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(&mut project, vec![Event::PointerMoved(pos), click(true)]);
+        frame(&mut project, vec![click(false)]);
+        assert!(ctx.wants_keyboard_input());
+        let end = |pressed| Event::Key {
+            key: Key::End,
+            physical_key: Some(Key::End),
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        for commit in [false, true] {
+            frame(&mut project, vec![end(true)]);
+            frame(&mut project, vec![end(false)]);
+            let out = frame(
+                &mut project,
+                vec![
+                    Event::Ime(ImeEvent::Enabled),
+                    Event::Ime(ImeEvent::Preedit("みかくてい".into())),
+                ],
+            );
+            assert!(
+                find_text(&out, "部品みかくてい").is_some(),
+                "preedit must paint before model assertion"
+            );
+            assert_eq!(
+                project, original,
+                "uncommitted preedit leaked into saved CAD metadata"
+            );
+            if commit {
+                frame(
+                    &mut project,
+                    vec![
+                        Event::Ime(ImeEvent::Commit("確定".into())),
+                        Event::Ime(ImeEvent::Disabled),
+                    ],
+                );
+            } else {
+                frame(&mut project, vec![Event::Ime(ImeEvent::Disabled)]);
+                assert_eq!(project, original);
+            }
+        }
+        metadata.name = "部品確定".into();
+        let object = project.cad_scene.get(id).unwrap();
+        assert_eq!(object.metadata(), &metadata);
+        assert_eq!(object.presentation(), &presentation);
+        let committed = project.clone();
+        frame(&mut project, vec![]);
+        assert_eq!(
+            project, committed,
+            "idle frame must not append the conversion again"
+        );
+    }
 
     fn insert(project: &mut Project, name: &str, value: &Value, layer: &str) -> ObjectId {
         project
@@ -577,6 +715,81 @@ mod tests {
     }
 
     #[test]
+    fn cad_nested_attributes_menu_stays_open_when_focusing_name() {
+        use egui::{Event, Modifiers, PointerButton};
+        let ctx = egui::Context::default();
+        let mut project = Project::new("属性", Graph::default());
+        let id = insert(
+            &mut project,
+            "部品ネスト",
+            &Value::Point([0.; 3]),
+            "Default",
+        );
+        let before = project.clone();
+        let mut state = ObjectListState {
+            selected: Some(id),
+            ..Default::default()
+        };
+        let time = std::cell::Cell::new(0.0);
+        let frame = |project: &mut Project, state: &mut ObjectListState, events| {
+            time.set(time.get() + 0.2);
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200., 900.),
+                    )),
+                    focused: true,
+                    time: Some(time.get()),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.menu_button("属性メニュー試験", |ui| {
+                            assert!(
+                                show_object_list(ui, project, state, &["Default".into()]).is_none()
+                            );
+                        });
+                    });
+                },
+            )
+        };
+        for label in ["属性メニュー試験", "選択中の属性を編集", "部品ネスト"]
+        {
+            let _ = frame(&mut project, &mut state, vec![]);
+            let frame_out = frame(&mut project, &mut state, vec![]);
+            let pos = find_text(&frame_out, label)
+                .unwrap_or_else(|| panic!("visible menu control {label}"));
+            for pressed in [true, false] {
+                let _ = frame(
+                    &mut project,
+                    &mut state,
+                    vec![
+                        Event::PointerMoved(pos),
+                        Event::PointerButton {
+                            pos,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+        }
+        let output = frame(&mut project, &mut state, vec![]);
+        assert!(ctx.wants_keyboard_input());
+        assert!(
+            find_text(&output, "部品ネスト").is_some(),
+            "name editor remains visible after focus click"
+        );
+        assert_eq!(
+            project, before,
+            "opening and focusing the menu must not change object metadata"
+        );
+    }
+
+    #[test]
     fn cad_object_filter_display_fixture_preserves_selected_id() {
         let ctx = egui::Context::default();
         let mut project = Project::new("表示", Graph::default());
@@ -616,6 +829,122 @@ mod tests {
         let out = list_frame(&ctx, &mut project, &mut state, vec![]);
         assert!(find_text(&out, &label).is_some());
         assert_eq!(state.selected, Some(id));
+        assert_eq!(project, before);
+    }
+
+    #[test]
+    fn cad_object_search_matches_width_and_kana_through_paste() {
+        let ctx = egui::Context::default();
+        let mut project = Project::new("日本語の検索", Graph::default());
+        let wanted = insert(&mut project, "Ａ面　パネル", &mesh(), "A");
+        let same_but_hidden = insert(&mut project, "Ａ面　パネル", &mesh(), "非表示/子");
+        let same_but_point = insert(&mut project, "Ａ面　パネル", &Value::Point([0.; 3]), "A");
+        let wrong = insert(&mut project, "Ｂ面　パネル", &mesh(), "A");
+        project
+            .cad_set_layer_style(
+                "非表示",
+                CadLayerStyle {
+                    visible: false,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let before = project.clone();
+        let mut state = ObjectListState {
+            query: String::new(),
+            kind: Some(DataType::Mesh),
+            visibility: VisibilityFilter::Visible,
+            selected: None,
+        };
+        let first = list_frame(&ctx, &mut project, &mut state, vec![]);
+        assert!(find_text(&first, "2 / 4 件").is_some());
+        let pos = find_text(&first, "オブジェクト名で検索").expect("visible search field");
+        let click = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        list_frame(
+            &ctx,
+            &mut project,
+            &mut state,
+            vec![egui::Event::PointerMoved(pos), click(true)],
+        );
+        list_frame(&ctx, &mut project, &mut state, vec![click(false)]);
+        let after = list_frame(
+            &ctx,
+            &mut project,
+            &mut state,
+            vec![egui::Event::Paste("a面 ぱねる".into())],
+        );
+        assert_eq!(
+            state.query, "a面 ぱねる",
+            "paste did not reach the actual search field"
+        );
+        assert!(
+            find_text(&after, "1 / 4 件").is_some(),
+            "the Japanese spelling variant did not find the named visible mesh"
+        );
+        assert!(
+            find_text(
+                &after,
+                &format!("{}: Ａ面　パネル · メッシュ · 表示", wanted.0)
+            )
+            .is_some()
+        );
+        assert!(
+            find_text(
+                &after,
+                &format!("{}: Ａ面　パネル · メッシュ · 非表示", same_but_hidden.0)
+            )
+            .is_none()
+        );
+        assert!(
+            find_text(
+                &after,
+                &format!("{}: Ａ面　パネル · 点 · 表示", same_but_point.0)
+            )
+            .is_none()
+        );
+        assert!(
+            find_text(
+                &after,
+                &format!("{}: Ｂ面　パネル · メッシュ · 表示", wrong.0)
+            )
+            .is_none()
+        );
+        assert_eq!(project, before);
+    }
+
+    #[test]
+    fn cad_object_search_keeps_short_long_and_unicode_substring_rules() {
+        let mut project = Project::new("検索内容を保持", Graph::default());
+        let repeated = insert(
+            &mut project,
+            "AAaAAaAAaAAaAAaAAaAAaAAaAAaAAaAAaAAaAAaB-END",
+            &mesh(),
+            "A",
+        );
+        let unicode = insert(&mut project, "Étage Ａ面　パネル", &mesh(), "A");
+        let unrelated = insert(&mut project, "Coda", &mesh(), "A");
+        let before = project.clone();
+        let mut state = ObjectListState::default();
+        for (query, expected) in [
+            ("aaab-end", vec![repeated]),
+            ("aaaab-end", vec![repeated]),
+            ("aaaaaaaaaaaaaaaaab-end", vec![repeated]),
+            ("aaaaaaaaaaaaaaaaaz-end", vec![]),
+            ("ÉTAGE a面 ぱねる", vec![unicode]),
+            ("　　", vec![repeated, unicode, unrelated]),
+        ] {
+            state.query = query.into();
+            assert_eq!(
+                ids(&filtered_rows(&project.cad_scene, &state)),
+                expected,
+                "{query:?}"
+            );
+        }
         assert_eq!(project, before);
     }
 

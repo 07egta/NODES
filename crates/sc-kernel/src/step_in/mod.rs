@@ -1632,6 +1632,8 @@ impl StepReading {
 #[cfg(test)]
 mod conic_tests;
 #[cfg(test)]
+mod hyperbola_trim_tests;
+#[cfg(test)]
 mod reference_lookup_tests;
 #[cfg(test)]
 mod tests;

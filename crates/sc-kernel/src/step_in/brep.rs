@@ -522,8 +522,11 @@ impl Builder {
         let vs = self.vertex(cx, vs_id)?;
         let ve = self.vertex(cx, ve_id)?;
         let sense = self.source_orientation(p.get(4), "edge curve")?;
-        let g = geom::curve(cx, rid(p.get(3), "edge geometry")?, 0)?;
+        let geometry = rid(p.get(3), "edge geometry")?;
+        let g = geom::curve(cx, geometry, 0)?;
+        geom::validate_explicit_parabola_edge_trim(cx, geometry, &g, vs.point(), ve.point())?;
         let closed = vs_id == ve_id;
+        geom::validate_explicit_hyperbola_edge_trim(cx, geometry, &g, vs.point(), ve.point(), sense)?;
         let pieces =
             guard("step edge", || geom::edge_pieces(&g, vs.point(), ve.point(), sense, closed, cx.tol, cx.snap).map_err(crate::KernelError::Failed))
                 .map_err(|e| e.to_string())?;
