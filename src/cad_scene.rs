@@ -182,6 +182,8 @@ pub struct CadReference {
     pub object: ObjectId,
     pub snapshot_revision: u64,
     /// Stable checksum of the exact stored snapshot, not an authentication token.
+    /// Legacy v1 references may omit it; an intact frozen reference node is
+    /// accepted and explicit refresh writes a fresh checksum.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     snapshot_fingerprint: Option<u64>,
 }
@@ -402,9 +404,12 @@ fn reference_fingerprint(graph: &Graph, id: NodeId) -> Option<u64> {
 }
 
 fn reference_matches(graph: &Graph, reference: &CadReference) -> bool {
-    reference
-        .snapshot_fingerprint
-        .is_some_and(|expected| reference_fingerprint(graph, reference.node) == Some(expected))
+    match reference.snapshot_fingerprint {
+        Some(expected) => reference_fingerprint(graph, reference.node) == Some(expected),
+        // Legacy v1 references have no checksum; accept their intact frozen
+        // reference-node shape and write a fresh checksum on explicit refresh.
+        None => is_reference_node(graph, reference.node),
+    }
 }
 
 fn geometry_kind(value: &Value) -> Result<(), String> {

@@ -530,6 +530,101 @@ fn manually_changed_reference_has_no_impossible_refresh_dependency() {
 }
 
 #[test]
+fn legacy_reference_without_fingerprint_loads_and_refreshes() {
+    let mut p = project();
+    let id = p
+        .cad_insert(&mesh(0.), CadMetadata::default(), &|| false)
+        .unwrap();
+    let reference = p.cad_reference(id, [100., 0.], &|| false).unwrap();
+    let bytes = persistence::encode_normal_copy(&p).unwrap();
+    let mut json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let references = json["cad_scene"]["references"].as_array_mut().unwrap();
+    assert!(references[0].get("snapshot_fingerprint").is_some());
+    references[0]
+        .as_object_mut()
+        .unwrap()
+        .remove("snapshot_fingerprint");
+    let legacy = serde_json::to_vec(&json).unwrap();
+
+    let mut loaded = persistence::decode_project(&legacy).unwrap();
+    let diagnostics = loaded.cad_scene.diagnostics(&loaded.graph);
+    assert!(
+        !diagnostics.contains(&CadDiagnostic::ChangedReferenceNode {
+            object: id,
+            node: reference,
+        }),
+        "{diagnostics:?}"
+    );
+    assert!(!diagnostics.contains(&CadDiagnostic::StaleReference {
+        object: id,
+        node: reference,
+    }));
+
+    loaded
+        .cad_replace_geometry(id, &mesh(7.), &|| false)
+        .unwrap();
+    let diagnostics = loaded.cad_scene.diagnostics(&loaded.graph);
+    assert!(diagnostics.contains(&CadDiagnostic::StaleReference {
+        object: id,
+        node: reference,
+    }));
+    assert!(!diagnostics.contains(&CadDiagnostic::ChangedReferenceNode {
+        object: id,
+        node: reference,
+    }));
+    loaded.cad_refresh_reference(reference, &|| false).unwrap();
+    let evaluation = Evaluator::default().evaluate(&loaded.graph, &|| false);
+    assert_eq!(evaluation.outputs[&reference], Ok(Tree::single(mesh(7.))));
+    assert!(loaded.cad_scene.diagnostics(&loaded.graph).is_empty());
+
+    let saved = persistence::encode_normal_copy(&loaded).unwrap();
+    let saved_json: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    assert!(
+        saved_json["cad_scene"]["references"][0]
+            .get("snapshot_fingerprint")
+            .is_some()
+    );
+    let reloaded = persistence::decode_project(&saved).unwrap();
+    assert_eq!(reloaded.cad_scene, loaded.cad_scene);
+    let evaluation = Evaluator::default().evaluate(&reloaded.graph, &|| false);
+    assert_eq!(evaluation.outputs[&reference], Ok(Tree::single(mesh(7.))));
+}
+
+#[test]
+fn legacy_reference_still_detects_repurposed_reference_node() {
+    let mut p = project();
+    let id = p
+        .cad_insert(&mesh(0.), CadMetadata::default(), &|| false)
+        .unwrap();
+    let reference = p.cad_reference(id, [100., 0.], &|| false).unwrap();
+    let bytes = persistence::encode_normal_copy(&p).unwrap();
+    let mut json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    json["cad_scene"]["references"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("snapshot_fingerprint");
+    let node = json["graph"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|node| node["id"].as_u64() == Some(reference))
+        .unwrap();
+    node.as_object_mut().unwrap().remove("baked");
+    let legacy = serde_json::to_vec(&json).unwrap();
+
+    let mut loaded = persistence::decode_project(&legacy).unwrap();
+    assert!(loaded.cad_scene.diagnostics(&loaded.graph).contains(
+        &CadDiagnostic::ChangedReferenceNode {
+            object: id,
+            node: reference,
+        }
+    ));
+    let before = loaded.clone();
+    assert!(loaded.cad_refresh_reference(reference, &|| false).is_err());
+    assert_eq!(loaded, before);
+}
+
+#[test]
 fn batch_duplicate_preserves_metadata_edit_isolation_and_single_step_undo() {
     let mut p = project();
     let original_meta = CadMetadata {
