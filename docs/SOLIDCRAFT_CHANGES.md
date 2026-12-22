@@ -32,6 +32,7 @@ UI・描画系（egui 0.36 / wgpu。NODES は egui 0.33 なので一切取り込
 
 | 日付 | ファイル | 変更 | 理由 |
 |---|---|---|---|
+| 2026-12-21 | `crates/sc-kernel/src/body.rs`, `crates/sc-kernel/src/mesh_memo_tests.rs` | `MeshMemo` の `made`/`shells` と `volume_at` のキャッシュで、ロック取得前と取得後（毒化・失敗時のフォールバックを含む）・キャッシュ参照前に取り消しを確かめ、`tessellate_at` と `boolean_meshes` はメッシュ計算中にメモのロックを持たないようにした。キャンセル回帰テストを単体テスト（`--lib` で実行）に追加 | 取り消された呼び出しが別スレッドの重いメッシュ計算やメモのロック解放を待ち、キャッシュ済みの成功結果を受け取っていたため。取り消されていないときの結果は同じ |
 | 2026-12-15 | `crates/sc-kernel/src/par.rs`, `vendor/truck-meshalgo/src/cancel.rs` ほか（`vendor/README.md`） | 取り消しの確認を持つ仕事の並列処理は、その仕事専用の rayon プール（使い終わったら次の仕事に再利用）で動かす（`truck_meshalgo::cancel::isolated`） | 共有プールでは、止めた仕事のスレッドが別の仕事の面を盗んで終わるまで戻れず（停止後最大約 0.5 秒）、新しい仕事は空きスレッドを待った（開始まで最大約 0.4 秒）ため。結果は変わらない |
 | 2026-12-14 | `crates/sc-kernel/src/{watch,lib,par,body,ops,offset,heal,boolean_record}.rs`, `crates/sc-kernel/src/step_in/mod.rs`, `vendor/truck-meshalgo`, `vendor/truck-shapeops` | `watch::cancellable` と `watch::Cancel` を追加し、テッセレーション（面の三角形分割の途中を含む）とブーリアン（面の組・面の分割・交線ごと）の中で取り消しを確かめる。取り消し後の結果は捨て、本体のキャッシュにも残さない。truck 側の変更は `vendor/README.md` | パラメータ変更のあとも重いノードが数秒〜数十秒 CPU を使い続けたため。取り消しが無いときの結果はビット単位で同じ |
 | 2026-12-07 | `crates/sc-geom/src/bvh{,_triangles,_tests}.rs` | 三角形専用 BVH の分割、探索、Refit、点・領域検索とベンチマーク | f64 と既存 API を維持し、依存を増やさず大規模メッシュを扱う |
