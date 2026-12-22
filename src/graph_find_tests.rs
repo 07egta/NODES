@@ -282,3 +282,141 @@ fn no_matches_and_clear_do_not_move_or_mutate_the_current_work() {
     assert!(!fixture.app.palette_open);
     assert!(!fixture.app.command_palette.open);
 }
+
+fn with_foreground_picker_fixture(
+    run: impl FnOnce(&egui::Context, &mut eframe::Frame, &mut NodesApp, &Path, [NodeId; 3]),
+) {
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = Scratch(
+        std::env::temp_dir().join(format!("nodes-find-modal-{}-{nonce}", std::process::id())),
+    );
+    std::fs::create_dir(&dir.0).unwrap();
+    let ctx = egui::Context::default();
+    let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+    let mut app = NodesApp::new_with_recovery_path(&cc, None, Some(dir.0.join("unused.png")), None);
+    let (graph, ids) = graph_fixture();
+    app.project = Project::new("作品内検索と保存", graph);
+    app.edits = EditTracker::new(&app.project);
+    app.canvas.select_only(ids[0]);
+    app.find_open = true;
+    app.find_focus = true;
+    app.find_query = DUPLICATE_NAME.into();
+    let mut frame = eframe::Frame::_new_kittest();
+    app_frame(&ctx, &mut frame, &mut app, vec![]);
+    run(&ctx, &mut frame, &mut app, &dir.0, ids);
+}
+
+fn app_frame(
+    ctx: &egui::Context,
+    frame: &mut eframe::Frame,
+    app: &mut NodesApp,
+    events: Vec<egui::Event>,
+) {
+    let _ = ctx.run(input(events), |ctx| eframe::App::update(app, ctx, frame));
+}
+
+#[test]
+fn foreground_save_as_receives_enter_without_moving_find_selection() {
+    with_foreground_picker_fixture(|ctx, frame, app, dir, [first, second, _]| {
+        let graph = app.project.graph.clone();
+        let filename = "別名の作品.morph";
+        app.file_picker = Some(FilePicker::new(
+            FileTask::Save,
+            dir.to_owned(),
+            filename.into(),
+        ));
+        app_frame(ctx, frame, app, vec![]);
+        app_frame(
+            ctx,
+            frame,
+            app,
+            key(egui::Key::Enter, egui::Modifiers::NONE),
+        );
+
+        assert!(
+            app.file_picker.is_none(),
+            "foreground choice must be accepted"
+        );
+        assert_eq!(app.file_path.as_deref(), Some(dir.join(filename).as_path()));
+        assert_eq!(persistence::load(&dir.join(filename)).unwrap().graph, graph);
+        assert!(app.find_open);
+        assert_eq!(app.find_query, DUPLICATE_NAME);
+        assert_eq!(app.find_cursor, 0);
+        assert_eq!(app.canvas.selected, BTreeSet::from([first]));
+
+        app_frame(ctx, frame, app, vec![]);
+        app_frame(
+            ctx,
+            frame,
+            app,
+            key(egui::Key::Enter, egui::Modifiers::NONE),
+        );
+        assert_eq!(app.canvas.selected, BTreeSet::from([second]));
+        assert_eq!(app.project.graph, graph);
+    });
+}
+
+#[test]
+fn foreground_escape_closes_picker_before_find_and_drops_stale_ime_preedit() {
+    with_foreground_picker_fixture(|ctx, frame, app, dir, [first, second, _]| {
+        app_frame(
+            ctx,
+            frame,
+            app,
+            vec![egui::Event::Ime(egui::ImeEvent::Preedit("変換途中".into()))],
+        );
+        assert!(app.find_ime);
+        assert_eq!(app.find_query, DUPLICATE_NAME);
+
+        let filename = "取り消す作品.morph";
+        app.file_picker = Some(FilePicker::new(
+            FileTask::Save,
+            dir.to_owned(),
+            filename.into(),
+        ));
+        app_frame(
+            ctx,
+            frame,
+            app,
+            vec![egui::Event::Ime(egui::ImeEvent::Disabled)],
+        );
+        app_frame(
+            ctx,
+            frame,
+            app,
+            key(egui::Key::Escape, egui::Modifiers::NONE),
+        );
+        assert!(app.file_picker.is_none());
+        assert!(!dir.join(filename).exists());
+        assert!(app.find_open);
+        assert!(!app.find_ime);
+        assert_eq!(app.find_query, DUPLICATE_NAME);
+        assert_eq!(app.canvas.selected, BTreeSet::from([first]));
+
+        app_frame(ctx, frame, app, vec![]);
+        assert!(ctx.memory(|memory| memory.has_focus(egui::Id::new("graph_find_query"))));
+        app_frame(
+            ctx,
+            frame,
+            app,
+            key(egui::Key::Enter, egui::Modifiers::NONE),
+        );
+        assert_eq!(app.canvas.selected, BTreeSet::from([second]));
+        app_frame(
+            ctx,
+            frame,
+            app,
+            key(egui::Key::Escape, egui::Modifiers::NONE),
+        );
+        assert!(!app.find_open, "a later Escape belongs to Find again");
+    });
+}
