@@ -1,0 +1,159 @@
+//! Baked and CAD B-reps with a recovered Boolean preview must survive save/reload.
+use nodes::cad_scene::{CadMetadata, SourceSlot};
+use nodes::engine::Evaluator;
+use nodes::kernel_bridge as kb;
+use nodes::model::{Graph, NodeKind, Tree, Value};
+use nodes::persistence::{self, Project};
+use std::sync::Arc;
+
+fn fallback_body() -> Arc<kb::BrepValue> {
+    let stop = || false;
+    let sphere = kb::sphere([0., 0., 0.], 5., &stop).unwrap();
+    let cylinder = kb::cylinder([0., 0., 0.], [0., 0., 1.], 4.875, 20., &stop).unwrap();
+    let cylinder = kb::translate(&cylinder, [0., 0., -10.], &stop).unwrap();
+    let body = kb::boolean(&sphere, &cylinder, kb::Bool::Difference, &stop).unwrap();
+    assert!(body.is_closed() && body.native_is_closed());
+    assert!(body.uses_recovered_preview());
+    Arc::new(body)
+}
+
+fn single_brep(tree: &Tree) -> Arc<kb::BrepValue> {
+    let mut items = tree.branches.values().flatten();
+    let Some(Value::Brep(body)) = items.next() else {
+        panic!("expected one B-rep");
+    };
+    assert!(items.next().is_none());
+    body.clone()
+}
+
+fn assert_preserved(restored: &kb::BrepValue, original: &kb::BrepValue, volume: f64) {
+    assert!(restored.is_closed());
+    assert!(restored.native_is_closed());
+    assert!(restored.uses_recovered_preview());
+    assert!(restored.recovered_preview().is_some());
+    assert_eq!(restored.preview().as_ref(), original.preview().as_ref());
+    assert_eq!(restored.face_count(), original.face_count());
+    assert!((restored.volume().unwrap() - volume).abs() < 1e-6);
+    assert_eq!(restored, original);
+}
+
+fn subtract_box(body: &kb::BrepValue) -> kb::BrepValue {
+    let stop = || false;
+    let cutter = kb::box_solid(4., 4., 4., &stop).unwrap();
+    let cutter = kb::translate(&cutter, [4., 0., -2.], &stop).unwrap();
+    let result = kb::boolean(body, &cutter, kb::Bool::Difference, &stop).unwrap();
+    assert!(result.is_closed());
+    assert!(result.volume().is_some_and(|volume| volume > 0.));
+    result
+}
+
+#[test]
+fn baked_recovered_preview_survives_project_round_trip() {
+    let original = fallback_body();
+    let volume = original.volume().unwrap();
+    let mut project = Project::new("Recovered bake", Graph::default());
+    let node = project.graph.add(NodeKind::Reroute, [0., 0.]).unwrap();
+    project
+        .graph
+        .bake_node(node, &Tree::single(Value::Brep(original.clone())))
+        .unwrap();
+    let bytes = persistence::encode_normal_copy(&project).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let item = &json["graph"]["nodes"][0]["baked"]["data"]["branches"][0]["items"][0];
+    assert_eq!(item["type"], "brep");
+    assert!(item["recovered_preview"]["vertices"].is_array());
+    assert!(item["recovered_preview"]["triangles"].is_array());
+
+    // A damaged fallback mesh is refused instead of becoming a bad closed body.
+    let mut tampered = json.clone();
+    tampered["graph"]["nodes"][0]["baked"]["data"]["branches"][0]["items"][0]["recovered_preview"]
+        ["triangles"]
+        .as_array_mut()
+        .unwrap()
+        .pop();
+    assert!(persistence::decode_project(&serde_json::to_vec(&tampered).unwrap()).is_err());
+
+    let restored_project = persistence::decode_project(&bytes).unwrap();
+    let evaluation = Evaluator::default().evaluate(&restored_project.graph, &|| false);
+    let restored_tree = evaluation.outputs[&node].as_ref().unwrap();
+    let restored = single_brep(restored_tree);
+    assert_preserved(&restored, &original, volume);
+    subtract_box(&restored);
+}
+
+#[test]
+fn cad_baked_recovered_preview_survives_project_round_trip() {
+    let original = fallback_body();
+    let volume = original.volume().unwrap();
+    let mut project = Project::new("Recovered CAD bake", Graph::default());
+    let source = project.graph.add(NodeKind::Reroute, [0., 0.]).unwrap();
+    project
+        .graph
+        .bake_node(source, &Tree::single(Value::Brep(original.clone())))
+        .unwrap();
+    let slot = SourceSlot {
+        node: source,
+        path: vec![0],
+        index: 0,
+    };
+    let id = project
+        .cad_bake(slot, CadMetadata::default(), &|| false)
+        .unwrap();
+    let bytes = persistence::encode_normal_copy(&project).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let item = &json["cad_scene"]["objects"][0]["geometry"]["branches"][0]["items"][0];
+    assert_eq!(item["type"], "brep");
+    assert!(item["recovered_preview"]["vertices"].is_array());
+    assert!(item["recovered_preview"]["triangles"].is_array());
+
+    let restored_project = persistence::decode_project(&bytes).unwrap();
+    let Value::Brep(restored) = restored_project
+        .cad_scene
+        .get(id)
+        .unwrap()
+        .local_value(&|| false)
+        .unwrap()
+    else {
+        panic!("expected CAD B-rep");
+    };
+    let Value::Brep(world) = restored_project
+        .cad_scene
+        .get(id)
+        .unwrap()
+        .world_value(&|| false)
+        .unwrap()
+    else {
+        panic!("expected CAD B-rep");
+    };
+    assert_preserved(&restored, &original, volume);
+    assert_preserved(&world, &original, volume);
+    subtract_box(&restored);
+}
+
+#[test]
+fn exact_brep_bake_omits_recovered_preview() {
+    let original = Arc::new(kb::box_solid(2., 3., 4., &|| false).unwrap());
+    assert!(!original.uses_recovered_preview());
+    assert!(original.recovered_preview().is_none());
+    let mut project = Project::new("Exact bake", Graph::default());
+    let node = project.graph.add(NodeKind::Reroute, [0., 0.]).unwrap();
+    project
+        .graph
+        .bake_node(node, &Tree::single(Value::Brep(original.clone())))
+        .unwrap();
+    let bytes = persistence::encode_normal_copy(&project).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let item = &json["graph"]["nodes"][0]["baked"]["data"]["branches"][0]["items"][0];
+    assert_eq!(item["type"], "brep");
+    assert!(item.get("recovered_preview").is_none());
+
+    let restored_project = persistence::decode_project(&bytes).unwrap();
+    let evaluation = Evaluator::default().evaluate(&restored_project.graph, &|| false);
+    let restored_tree = evaluation.outputs[&node].as_ref().unwrap();
+    let restored = single_brep(restored_tree);
+    assert!(restored.is_closed() && restored.native_is_closed());
+    assert!(!restored.uses_recovered_preview());
+    assert!(restored.recovered_preview().is_none());
+    assert_eq!(restored.face_count(), original.face_count());
+    assert!((restored.volume().unwrap() - original.volume().unwrap()).abs() < 1e-6);
+}

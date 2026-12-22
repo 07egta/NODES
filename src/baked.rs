@@ -68,13 +68,29 @@ enum ItemJson {
         surface: ExactSurface,
     },
     /// An exact B-rep, stored as the kernel's STEP text (NURBS faces are kept exactly).
+    /// A recovered Boolean fallback preview is stored only when it is in use.
     Brep {
         step: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recovered_preview: Option<RecoveredPreviewJson>,
     },
     /// A plain polygon SubD cage (grid and T-spline cages are refused).
     Cage {
         cage: CageJson,
     },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecoveredPreviewJson {
+    vertices: Vec<[f64; 3]>,
+    triangles: Vec<[u32; 3]>,
+}
+
+#[derive(Serialize)]
+struct RecoveredPreviewRef<'a> {
+    vertices: &'a [[f64; 3]],
+    triangles: &'a [[u32; 3]],
 }
 
 #[derive(Serialize, Deserialize)]
@@ -143,6 +159,8 @@ enum ItemRef<'a> {
     },
     Brep {
         step: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        recovered_preview: Option<RecoveredPreviewRef<'a>>,
     },
     Cage {
         cage: CageRef<'a>,
@@ -238,7 +256,14 @@ fn encode_item(value: &Value) -> Result<ItemRef<'_>, String> {
             if step.len() > MAX_BAKED_BYTES {
                 return Err(size_error(step.len()));
             }
-            Ok(ItemRef::Brep { step })
+            let recovered_preview = b.recovered_preview().map(|preview| RecoveredPreviewRef {
+                vertices: preview.vertices.as_slice(),
+                triangles: preview.triangles.as_slice(),
+            });
+            Ok(ItemRef::Brep {
+                step,
+                recovered_preview,
+            })
         }
         Value::Cage(c) => encode_cage(c).map(|cage| ItemRef::Cage { cage }),
         Value::Text(t) => {
@@ -330,12 +355,25 @@ fn decode_item(item: ItemJson, cancel: &dyn Fn() -> bool) -> Result<Value, Strin
             let geometry = Surface::from_exact_form(surface)?;
             Value::Surface(Arc::new(SurfaceValue::new(geometry, cancel)?))
         }
-        ItemJson::Brep { step } => {
+        ItemJson::Brep {
+            step,
+            recovered_preview,
+        } => {
             let mut bodies = kb::step_import(&step, cancel)?;
             if bodies.len() != 1 {
                 return Err("固定された B-rep の個数が正しくありません。".into());
             }
-            Value::Brep(Arc::new(bodies.remove(0)))
+            let mut body = bodies.remove(0);
+            if let Some(preview) = recovered_preview {
+                body.restore_recovered_preview(
+                    Mesh {
+                        vertices: preview.vertices,
+                        triangles: preview.triangles,
+                    },
+                    cancel,
+                )?;
+            }
+            Value::Brep(Arc::new(body))
         }
         ItemJson::Cage { cage } => {
             let creases = cage.creases.into_iter().map(|[a, b]| (a, b)).collect();
@@ -724,6 +762,36 @@ mod tests {
         data["branches"][0]["items"] = serde_json::Value::Array(items);
         assert!(stored_bytes(&data) <= MAX_BAKED_BYTES);
         assert!(decode_tree(&data, &|| false).unwrap_err().contains("上限"));
+    }
+
+    #[test]
+    fn exact_brep_keeps_the_legacy_schema_and_rejects_a_bad_recovered_preview() {
+        let tree = Tree::single(Value::Brep(Arc::new(
+            kb::box_solid(2., 3., 4., &|| false).unwrap(),
+        )));
+        let encoded = encode_item(&tree.branches[&vec![0]][0]).unwrap();
+        assert_legacy_item(&encoded);
+        let (data, _) = encode_data(&tree).unwrap();
+        let item = &data["branches"][0]["items"][0];
+        assert_eq!(item["type"], "brep");
+        assert!(item.get("recovered_preview").is_none());
+
+        let decoded = decode_tree(&data, &|| false).unwrap();
+        let mut items = decoded.branches.values().flatten();
+        let Some(Value::Brep(body)) = items.next() else {
+            panic!("expected brep");
+        };
+        assert!(items.next().is_none());
+        assert!(body.is_closed() && body.native_is_closed());
+        assert!(!body.uses_recovered_preview());
+        assert!((body.volume().unwrap() - 24.).abs() < 1e-6);
+
+        let mut bad = data.clone();
+        bad["branches"][0]["items"][0]["recovered_preview"] = serde_json::json!({
+            "vertices": [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]],
+            "triangles": [[0, 1, 2]]
+        });
+        assert!(decode_tree(&bad, &|| false).is_err());
     }
 
     #[test]
