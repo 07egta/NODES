@@ -165,6 +165,36 @@ fn leader(leader: &mt::Leader) -> Option<([f64; 2], Vec<f64>, gm::Leader)> {
             if line.0.len() > MAX_EDGE_USES {
                 return None;
             }
+            if gm::tracing() {
+                let pts: Vec<gm::P3> = line.0.iter().copied().map(p3).collect();
+                let seg: Vec<gm::P3> = pts.windows(2).map(|w| [w[1][0] - w[0][0], w[1][1] - w[0][1], w[1][2] - w[0][2]]).collect();
+                let lens: Vec<f64> = seg.iter().map(|d| (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()).collect();
+                let mut sorted = lens.clone();
+                sorted.sort_by(f64::total_cmp);
+                let n = sorted.len();
+                let gap = (0..3).map(|k| (pts[n][k] - pts[0][k]).abs()).fold(0.0, f64::max);
+                eprintln!(
+                    "[tm] polyline {} pts: chord min {:.3e} p10 {:.3e} med {:.3e} p90 {:.3e} max {:.3e}, end gap {gap:.3e}",
+                    pts.len(),
+                    sorted[0],
+                    sorted[n / 10],
+                    sorted[n / 2],
+                    sorted[9 * n / 10],
+                    sorted[n - 1]
+                );
+                for i in 0..=n {
+                    if !(27..=35).contains(&i) {
+                        continue;
+                    }
+                    let turn = if i > 0 && i < n && lens[i - 1] > 0.0 && lens[i] > 0.0 {
+                        let (a, b) = (&seg[i - 1], &seg[i]);
+                        ((a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) / (lens[i - 1] * lens[i])).clamp(-1.0, 1.0).acos()
+                    } else {
+                        0.0
+                    };
+                    eprintln!("[tm]   vertex {i}: chord {:.6e} turn {turn:.4}", if i < n { lens[i] } else { 0.0 });
+                }
+            }
             gm::polyline_leader(line.0.iter().copied().map(p3).collect())
         }
         mt::Leader::BSpline(curve) => {
@@ -206,6 +236,63 @@ fn parametric_leader(curve: mt::Curve) -> gm::Leader {
         let md = m[0] * dd[0] + m[1] * dd[1] + m[2] * dd[2];
         Some([p, d, m, [(dd[0] - m[0] * md) / l, (dd[1] - m[1] * md) / l, (dd[2] - m[2] * md) / l]])
     })
+}
+
+/// Temporary: the solved curve's speed, smoothness and leader agreement along one edge.
+fn probe_edge(curve: &dyn gm::TrimCurve, edge: &Intersection) {
+    let [a, b] = curve.range();
+    let len = |d: gm::P3| (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    let sub = |p: gm::P3, q: gm::P3| [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
+    let dot = |p: gm::P3, q: gm::P3| p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+    const N: usize = 600;
+    let mut prev: Option<(f64, gm::P3)> = None;
+    let (mut turn, mut turn_at) = (0.0f64, 0.0f64);
+    let (mut off, mut off_at) = (0.0f64, 0.0f64);
+    let (mut low, mut low_at) = (f64::INFINITY, 0.0f64);
+    let (mut high, mut high_at) = (0.0f64, 0.0f64);
+    let (mut slow, mut slow_at) = (f64::INFINITY, 0.0f64);
+    let mut failed = 0;
+    for j in 0..=N {
+        let t = a + (b - a) * j as f64 / N as f64;
+        let Some((p, d)) = gm::TrimCurve::jet(curve, t) else {
+            failed += 1;
+            continue;
+        };
+        if let Some([start, step, _, _]) = (edge.leader)(t) {
+            let gap = len(sub(p, start));
+            if gap > off {
+                (off, off_at) = (gap, t);
+            }
+            let leader = len(step);
+            let speed = len(d);
+            if leader > 0.0 {
+                let ratio = speed / leader;
+                if ratio < low {
+                    (low, low_at) = (ratio, t);
+                }
+                if ratio > high {
+                    (high, high_at) = (ratio, t);
+                }
+            }
+            if speed < slow {
+                (slow, slow_at) = (speed, t);
+            }
+        }
+        if let Some((previous, before)) = prev {
+            let (u, v) = (len(before), len(d));
+            if u > 0.0 && v > 0.0 && t > previous {
+                let angle = (dot(before, d) / (u * v)).clamp(-1.0, 1.0).acos();
+                if angle / (t - previous) > turn {
+                    (turn, turn_at) = (angle / (t - previous), t);
+                }
+            }
+        }
+        prev = Some((t, d));
+    }
+    eprintln!(
+        "[tm] probe {:?}: failed {failed}; leader gap {off:.3e} at {off_at:.4}; speed/leader {low:.6} at {low_at:.4} .. {high:.6} at {high_at:.4}; slowest {slow:.3e} at {slow_at:.4}; sharpest turn {turn:.4} rad per t at {turn_at:.4}",
+        edge.range
+    );
 }
 
 /// Whether `edge`'s two surfaces meet along its stored curve everywhere: the intersection is
@@ -358,6 +445,16 @@ fn solve(body: &Body, stop: &dyn Fn() -> bool) -> Result<QuadratureMass, &'stati
         }
     }
     let mut next = traced.iter();
+    if gm::tracing() {
+        let mut k = 0;
+        for e in faces.iter().flat_map(|f| f.loops.iter().flatten()) {
+            let Edge::Intersection(i) = e else { continue };
+            if let Some(curve) = traced.get(k) {
+                probe_edge(curve, i);
+            }
+            k += 1;
+        }
+    }
     let mut input = Vec::with_capacity(faces.len());
     for face in &faces {
         let mut loops = Vec::with_capacity(face.loops.len());

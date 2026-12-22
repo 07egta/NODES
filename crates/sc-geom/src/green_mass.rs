@@ -874,15 +874,21 @@ pub fn integrate(faces: &[Face<'_>], reference: P3, size: f64, options: Options,
             }
             // The loop's area from the shape of its parameter path alone, by the shoelace rule on
             // dense samples, times the mean surface scale: independent of the quadrature.
+            let never = || false;
+            let mut own = Work { evaluations: 0, limit: 50_000_000, stop: &never };
             for (k, pieces) in traced.loops.iter().enumerate() {
                 let mut twice = 0.0;
                 let mut scale = 0.0;
                 let mut count = 0.0;
+                let mut skipped = 0;
                 let mut previous: Option<[f64; 2]> = None;
                 for (piece, _) in pieces {
                     for i in 0..=48u32 {
                         let t = piece.t[0] + (piece.t[1] - piece.t[0]) * f64::from(i) / 48.0;
-                        let (uv, _, jet, _) = uv_at(&chart, piece, t, &mut work)?;
+                        let Ok((uv, _, jet, _)) = uv_at(&chart, piece, t, &mut own) else {
+                            skipped += 1;
+                            continue;
+                        };
                         scale += len(cross(jet.du, jet.dv));
                         count += 1.0;
                         if let Some(a) = previous {
@@ -892,7 +898,11 @@ pub fn integrate(faces: &[Face<'_>], reference: P3, size: f64, options: Options,
                     }
                 }
                 let scale = if count > 0.0 { scale / count } else { 1.0 };
-                eprintln!("[gm]   loop {k}: shoelace {:+.12e} x scale {scale:.9} => area {:+.12e}", 0.5 * twice, 0.5 * twice * scale);
+                eprintln!(
+                    "[gm]   loop {k}: skipped {skipped}, shoelace {:+.12e} x scale {scale:.9} => area {:+.12e}",
+                    0.5 * twice,
+                    0.5 * twice * scale
+                );
             }
         }
         let flat = chart.period.iter().all(Option::is_none) && chart.poles.iter().all(Vec::is_empty);
