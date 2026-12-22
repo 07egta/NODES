@@ -59,6 +59,7 @@ impl PreviewTest {
             latest: Arc::new(AtomicU64::new(0)),
         };
         app.project = Project::new("preview cache", graph);
+        app.edits = EditTracker::new(&app.project);
         app.evaluation = Some(evaluation);
         app.revision = 0;
         app.result_revision = 0;
@@ -144,6 +145,8 @@ impl PreviewTest {
             .unwrap_or_else(|_| panic!("completion mailbox closed"));
         self.app.compute_tick(&self.context);
         assert!(!self.app.stale());
+        // This fixture publishes the same graph it passed to the worker.
+        self.app.edits = EditTracker::new(&self.app.project);
     }
 }
 
@@ -292,6 +295,82 @@ fn pending_camera_controls_work_and_stale_worker_results_are_not_published() {
     assert_eq!(pending.triangles, before.triangles);
     assert_eq!(pending.selected_triangles, before.selected_triangles);
     assert_eq!(pending.work, before.work);
+}
+
+#[test]
+fn viewport_ignores_old_pick_when_edit_precedes_compute_queue_in_same_frame() {
+    for modified in [false, true] {
+        let mut test = PreviewTest::new(16);
+        test.app.canvas.select_only(test.number);
+        let old_mesh = test.mesh();
+        test.frame(vec![]);
+        test.frame(vec![]);
+        let point = test
+            .app
+            .viewport
+            .test_pick_point()
+            .expect("actual retained viewport hit");
+        let rect = test.app.viewport.test_viewport_rect().unwrap();
+        assert!(rect.contains(point));
+        let click = |pressed| egui::Event::PointerButton {
+            pos: point,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        test.frame(vec![egui::Event::PointerMoved(point), click(true)]);
+        let ctx = test.context.clone();
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000., 800.),
+                )),
+                events: vec![egui::Event::PointerMoved(point), click(false)],
+                ..Default::default()
+            },
+            |ctx| {
+                if modified {
+                    // Stage a geometry edit at the same boundary used by the
+                    // app: before the panel, with queueing still deferred.
+                    let sphere = test
+                        .app
+                        .project
+                        .graph
+                        .nodes
+                        .iter_mut()
+                        .find(|n| n.kind == NodeKind::Sphere)
+                        .unwrap();
+                    sphere.params.insert("segments".into(), 20.);
+                    assert!(!same_calculation(
+                        &test.app.edits.previous.graph,
+                        &test.app.project.graph
+                    ));
+                    assert!(!test.app.stale());
+                    assert_eq!(test.app.revision, test.app.result_revision);
+                }
+                test.app.right_panel(ctx);
+            },
+        );
+        if modified {
+            assert_eq!(
+                test.app.canvas.selected,
+                BTreeSet::from([test.number]),
+                "staged viewport edit still accepted a pick from previous geometry"
+            );
+            assert!(
+                Arc::ptr_eq(&old_mesh, &test.mesh()),
+                "pending change must leave the adopted geometry in place"
+            );
+            assert!(test.app.viewport.test_cache_state().triangles > 0);
+        } else {
+            assert_eq!(
+                test.app.canvas.selected,
+                BTreeSet::from([test.output]),
+                "control click selects the actual output"
+            );
+        }
+    }
 }
 
 #[test]
