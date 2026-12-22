@@ -309,15 +309,24 @@ fn show_value(ui: &mut egui::Ui, value: &Value) {
         ui.label(label);
         return;
     }
-    // Detail formatting is lazy: a large viewer does not allocate full text for
-    // every value each frame. The click sense is required for a context menu.
-    ui.add(egui::Label::new(label).sense(egui::Sense::click()))
+    // A real button receives Tab, Enter, Space and accessibility activation.
+    // Full-precision formatting stays lazy, even on large value pages.
+    let response = ui.add(egui::Button::new(label).frame(false));
+    if response.gained_focus() && !ui.clip_rect().contains_rect(response.rect) {
+        response.scroll_to_me(None);
+    }
+    if response.clicked()
+        && let Some(text) = full_value_text(value)
+    {
+        ui.ctx().copy_text(text);
+    }
+    response
         .on_hover_ui(|ui| {
             ui.label("詳しい値");
             if let Some(text) = full_value_text(value) {
                 ui.monospace(text);
             }
-            ui.label(theme::small("右クリックで、この精度の値をコピー"));
+            ui.label(theme::small("クリック／Enterで、この精度の値をコピー"));
         })
         .context_menu(|ui| {
             if ui.button("詳しい値をコピー").clicked() {
@@ -450,7 +459,9 @@ pub fn show_tree(ui: &mut egui::Ui, tree: &Tree, salt: &str, max_height: f32) {
         ui.label(theme::small("値はありません。"));
         return;
     }
-    ui.label(theme::small("数値・座標：かざして詳細、右クリックでコピー"));
+    ui.label(theme::small(
+        "数値・座標：かざして詳細、クリック／Enterでコピー",
+    ));
     let inspection_id = ui.make_persistent_id((salt, "brep_inspection"));
     let mut inspection =
         ui.data_mut(|data| data.get_temp::<brep_inspector_ui::Inspection>(inspection_id));
@@ -830,6 +841,63 @@ mod tests {
         }
     }
 
+    #[test]
+    fn native_tab_and_enter_copy_the_exact_focused_number_and_point() {
+        let ctx = egui::Context::default();
+        let number = Value::Number(1.23456789012345);
+        let point = Value::Point([-0.0, f64::MIN_POSITIVE, 12.3456789012345]);
+        let text = Value::Text("コピー対象ではない".into());
+        let frame = |events| {
+            ctx.run(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        show_value(ui, &number);
+                        show_value(ui, &text);
+                        show_value(ui, &point);
+                    });
+                },
+            )
+        };
+        let key = |key, pressed| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let press = |code| {
+            let out = frame(vec![key(code, true)]);
+            let _ = frame(vec![key(code, false)]);
+            out.platform_output.commands
+        };
+        let copy_text = |commands: Vec<egui::OutputCommand>| {
+            commands
+                .into_iter()
+                .filter_map(|command| match command {
+                    egui::OutputCommand::CopyText(text) => Some(text),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        assert!(copy_text(frame(vec![]).platform_output.commands).is_empty());
+        assert!(copy_text(press(egui::Key::Enter)).is_empty());
+        assert!(copy_text(press(egui::Key::Tab)).is_empty());
+        assert_eq!(
+            copy_text(press(egui::Key::Enter)),
+            [full_value_text(&number).unwrap()],
+        );
+        assert!(copy_text(press(egui::Key::Tab)).is_empty());
+        assert_eq!(
+            copy_text(press(egui::Key::Space)),
+            [full_value_text(&point).unwrap()],
+        );
+    }
+
     // Exercise the actual Japanese Values UI, including scrolling and pointer hit-testing.
     fn viewer_frame(
         ctx: &egui::Context,
@@ -861,6 +929,72 @@ mod tests {
             let pos = shape.visual_bounding_rect().center();
             (shape.galley.job.text == label && clipped.clip_rect.contains(pos)).then_some(pos)
         })
+    }
+
+    #[test]
+    fn native_value_viewer_click_and_context_menu_copy_the_exact_displayed_value() {
+        let value = Value::Number(1.23456789012345);
+        let tree = Tree::single(value.clone());
+        let row = value_text(&value);
+        let expected = full_value_text(&value).unwrap();
+        assert_ne!(row, expected, "fixture must have a shortened preview");
+        let copies = |frame: egui::FullOutput| {
+            frame
+                .platform_output
+                .commands
+                .into_iter()
+                .filter_map(|command| match command {
+                    egui::OutputCommand::CopyText(text) => Some(text),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let click = |ctx: &egui::Context, pos, button| {
+            let _ = viewer_frame(ctx, &tree, vec![egui::Event::PointerMoved(pos)]);
+            let press = viewer_frame(
+                ctx,
+                &tree,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            assert!(copies(press).is_empty(), "pointer-down must not copy");
+            viewer_frame(
+                ctx,
+                &tree,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            )
+        };
+
+        let ctx = egui::Context::default();
+        let _ = viewer_frame(&ctx, &tree, vec![]);
+        let frame = viewer_frame(&ctx, &tree, vec![]);
+        let pos = visible_label(&frame, &row).expect("displayed shortened value");
+        assert_eq!(
+            copies(click(&ctx, pos, egui::PointerButton::Primary)).as_slice(),
+            std::slice::from_ref(&expected)
+        );
+
+        let ctx = egui::Context::default();
+        let _ = viewer_frame(&ctx, &tree, vec![]);
+        let frame = viewer_frame(&ctx, &tree, vec![]);
+        let pos = visible_label(&frame, &row).expect("displayed shortened value");
+        assert!(copies(click(&ctx, pos, egui::PointerButton::Secondary)).is_empty());
+        let menu = viewer_frame(&ctx, &tree, vec![]);
+        let action =
+            visible_label(&menu, "詳しい値をコピー").expect("existing context menu action");
+        assert_eq!(
+            copies(click(&ctx, action, egui::PointerButton::Primary)),
+            [expected]
+        );
     }
 
     #[test]
@@ -1068,17 +1202,31 @@ mod tests {
         );
         let composing = viewer_frame(&ctx, &t, vec![]);
         assert!(visible_label(&composing, "{0} · 1 件").is_some());
-        viewer_frame(
+        let committed = viewer_frame(
             &ctx,
             &t,
             vec![egui::Event::Ime(egui::ImeEvent::Commit("２".into()))],
         );
+        assert!(
+            !committed
+                .platform_output
+                .commands
+                .iter()
+                .any(|command| { matches!(command, egui::OutputCommand::CopyText(_)) })
+        );
         let unsubmitted = viewer_frame(&ctx, &t, vec![]);
         assert!(visible_label(&unsubmitted, "{0} · 1 件").is_some());
-        viewer_frame(
+        let page_submit = viewer_frame(
             &ctx,
             &t,
             vec![key(egui::Key::Enter, true, egui::Modifiers::NONE)],
+        );
+        assert!(
+            !page_submit
+                .platform_output
+                .commands
+                .iter()
+                .any(|command| { matches!(command, egui::OutputCommand::CopyText(_)) })
         );
         viewer_frame(
             &ctx,
