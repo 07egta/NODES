@@ -28,9 +28,16 @@ struct Measurement {
     approximate: bool,
 }
 
+pub(super) struct CaptureHit {
+    pub(super) position: V3,
+    pub(super) approximate: bool,
+    pub(super) section_exempt: bool,
+}
+
 #[derive(Default)]
 struct Capture {
     points: [V3; 3],
+    section_exempt: [bool; 3],
     count: usize,
     generation: Option<u64>,
     approximate: bool,
@@ -141,6 +148,11 @@ impl PrecisionMeasure {
         self.capture.is_some()
     }
 
+    #[cfg(test)]
+    pub(super) fn allow_approximate_for_test(&mut self) {
+        self.allow_approximate = true;
+    }
+
     pub(super) fn begin_capture(&mut self) {
         self.clear();
         self.capture = Some(Capture::default());
@@ -149,6 +161,32 @@ impl PrecisionMeasure {
     #[cfg(test)]
     pub(super) fn captured_value(&self) -> Option<f64> {
         self.result.map(|result| result.value)
+    }
+
+    pub(super) fn update_section(
+        &mut self,
+        previous: Option<super::section_display::Plane>,
+        active: Option<super::section_display::Plane>,
+    ) {
+        if previous == active {
+            return;
+        }
+        let Some(active) = active else { return };
+        if let Some(capture) = &mut self.capture
+            && capture.points[..capture.count]
+                .iter()
+                .zip(&capture.section_exempt)
+                .any(|(&point, &exempt)| {
+                    !exempt
+                        && previous.is_none_or(|plane| plane.contains(point))
+                        && !active.contains(point)
+                })
+        {
+            // Keep the measuring tool active, but don't combine anchors from
+            // opposite sections. Completed/manual measurements aren't capture.
+            *capture = Capture::default();
+            self.error = Some("断面で計測点が非表示になりました。最初の点から選び直してください");
+        }
     }
 
     fn required(&self) -> usize {
@@ -164,24 +202,25 @@ impl PrecisionMeasure {
         }
     }
 
-    pub(super) fn capture_hit(&mut self, point: Option<(V3, bool)>, generation: u64) {
+    pub(super) fn capture_hit(&mut self, point: Option<CaptureHit>, generation: u64) {
         let needed = self.required();
         self.validate_capture(generation, true);
         let Some(capture) = &mut self.capture else {
             return;
         };
-        let Some((point, approximate)) = point.filter(|(p, _)| valid(*p)) else {
+        let Some(hit) = point.filter(|hit| valid(hit.position)) else {
             self.error = Some("有効な3Dスナップ候補がありません");
             return;
         };
-        if approximate && !self.allow_approximate {
+        if hit.approximate && !self.allow_approximate {
             self.error = Some("近似候補です。近似点を許可するか厳密な候補を選んでください");
             return;
         }
         capture.generation = Some(generation);
-        capture.points[capture.count] = point;
+        capture.points[capture.count] = hit.position;
+        capture.section_exempt[capture.count] = hit.section_exempt;
         capture.count += 1;
-        capture.approximate |= approximate;
+        capture.approximate |= hit.approximate;
         self.error = None;
         if capture.count == needed {
             let Some(capture) = self.capture.take() else {
@@ -307,6 +346,38 @@ impl PrecisionMeasure {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn candidate(position: V3, approximate: bool) -> Option<CaptureHit> {
+        Some(CaptureHit {
+            position,
+            approximate,
+            section_exempt: false,
+        })
+    }
+
+    #[test]
+    fn displayed_grid_anchor_is_not_discarded_by_section_motion() {
+        use super::super::section_display::{Axis, Plane};
+        let mut m = PrecisionMeasure::default();
+        m.begin_capture();
+        m.capture_hit(
+            Some(CaptureHit {
+                position: [3., 0., 0.],
+                approximate: false,
+                section_exempt: true,
+            }),
+            7,
+        );
+        m.update_section(
+            None,
+            Some(Plane {
+                axis: Axis::X,
+                position: 0.,
+                keep_positive: false,
+            }),
+        );
+        m.capture_hit(candidate([0.; 3], false), 7);
+        assert_eq!(m.captured_value(), Some(3.));
+    }
 
     #[test]
     fn known_box_diagonal_and_translated_points() {
@@ -341,12 +412,12 @@ mod tests {
     fn click_capture_uses_candidate_positions_and_distinguishes_approximation() {
         let mut m = PrecisionMeasure::default();
         m.begin_capture();
-        m.capture_hit(Some(([0.; 3], false)), 7);
-        m.capture_hit(Some(([3., 4., 12.], true)), 7);
+        m.capture_hit(candidate([0.; 3], false), 7);
+        m.capture_hit(candidate([3., 4., 12.], true), 7);
         assert!(m.capturing());
         assert!(m.result.is_none());
         m.allow_approximate = true;
-        m.capture_hit(Some(([3., 4., 12.], true)), 7);
+        m.capture_hit(candidate([3., 4., 12.], true), 7);
         let result = m.result.unwrap();
         assert_eq!(result.value, 13.0);
         assert!(result.approximate);
@@ -360,8 +431,8 @@ mod tests {
         m.begin_capture();
         m.capture_hit(None, 1);
         assert_eq!(m.capture.as_ref().unwrap().count, 0);
-        m.capture_hit(Some(([0.; 3], false)), 1);
-        m.capture_hit(Some(([3., 4., 12.], false)), 2);
+        m.capture_hit(candidate([0.; 3], false), 1);
+        m.capture_hit(candidate([3., 4., 12.], false), 2);
         assert!(!m.capturing());
         assert!(m.result.is_none());
         m.begin_capture();

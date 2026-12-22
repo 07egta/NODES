@@ -1236,9 +1236,10 @@ impl Viewport {
                 Sense::click_and_drag(),
             )
         });
-        let cube_input = cube_response.as_ref().is_some_and(|cube| {
-            cube.is_pointer_button_down_on() || cube.dragged() || cube.clicked() || cube.hovered()
+        let cube_engaged = cube_response.as_ref().is_some_and(|cube| {
+            cube.is_pointer_button_down_on() || cube.dragged() || cube.clicked()
         });
+        let cube_input = cube_engaged || cube_response.as_ref().is_some_and(|cube| cube.hovered());
         if let (Some(area), Some(cube)) = (cube_rect, cube_response.as_ref())
             && cube.clicked_by(PointerButton::Primary)
             && let Some(pointer) = cube.interact_pointer_pos()
@@ -1381,15 +1382,17 @@ impl Viewport {
         let ctrl = ui.input(|i| i.modifiers.command || i.modifiers.ctrl);
         let (alt, primary_down) = ui.input(|i| (i.modifiers.alt, i.pointer.primary_down()));
         let was_capturing = self.precision_measure.capturing();
-        let box_available = focused
+        let scene_input_available = focused
             && !touch.block_pointer
-            && !cube_input
             && self.box_select_enabled
             && items.is_some()
             && self.cage_overlay.is_none()
             && !gumball_used;
+        let box_available = scene_input_available && !cube_input;
+        // Passive hover still reserves the cube's screen region, but doesn't
+        // change the view or invalidate a measurement already in progress.
         self.precision_measure
-            .validate_capture(self.generation, box_available);
+            .validate_capture(self.generation, scene_input_available && !cube_engaged);
         // Click-and-drag waits for movement. Confirm the press against the
         // projection that was already drawn, not a rebuilt or missing cache
         // on the later frame when the drag threshold is crossed.
@@ -1874,30 +1877,44 @@ impl Viewport {
         // geometry while an evaluation, a drag or camera motion is in flight.
         let mut measurement_hit = None;
         let measuring = self.precision_measure.capturing();
-        let snap_cursor = if measuring && response.clicked() {
-            response.interact_pointer_pos()
-        } else {
-            pointer
-        };
-        let snap_ctrl = if measuring && response.clicked() {
+        let measuring_click = measuring && response.clicked_by(PointerButton::Primary);
+        let measurement_release = if measuring_click {
+            let to_local = ui.ctx().layer_transform_from_global(response.layer_id);
             ui.input(|i| {
-                i.events.iter().rev().find_map(|event| match event {
+                let mut releases = i.events.iter().filter_map(|event| match event {
                     egui::Event::PointerButton {
+                        pos,
                         button: PointerButton::Primary,
                         pressed: false,
                         modifiers,
-                        ..
-                    } => Some(modifiers.ctrl || modifiers.command),
+                    } => Some((*pos, *modifiers)),
                     _ => None,
-                })
+                });
+                let (p, modifiers) = releases.next()?;
+                if releases.next().is_some() {
+                    return None;
+                }
+                let at = to_local.map_or(p, |transform| transform * p);
+                (at.x.is_finite() && at.y.is_finite() && rect.contains(at))
+                    .then_some((at, modifiers))
             })
-            .unwrap_or(ctrl)
         } else {
-            ctrl
+            None
+        };
+        // Use the location and modifiers from the same release event: egui's
+        // interaction position can already contain a later pointer move.
+        let (snap_cursor, snap_ctrl) = if measuring_click {
+            (
+                measurement_release.map(|(pos, _)| pos),
+                measurement_release
+                    .is_some_and(|(_, modifiers)| modifiers.ctrl || modifiers.command),
+            )
+        } else {
+            (pointer, ctrl)
         };
         if self.snap.enabled_for(snap_ctrl)
             && focused
-            && response.hovered()
+            && (response.hovered() || measurement_release.is_some())
             && !response.dragged()
             && !blocked
             && !self.auto_rotate
@@ -1913,10 +1930,16 @@ impl Viewport {
                 camera,
                 cursor,
                 grid,
+                section: self.section.plane(),
             }) {
                 let pos = Pos2::new(hit.screen[0] as f32, hit.screen[1] as f32);
                 if rect.contains(pos) {
-                    measurement_hit = Some((hit.position, hit.approximate));
+                    measurement_hit = Some(precision_measure::CaptureHit {
+                        position: hit.position,
+                        approximate: hit.approximate,
+                        // The XY/build-plate grid is not part of the sectioned model.
+                        section_exempt: hit.kind == nodes::object_snap::SnapKind::Grid,
+                    });
                     let color = ui.visuals().selection.stroke.color;
                     painter.circle_stroke(pos, 5.0, Stroke::new(1.5_f32, color));
                     theme::paint_hover_label(
@@ -1996,7 +2019,10 @@ impl Viewport {
         // Explicit measurement mode consumes only primary click gestures; a
         // missing, stale or disabled snap never falls through into selection.
         if was_capturing && response.clicked() {
-            if !response.double_clicked() && !alt && measuring {
+            if measuring_click
+                && !response.double_clicked_by(PointerButton::Primary)
+                && measurement_release.is_some_and(|(_, modifiers)| !modifiers.alt)
+            {
                 self.precision_measure
                     .capture_hit(measurement_hit, self.generation);
             }
@@ -2858,6 +2884,8 @@ impl Viewport {
 
     fn refresh_section(&mut self) {
         let plane = self.section.plane();
+        let previous = self.section_scene.as_ref().map(|(_, plane, _)| *plane);
+        self.precision_measure.update_section(previous, plane);
         match plane {
             Some(plane) => {
                 if self
@@ -4673,6 +4701,91 @@ mod box_select_gesture_tests {
     }
 
     #[test]
+    fn passive_orientation_cube_hover_keeps_the_measurement_anchor() {
+        let mut fixture = BoxGestureFixture::new();
+        let no = egui::Modifiers::NONE;
+        fixture.view.snap.enable_for_test();
+        fixture.view.show_grid = false;
+        fixture.view.show_orientation_cube = true;
+        fixture.frame(no, vec![]);
+        let viewport = fixture.view.test_viewport_rect().unwrap();
+        let widget = orientation::region(viewport).unwrap().center();
+        let a = fixture.view.test_project([0., 0., 0.]).unwrap();
+        let b = fixture.view.test_project([60., 0., 0.]).unwrap();
+        fixture.view.precision_measure.begin_capture();
+        fixture.press(a, no);
+        fixture.release(a, no);
+        assert!(fixture.view.precision_measure.capturing());
+        let camera = (
+            fixture.view.yaw,
+            fixture.view.pitch,
+            fixture.view.generation,
+        );
+
+        fixture.frame(no, vec![egui::Event::PointerMoved(widget)]);
+        assert_eq!(
+            (
+                fixture.view.yaw,
+                fixture.view.pitch,
+                fixture.view.generation
+            ),
+            camera
+        );
+        assert!(
+            fixture.view.precision_measure.capturing(),
+            "passive cube hover canceled an unfinished measurement"
+        );
+        assert!(fixture.picked.is_none());
+
+        fixture.press(b, no);
+        fixture.release(b, no);
+        assert_eq!(fixture.view.precision_measure.captured_value(), Some(60.));
+        assert!(fixture.picked.is_none());
+    }
+
+    #[test]
+    fn genuine_orientation_cube_press_still_cancels_measurement() {
+        let mut fixture = BoxGestureFixture::new();
+        let no = egui::Modifiers::NONE;
+        fixture.view.set_view("front");
+        fixture.view.snap.enable_for_test();
+        fixture.view.show_grid = false;
+        fixture.view.show_orientation_cube = true;
+        fixture.frame(no, vec![]);
+        let viewport = fixture.view.test_viewport_rect().unwrap();
+        let widget = orientation::region(viewport).unwrap().center() + Vec2::new(14., -14.);
+        let a = fixture.view.test_project([0., 0., 0.]).unwrap();
+        fixture.view.precision_measure.begin_capture();
+        fixture.press(a, no);
+        fixture.release(a, no);
+        assert!(fixture.view.precision_measure.capturing());
+        let before = (
+            fixture.view.yaw,
+            fixture.view.pitch,
+            fixture.view.generation,
+        );
+        fixture.frame(no, vec![egui::Event::PointerMoved(widget)]);
+        assert!(fixture.view.precision_measure.capturing());
+        fixture.press(widget, no);
+        assert!(!fixture.view.precision_measure.capturing());
+        assert_eq!(fixture.view.precision_measure.captured_value(), None);
+        assert_eq!(
+            (
+                fixture.view.yaw,
+                fixture.view.pitch,
+                fixture.view.generation
+            ),
+            before
+        );
+        assert!(fixture.picked.is_none());
+        fixture.release(widget, no);
+        assert!((fixture.view.yaw + FRAC_PI_4).abs() < 1e-12);
+        assert!((fixture.view.pitch - (1_f64 / 2_f64.sqrt()).atan()).abs() < 1e-12);
+        assert!(!fixture.view.precision_measure.capturing());
+        assert!(fixture.picked.is_none());
+    }
+
+    #[test]
     fn measurement_clicks_use_snap_candidates_without_selecting_nodes() {
         let mut fixture = BoxGestureFixture::new();
         fixture.view.snap.enable_for_test();
@@ -4702,6 +4815,359 @@ mod box_select_gesture_tests {
         fixture.press(first, egui::Modifiers::NONE);
         fixture.release(first, egui::Modifiers::NONE);
         assert_eq!(fixture.picked, Some(POINT_NODE));
+    }
+
+    #[test]
+    fn measurement_cannot_capture_an_endpoint_behind_the_active_section() {
+        let mut f = BoxGestureFixture::new();
+        let no = egui::Modifiers::NONE;
+        f.view.snap.enable_for_test();
+        f.view.show_grid = false;
+        f.view.section.enabled = true;
+        f.view.section.axis = section_display::Axis::X;
+        f.view.section.position = 0.;
+        f.view.section.keep_positive = true;
+        f.frame(no, vec![]);
+        let origin = f.view.test_project([0., 0., 0.]).unwrap();
+        let hidden = f.view.test_project([-60., 0., 0.]).unwrap();
+        let visible = f.view.test_project([60., 0., 0.]).unwrap();
+        let area = f.view.test_viewport_rect().unwrap();
+        assert!(area.contains(origin) && area.contains(hidden) && area.contains(visible));
+        assert!(hidden.distance(origin) > 20.);
+        let mut segments = f
+            .view
+            .display_scene()
+            .segments
+            .iter()
+            .filter(|s| s.node_id == CURVE_NODE);
+        let kept = segments
+            .next()
+            .expect("the positive part remains a drawn curve");
+        assert!(kept.a[0] >= 0. && kept.b[0] >= 0.);
+        assert!(segments.all(|s| s.a[0] >= 0. && s.b[0] >= 0.));
+        assert!(f.view.pick(hidden).is_none());
+        f.view.precision_measure.begin_capture();
+        f.press(origin, no);
+        f.release(origin, no);
+        assert!(f.view.precision_measure.capturing());
+        assert!(f.view.precision_measure.captured_value().is_none());
+        f.press(hidden, no);
+        f.release(hidden, no);
+        assert_eq!(
+            f.view.precision_measure.captured_value(),
+            None,
+            "measurement captured an endpoint hidden by the active section"
+        );
+        assert!(f.view.precision_measure.capturing());
+        assert!(f.picked.is_none());
+        f.press(visible, no);
+        f.release(visible, no);
+        assert_eq!(f.view.precision_measure.captured_value(), Some(60.));
+        assert!(!f.view.precision_measure.capturing());
+        assert!(f.picked.is_none());
+    }
+
+    #[test]
+    fn section_flip_does_not_finish_a_measurement_with_a_now_hidden_anchor() {
+        let mut f = BoxGestureFixture::new();
+        let no = egui::Modifiers::NONE;
+        f.view.snap.enable_for_test();
+        f.view.show_grid = false;
+        f.view.section.enabled = true;
+        f.view.section.axis = section_display::Axis::X;
+        f.view.section.position = 0.;
+        f.view.section.keep_positive = true;
+        f.frame(no, vec![]);
+        let right = f.view.test_project([60., 0., 0.]).unwrap();
+        let left = f.view.test_project([-60., 0., 0.]).unwrap();
+        assert!(f.view.pick(right).is_some());
+        assert!(f.view.pick(left).is_none());
+        f.view.precision_measure.begin_capture();
+        f.press(right, no);
+        f.release(right, no);
+        assert!(f.view.precision_measure.capturing());
+        assert!(f.view.precision_measure.captured_value().is_none());
+
+        f.view.section.keep_positive = false;
+        f.frame(no, vec![]);
+        assert!(f.view.pick(left).is_some());
+        assert!(f.view.pick(right).is_none());
+        f.press(left, no);
+        f.release(left, no);
+        assert_eq!(
+            f.view.precision_measure.captured_value(),
+            None,
+            "the second click reused a now-hidden section measurement anchor"
+        );
+        assert!(f.view.precision_measure.capturing());
+        let origin = f.view.test_project([0., 0., 0.]).unwrap();
+        f.press(origin, no);
+        f.release(origin, no);
+        assert_eq!(f.view.precision_measure.captured_value(), Some(60.));
+        assert!(!f.view.precision_measure.capturing());
+    }
+
+    #[test]
+    fn section_adjustment_retains_visible_anchor_and_completed_value() {
+        let mut f = BoxGestureFixture::new();
+        let no = egui::Modifiers::NONE;
+        f.view.snap.enable_for_test();
+        f.view.show_grid = false;
+        f.view.section.enabled = true;
+        f.view.section.axis = section_display::Axis::X;
+        f.view.section.position = 0.;
+        f.view.section.keep_positive = true;
+        f.frame(no, vec![]);
+        let right = f.view.test_project([60., 0., 0.]).unwrap();
+        let origin = f.view.test_project([0., 0., 0.]).unwrap();
+        f.view.precision_measure.begin_capture();
+        f.press(right, no);
+        f.release(right, no);
+        f.view.section.position = -1.;
+        f.frame(no, vec![]);
+        assert!(f.view.precision_measure.capturing());
+        f.press(origin, no);
+        f.release(origin, no);
+        assert_eq!(f.view.precision_measure.captured_value(), Some(60.0));
+        f.view.section.keep_positive = false;
+        f.frame(no, vec![]);
+        assert_eq!(f.view.precision_measure.captured_value(), Some(60.0));
+        assert!(!f.view.precision_measure.capturing());
+    }
+
+    #[test]
+    fn actual_grid_and_model_clicks_at_same_position_have_different_section_retention() {
+        use nodes::object_snap::SnapKind;
+        let no = egui::Modifiers::NONE;
+        for kind in [SnapKind::Grid, SnapKind::Endpoint] {
+            let mut f = BoxGestureFixture::new();
+            f.items.push(PreviewItem {
+                node_id: 3,
+                tree: Tree::single(Value::Curve(Arc::new(Curve {
+                    points: vec![[-40., 0., 0.], [-20., 0., 0.]],
+                    closed: false,
+                    geometry: None,
+                }))),
+                selected: false,
+            });
+            f.view.set_view("top");
+            f.view.span = 220.;
+            f.view.show_grid = true;
+            f.view.snap.enable_only_for_test(kind);
+            f.view.precision_measure.allow_approximate_for_test();
+            f.view.section.enabled = true;
+            f.view.section.axis = section_display::Axis::X;
+            f.view.section.position = 0.;
+            f.view.section.keep_positive = true;
+            f.frame(no, vec![]);
+            let right = f.view.test_project([60., 0., 0.]).unwrap();
+            let left = f.view.test_project([-60., 0., 0.]).unwrap();
+            let inner = f.view.test_project([-20., 0., 0.]).unwrap();
+            assert!(f.view.pick(right).is_some() && f.view.pick(left).is_none());
+            f.view.precision_measure.begin_capture();
+            f.press(right, no);
+            f.release(right, no);
+            assert!(f.picked.is_none());
+            assert!(f.view.precision_measure.capturing());
+            assert_eq!(f.view.precision_measure.captured_value(), None);
+            f.view.section.keep_positive = false;
+            f.frame(no, vec![]);
+            assert!(f.view.pick(left).is_some() && f.view.pick(right).is_none());
+            f.press(left, no);
+            f.release(left, no);
+            assert!(f.picked.is_none());
+            if kind == SnapKind::Grid {
+                assert_eq!(
+                    f.view.precision_measure.captured_value(),
+                    Some(120.),
+                    "the first displayed grid snap must survive section changes"
+                );
+            } else {
+                assert_eq!(
+                    f.view.precision_measure.captured_value(),
+                    None,
+                    "the now-hidden model snap at the identical world position must be dropped"
+                );
+                assert!(f.view.precision_measure.capturing());
+                f.press(inner, no);
+                f.release(inner, no);
+                assert!(f.picked.is_none());
+                assert_eq!(f.view.precision_measure.captured_value(), Some(40.));
+            }
+            assert!(!f.view.precision_measure.capturing());
+        }
+    }
+
+    #[test]
+    fn section_change_while_pressed_never_commits_an_occluded_measurement_target() {
+        use nodes::object_snap::SnapKind;
+        let mut f = BoxGestureFixture::new();
+        let no = egui::Modifiers::NONE;
+        let mesh = |node_id, vertices| PreviewItem {
+            node_id,
+            tree: Tree::single(Value::Mesh(Arc::new(Mesh {
+                vertices,
+                triangles: vec![[0, 1, 2]],
+            }))),
+            selected: false,
+        };
+        f.items = vec![
+            mesh(41, vec![[0., 0., 0.], [60., 0., 0.], [0., 60., 0.]]),
+            mesh(42, vec![[-40., -40., 1.], [40., -40., 1.], [0., 40., 3.]]),
+            PreviewItem {
+                node_id: 43,
+                tree: Tree::single(Value::Point([0., -60., 0.])),
+                selected: false,
+            },
+        ];
+        f.view.set_view("top");
+        f.view.span = 220.;
+        f.view.show_grid = false;
+        f.view.snap.enable_only_for_test(SnapKind::Vertex);
+        f.view.section.enabled = true;
+        f.view.section.axis = section_display::Axis::Z;
+        f.view.section.position = 1.5;
+        f.view.section.keep_positive = false;
+        f.frame(no, vec![]);
+        let same_generation = f.view.generation;
+        let anchor = f.view.test_project([0., -60., 0.]).unwrap();
+        let rear = f.view.test_project([0., 0., 0.]).unwrap();
+        // Mesh vertices are explicitly approximate measurement candidates.
+        f.view.precision_measure.allow_approximate_for_test();
+        f.frame(no, vec![egui::Event::PointerMoved(rear)]);
+        let before = f
+            .view
+            .snap
+            .last_hit_for_test()
+            .expect("the rear vertex must snap before the plane moves");
+        assert_eq!(before.owner, Some(41));
+        assert_eq!(before.position, [0., 0., 0.]);
+        f.view.precision_measure.begin_capture();
+        f.press(anchor, no);
+        f.release(anchor, no);
+        assert!(f.view.precision_measure.capturing() && f.picked.is_none());
+        f.press(rear, no);
+        f.view.section.position = 2.5;
+        f.frame(no, vec![]);
+        assert_eq!(f.view.generation, same_generation);
+        f.release(rear, no);
+        assert_eq!(
+            f.view.precision_measure.captured_value(),
+            None,
+            "the pointer release committed a target now occluded by an initially clipped triangle"
+        );
+        assert!(f.view.precision_measure.capturing() && f.picked.is_none());
+        f.view.section.position = 1.5;
+        f.frame(no, vec![]);
+        assert_eq!(f.view.generation, same_generation);
+        f.press(rear, no);
+        f.release(rear, no);
+        assert_eq!(f.view.precision_measure.captured_value(), Some(60.));
+        assert!(!f.view.precision_measure.capturing() && f.picked.is_none());
+    }
+
+    #[test]
+    fn measurement_batched_release_uses_the_release_position_not_later_motion() {
+        use nodes::object_snap::SnapKind;
+        let mut f = BoxGestureFixture::new();
+        let no = egui::Modifiers::NONE;
+        f.items = [0., 30., 60.]
+            .into_iter()
+            .enumerate()
+            .map(|(i, x)| PreviewItem {
+                node_id: i as u64 + 10,
+                tree: Tree::single(Value::Point([x, 0., 0.])),
+                selected: false,
+            })
+            .collect();
+        f.view.set_view("top");
+        f.view.span = 220.;
+        f.view.show_grid = false;
+        f.view.snap.enable_only_for_test(SnapKind::Vertex);
+        f.view.section.enabled = true;
+        f.view.section.axis = section_display::Axis::X;
+        f.view.section.position = 0.;
+        f.view.section.keep_positive = true;
+        f.frame(no, vec![]);
+        let point = |view: &Viewport, x| view.test_project([x, 0., 0.]).unwrap();
+        let first = point(&f.view, 0.);
+        let moved = point(&f.view, 30.);
+        let release = point(&f.view, 60.);
+        assert!(first.distance(moved) > 20. && moved.distance(release) > 20.);
+        f.view.precision_measure.begin_capture();
+        f.press(first, no);
+        f.release(first, no);
+        assert!(f.view.precision_measure.capturing() && f.picked.is_none());
+        f.press(release, no);
+        f.frame(
+            no,
+            vec![
+                egui::Event::PointerButton {
+                    pos: release,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: no,
+                },
+                egui::Event::PointerMoved(moved),
+            ],
+        );
+        assert!(f.picked.is_none());
+        assert_eq!(
+            f.view.precision_measure.captured_value(),
+            Some(60.),
+            "the measurement must use the physical primary release, not motion later in its input batch"
+        );
+        assert!(!f.view.precision_measure.capturing());
+    }
+
+    #[test]
+    fn measurement_rejects_ambiguous_releases_without_losing_its_first_point() {
+        use nodes::object_snap::SnapKind;
+        let mut f = BoxGestureFixture::new();
+        let no = egui::Modifiers::NONE;
+        f.items = [0., 30., 60.]
+            .into_iter()
+            .enumerate()
+            .map(|(i, x)| PreviewItem {
+                node_id: i as u64 + 10,
+                tree: Tree::single(Value::Point([x, 0., 0.])),
+                selected: false,
+            })
+            .collect();
+        f.view.set_view("top");
+        f.view.span = 220.;
+        f.view.show_grid = false;
+        f.view.snap.enable_only_for_test(SnapKind::Vertex);
+        f.frame(no, vec![]);
+        let position = |view: &Viewport, x| view.test_project([x, 0., 0.]).unwrap();
+        let first = position(&f.view, 0.);
+        let target = position(&f.view, 60.);
+        let other = position(&f.view, 30.);
+        f.view.precision_measure.begin_capture();
+        f.press(first, no);
+        f.release(first, no);
+        assert!(f.view.precision_measure.capturing());
+        f.press(target, no);
+        let release = |pos| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: no,
+        };
+        // The second up has no corresponding press; a single egui click
+        // cannot prove which raw release was intended by the caller.
+        f.frame(no, vec![release(target), release(other)]);
+        assert!(f.view.precision_measure.capturing());
+        assert_eq!(f.view.precision_measure.captured_value(), None);
+        assert!(f.picked.is_none());
+        // egui may treat the duplicate release as a double click and fit
+        // the view. Retry the same world point using its current projection.
+        f.frame(no, vec![]);
+        let target_now = position(&f.view, 60.);
+        f.press(target_now, no);
+        f.release(target_now, no);
+        assert_eq!(f.view.precision_measure.captured_value(), Some(60.));
+        assert!(!f.view.precision_measure.capturing() && f.picked.is_none());
     }
 
     impl BoxGestureFixture {
