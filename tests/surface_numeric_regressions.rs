@@ -388,6 +388,118 @@ mod offset_parameter_scale {
     }
 
     #[test]
+    fn a_fold_between_grid_lines_is_visible_on_a_trim_curve() {
+        // S=(x,3v,x²), x=-2.75+6u. The signed radius is (1+4x²)^(3/2)/2.
+        // The 12-interval grid misses x=0 at u=11/24: even its nearest
+        // samples have R=.69877 mm. The trim at u=7/16 has R=.54760 mm.
+        let lo = -2.75;
+        let mut pts = Vec::new();
+        for y in [0., 3.] {
+            for i in 0..4 {
+                let i = f64::from(i);
+                pts.push(Vec3::new(
+                    lo + 2. * i,
+                    y,
+                    lo * lo + 4. * lo * i + 6. * i * (i - 1.),
+                ));
+            }
+        }
+        for span in [1., 1e10] {
+            let u = vec![0., 0., 0., 0., span, span, span, span];
+            let v = vec![0., 0., 1., 1.];
+            let surface = NurbsSurface::new([3, 1], [u, v], &pts, &[1.; 8]).unwrap();
+            let sheet = tspline_sheet(&TSpline::from_nurbs(&surface).unwrap()).unwrap();
+            let reversed = solidcraft_kernel::reverse_faces(&sheet, &[]).unwrap();
+            for (body, sign) in [(&sheet, 1.), (&reversed, -1.)] {
+                // .52 still folds, but it is below .95 * .54760. A rejection
+                // based on only the nearest 1/16 sample would miss it.
+                for distance in [0.6, 0.52] {
+                    assert!(matches!(
+                        offset_surface(body, &[0], sign * distance, 0.01),
+                        Err(KernelError::Invalid(reason)) if reason.contains("fold")
+                    ));
+                }
+                if span == 1.0 {
+                    for distance in [0.47, -0.6] {
+                        let out = offset_surface(body, &[0], sign * distance, 0.01).unwrap();
+                        assert!(out.is_surface() && out.face_count() == 1);
+                    }
+                }
+            }
+        }
+    }
+
+    fn bowl(u_span: f64) -> Body {
+        // S(u,v) = (x,y,x² + y²/2), x=-11/4+6u/u_span, y=-11/4+6v.
+        // Bernstein elevation to bicubic, unit weights. At normalized u=v=11/24,
+        // both first height derivatives vanish. k=(2,1), i.e. R=(.5,1) mm.
+        let lo = -2.75;
+        let square = |i: f64| lo * lo + 4. * lo * i + 6. * i * (i - 1.);
+        let mut pts = Vec::new();
+        for j in 0..4 {
+            let j = f64::from(j);
+            for i in 0..4 {
+                let i = f64::from(i);
+                pts.push(Vec3::new(
+                    lo + 2. * i,
+                    lo + 2. * j,
+                    square(i) + 0.5 * square(j),
+                ));
+            }
+        }
+        let knots = |s| vec![0., 0., 0., 0., s, s, s, s];
+        let s = NurbsSurface::new([3, 3], [knots(u_span), knots(1.)], &pts, &[1.; 16]).unwrap();
+        let jet = s.eval_partials(u_span * 11. / 24., 11. / 24., 2).unwrap();
+        assert!(jet[0][0].dist(Vec3::ZERO) < 1e-12);
+        assert!((jet[2][0].z / jet[1][0].x.powi(2) - 2.).abs() < 1e-12);
+        assert!((jet[0][2].z / jet[0][1].y.powi(2) - 1.).abs() < 1e-12);
+        tspline_sheet(&TSpline::from_nurbs(&s).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_bowl_can_fold_away_from_all_four_trims() {
+        // The closest of the 13 x 13 grid points has R=.69634 mm and
+        // all trims R>=1.46 mm. Only the interior has a .5 mm focal radius.
+        for span in [1., 1e10] {
+            let sheet = bowl(span);
+            let reversed = solidcraft_kernel::reverse_faces(&sheet, &[]).unwrap();
+            for (body, sign) in [(&sheet, 1.), (&reversed, -1.)] {
+                for distance in [0.52, 0.60] {
+                    assert!(matches!(
+                        offset_surface(body, &[0], sign * distance, 0.01),
+                        Err(KernelError::Invalid(msg)) if msg.contains("0.5000 mm") && msg.contains("fold")
+                    ));
+                }
+            }
+            if span == 1. {
+                for distance in [0.47, -0.60] {
+                    let out = offset_surface(&sheet, &[0], distance, 0.01).unwrap();
+                    assert!(out.is_surface() && out.face_count() == 1);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_excluded_bowl_center_is_not_an_interior_fold_witness() {
+        use solidcraft_geom::Plane;
+        use solidcraft_kernel::{SplitTool, trim};
+        let sheet = bowl(1.);
+        // Keep z=x²+y²/2 >= 1, so 4x²+y² >= 2, k_max <= 2/sqrt(3).
+        // The old bounding box still includes the excluded .5 mm focus.
+        let tool = SplitTool::Plane(Plane {
+            origin: Vec3::Z,
+            ..Plane::XY
+        });
+        let outer = trim(&sheet, &tool, Vec3::new(2., 0., 4.)).unwrap();
+        for body in [&outer, &offset_surface(&outer, &[0], 0.60, 0.01).unwrap()] {
+            assert!(body.is_surface() && body.face_count() == 1);
+            let (topo, _) = body.inspection_topology().unwrap();
+            assert_eq!(topo.shells[0].faces[0].loops.len(), 2);
+        }
+    }
+
+    #[test]
     fn a_slow_u_parameter_does_not_hide_a_real_fold() {
         for span in [1.0, 1e10] {
             let b = parabola_sheet(span);
@@ -410,6 +522,67 @@ mod offset_parameter_scale {
                 let out = offset_surface(&b, &[0], d, 0.01).unwrap();
                 assert!(out.is_surface() && out.face_count() == 1);
             }
+        }
+    }
+}
+
+/// The closed z=1 section x²+y²/2=1 lies strictly inside the same bowl for
+/// both charts. For q=1, polynomial extension also maps -5-t to the point
+/// at t: an excellent 3D residual alone cannot certify a boundary UV.
+#[test]
+fn closed_trim_survives_a_nonlinear_bowl_chart() {
+    use solidcraft_geom::{Plane, Vec3, bspline::NurbsSurface, tspline::TSpline};
+    use solidcraft_kernel::{SplitTool, reverse_faces, trim, tspline_sheet};
+    // Degree-five Bernstein coefficients of x=-11/4+(6-q)t+qt² and x².
+    let axis = |i: usize, q: f64| {
+        let (lo, m) = (-2.75, 6. - q);
+        let b = |j| (0..j).fold(1., |r, k| r * (i.saturating_sub(k) as f64 / (5 - k) as f64));
+        (
+            lo + m * b(1) + q * b(2),
+            lo * lo
+                + 2. * lo * m * b(1)
+                + (m * m + 2. * lo * q) * b(2)
+                + 2. * m * q * b(3)
+                + q * q * b(4),
+        )
+    };
+    let tool = SplitTool::Plane(Plane {
+        origin: Vec3::Z,
+        ..Plane::XY
+    });
+    for q in [0., 1.] {
+        let mut pts = Vec::new();
+        for j in 0..6 {
+            let (y, y2) = axis(j, q);
+            for i in 0..6 {
+                let (x, x2) = axis(i, q);
+                pts.push(Vec3::new(x, y, x2 + 0.5 * y2));
+            }
+        }
+        let k = vec![0., 0., 0., 0., 0., 0., 1., 1., 1., 1., 1., 1.];
+        let s = NurbsSurface::new([5, 5], [k.clone(), k], &pts, &[1.; 36]).unwrap();
+        let t = if q == 0. { 11. / 24. } else { 0.5 };
+        assert!(s.eval_partials(t, t, 0).unwrap()[0][0].dist(Vec3::ZERO) < 1e-12);
+        let sheet = tspline_sheet(&TSpline::from_nurbs(&s).unwrap()).unwrap();
+        let reversed = reverse_faces(&sheet, &[]).unwrap();
+        for (body, keep, outer) in [
+            (&sheet, Vec3::new(2., 0., 4.), true),
+            (&reversed, Vec3::ZERO, false),
+        ] {
+            let cut = trim(body, &tool, keep).unwrap();
+            assert!(cut.is_surface() && cut.face_count() == 1);
+            let (topo, _) = cut.inspection_topology().unwrap();
+            let sh = &topo.shells[0];
+            let f = &sh.faces[0];
+            assert_eq!(f.forward, outer);
+            assert_eq!(f.loops.len(), if outer { 2 } else { 1 });
+            let edge = sh
+                .edges
+                .iter()
+                .find(|e| e.vertices[0] == e.vertices[1])
+                .unwrap();
+            let [x, y, z] = sh.vertices[edge.vertices[0] as usize];
+            assert!((z - 1.).abs() < 1e-9 && (x * x + 0.5 * y * y - 1.).abs() < 1e-9);
         }
     }
 }
