@@ -1740,7 +1740,7 @@ mod tests {
         tab_to(&mut view, &copy_wire);
         assert_eq!(
             clipboard_commands(paint(&mut view, vec![enter(true)])),
-            [plus_caption.clone()]
+            std::slice::from_ref(&plus_caption)
         );
         assert!(clipboard_commands(paint(&mut view, vec![enter(true)])).is_empty());
         assert!(clipboard_commands(paint(&mut view, vec![enter(false)])).is_empty());
