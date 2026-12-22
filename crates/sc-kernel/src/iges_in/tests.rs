@@ -280,6 +280,12 @@ fn an_arc_revolved_about_its_centre_is_a_cap_not_a_ball() {
 /// An exported box inside a named group and nested subfigures, placed twice. The second
 /// placement composes its translation and scale with a directory transformation.
 fn assembly_file(form: i64, scale: f64) -> String {
+    assembly_file_with(form, scale, "0.,-1.,0.,100.,1.,0.,0.,0.,0.,0.,1.,0.", false)
+}
+
+/// Like [`assembly_file`], with the Type 124 matrix chosen per test and attached either to the
+/// second Type 408 instance or to the Type 308 definition it instantiates.
+fn assembly_file_with(form: i64, scale: f64, matrix: &str, on_definition: bool) -> String {
     let body = box_solid(Vec3::ZERO, Vec3::new(2.0, 3.0, 4.0)).unwrap();
     let text = iges_export_bodies(&[ExportBody { name: "Body1".into(), body: &body, color: None }], &StepHeader::default()).unwrap();
     let f = parse(&text).unwrap();
@@ -307,10 +313,13 @@ fn assembly_file(form: i64, scale: f64) -> String {
     let first = 2 * ents.len() + 1;
     ents.push((408, 0, format!("{definition},10.,0.,0.,1.")));
     let rotation = 2 * ents.len() + 1;
-    ents.push((124, 0, "0.,-1.,0.,100.,1.,0.,0.,0.,0.,0.,1.,0.".into()));
+    ents.push((124, 0, matrix.into()));
     let second = 2 * ents.len() + 1;
     ents.push((408, 0, format!("{definition},0.,20.,0.,{scale}")));
     transforms.insert(second, rotation as i64);
+    if on_definition {
+        transforms.insert(definition, rotation as i64);
+    }
     let frame = 2 * ents.len() + 1;
     ents.push((308, 0, format!("1,5HFrame,2,{first},{second}")));
     let property = 2 * ents.len() + 1;
@@ -354,6 +363,115 @@ fn groups_and_subfigure_instances_keep_names_structure_and_placements() {
         assert!(b.bbox.min.dist(Vec3::new(80.0 - 3.0 * scale, 0.0, 0.0)) < 1e-6);
         assert!(b.bbox.max.dist(Vec3::new(80.0, 2.0 * scale, 4.0 * scale)) < 1e-6);
     }
+}
+
+/// The six-face bilinear box from [`trimmed_box`] with one Type 124 (DE 1) attached to every
+/// trimmed face (144) through its directory transformation pointer.
+fn box_with_124(form: i64, matrix: &str) -> String {
+    let mut ents: Vec<(i64, i64, String)> = vec![(124, form, matrix.into())];
+    let faces = trimmed_box(&mut ents, 0.0);
+    assert_eq!(faces.len(), 6);
+    let placed: Vec<_> = ents
+        .into_iter()
+        .map(|(t, f, p)| {
+            let xf = if t == 144 { 1 } else { 0 };
+            (t, f, p, xf)
+        })
+        .collect();
+    iges_file_placed(&placed)
+}
+
+#[test]
+fn iges_type124_shear_and_singular_matrices_are_rejected() {
+    // Columns (1,0,0), (1,1,0), (0,0,1): right-handed determinant 1, but axes are not
+    // perpendicular, so the matrix contains a shear.
+    let shear = "1.,1.,0.,0.,0.,1.,0.,0.,0.,0.,1.,0.";
+    for on_definition in [false, true] {
+        let error = iges_import(&assembly_file_with(1, 1.0, shear, on_definition)).unwrap_err().to_string();
+        assert!(error.contains("Type 124") && error.contains("非直交") && error.contains("せん断"), "{error}");
+    }
+    let error = iges_import(&box_with_124(0, shear)).unwrap_err().to_string();
+    assert!(error.contains("Type 124") && error.contains("非直交") && error.contains("せん断"), "{error}");
+
+    for singular in ["0.,0.,0.,0.,0.,1.,0.,0.,0.,0.,1.,0.", "1.,0.,0.,0.,0.,0.,0.,0.,0.,0.,1.,0."] {
+        let error = iges_import(&box_with_124(0, singular)).unwrap_err().to_string();
+        assert!(error.contains("Type 124") && error.contains("特異"), "{error}");
+        let error = iges_import(&assembly_file_with(1, 1.0, singular, false)).unwrap_err().to_string();
+        assert!(error.contains("Type 124") && error.contains("特異"), "{error}");
+    }
+}
+
+#[test]
+fn iges_type124_non_finite_values_are_rejected() {
+    for bad in ["NaN,0.,0.,0.,0.,1.,0.,0.,0.,0.,1.,0.", "1.,0.,0.,0.,0.,Inf,0.,0.,0.,0.,1.,0.", "1e999,0.,0.,0.,0.,1.,0.,0.,0.,0.,1.,0."] {
+        let error = iges_import(&box_with_124(0, bad)).unwrap_err().to_string();
+        assert!(error.contains("Type 124") && error.contains("非有限"), "{error}");
+    }
+}
+
+#[test]
+fn iges_type124_forms_and_handedness_are_validated() {
+    let rotation = "0.,-1.,0.,0.,1.,0.,0.,0.,0.,0.,1.,0."; // right-handed, det +1
+    let reflection = "1.,0.,0.,0.,0.,-1.,0.,0.,0.,0.,1.,0."; // left-handed, det -1
+    for form in [10, 11, 12] {
+        let error = iges_import(&box_with_124(form, rotation)).unwrap_err().to_string();
+        assert!(error.contains("Type 124") && error.contains(&format!("Form {form}")), "{error}");
+        assert!(error.contains("未対応") && error.contains("特殊"), "{error}");
+    }
+    let error = iges_import(&box_with_124(2, rotation)).unwrap_err().to_string();
+    assert!(error.contains("Type 124") && error.contains("Form 2") && error.contains("未対応"), "{error}");
+    let error = iges_import(&box_with_124(0, reflection)).unwrap_err().to_string();
+    assert!(error.contains("Type 124") && error.contains("向き") && error.contains("右手系"), "{error}");
+    let error = iges_import(&box_with_124(1, rotation)).unwrap_err().to_string();
+    assert!(error.contains("Type 124") && error.contains("向き") && error.contains("左手系"), "{error}");
+    // Matching form and handedness stay accepted.
+    assert!(iges_import(&box_with_124(0, rotation)).is_ok());
+    assert!(iges_import(&box_with_124(1, reflection)).is_ok());
+}
+
+#[test]
+fn iges_type124_uniform_and_non_uniform_scales_preserve_representable_geometry() {
+    for (label, matrix, scale) in
+        [("uniform", "2.,0.,0.,0.,0.,2.,0.,0.,0.,0.,2.,0.", [2.0, 2.0, 2.0]), ("non-uniform", "2.,0.,0.,0.,0.,3.,0.,0.,0.,0.,4.,0.", [2.0, 3.0, 4.0])]
+    {
+        let imp = iges_import(&box_with_124(0, matrix)).unwrap_or_else(|e| panic!("{label}: {e}"));
+        assert!(imp.warnings.is_empty(), "{label}: {:?}", imp.warnings);
+        let [body] = imp.bodies.as_slice() else { panic!("{label}: expected one body") };
+        assert!(body.closed && body.file_faces == 6, "{label}");
+        let m = measure(&body.body).unwrap();
+        let (w, d, h) = (10.0 * scale[0], 20.0 * scale[1], 30.0 * scale[2]);
+        let area = 2.0 * (w * d + w * h + d * h);
+        assert!(rel(m.volume, w * d * h) < 1e-6, "{label}: volume {} vs {}", m.volume, w * d * h);
+        assert!(rel(m.area, area) < 1e-6, "{label}: area {} vs {area}", m.area);
+        assert!(m.bbox.min.dist(Vec3::ZERO) < 1e-6, "{label}: min {:?}", m.bbox.min);
+        assert!(m.bbox.max.dist(Vec3::new(w, d, h)) < 1e-6, "{label}: max {:?}", m.bbox.max);
+    }
+}
+
+#[test]
+fn iges_assembly_non_uniform_scale_is_exact() {
+    let matrix = "2.,0.,0.,0.,0.,3.,0.,0.,0.,0.,4.,0.";
+    let imp = iges_import(&assembly_file_with(1, 1.0, matrix, false)).unwrap();
+    assert!(imp.warnings.is_empty(), "{:?}", imp.warnings);
+    assert_eq!(imp.bodies.len(), 2);
+    let a = measure(&imp.bodies[0].body).unwrap();
+    let b = measure(&imp.bodies[1].body).unwrap();
+    assert!(rel(a.volume, 24.0) < 1e-6, "first volume {}", a.volume);
+    assert!(rel(b.volume, 24.0 * 2.0 * 3.0 * 4.0) < 1e-6, "second volume {}", b.volume);
+    // The local translation (0, 20, 0) is applied before the 124 scale diag(2, 3, 4).
+    assert!(b.bbox.min.dist(Vec3::new(0.0, 60.0, 0.0)) < 1e-6, "min {:?}", b.bbox.min);
+    assert!(b.bbox.max.dist(Vec3::new(4.0, 69.0, 16.0)) < 1e-6, "max {:?}", b.bbox.max);
+}
+
+#[test]
+fn iges_type124_non_uniform_scale_is_rejected_for_analytic_conics() {
+    // An anisotropic scale turns the Type 100 circle into an ellipse; the analytic carrier
+    // cannot represent it, so the geometry is rejected rather than approximated.
+    let non_uniform = (0, "2.,0.,0.,0.,0.,3.,0.,0.,0.,0.,1.,0.", 0);
+    let input = transformed_circular_sector(&[non_uniform], [30.0, 50.0], [20.0, 40.0]);
+    let error = iges_import(&input).unwrap_err().to_string();
+    assert!(error.contains("非一様") || error.contains("非等方"), "{error}");
+    assert!(error.contains("Type 124") && error.contains("Type 100"), "{error}");
 }
 
 #[test]
@@ -966,4 +1084,110 @@ fn surface_point_rejects_oversized_control_net() {
     let t = translator(&input);
     let error = t.surface_point(1, &Xf::ID, 0.0, 0.0).unwrap_err();
     assert!(error.contains("too large"), "{error}");
+}
+
+/// The origin, Z and X directions of the first STEP placement among `lines`.
+fn first_placement(lines: &[String]) -> ([f64; 3], [f64; 3], [f64; 3]) {
+    let placement = lines.iter().find(|l| l.starts_with("AXIS2_PLACEMENT_3D")).expect("no placement");
+    let field = |k: usize| -> [f64; 3] {
+        let reference = placement.split('#').nth(k).expect("placement reference");
+        let id: usize = reference.trim_end_matches(|c: char| !c.is_ascii_digit()).parse().expect("reference");
+        let body = lines[id - 1].split('(').nth(2).expect("placement values").trim_end_matches(')');
+        let v: Vec<f64> = body.split(',').map(|x| x.parse().expect("placement number")).collect();
+        [v[0], v[1], v[2]]
+    };
+    (field(1), field(2), field(3))
+}
+
+fn close(a: [f64; 3], b: [f64; 3]) -> bool {
+    norm(sub(a, b)) < 1e-12
+}
+
+/// A plane's normal is a covector: it is placed by the inverse transpose `C⁻ᵀ` of the linear
+/// part, which for an invertible `C` is the cofactor matrix. A 90° rotation about +Z carries a
+/// local +X normal to world +Y; applying the cofactor's transpose (`C⁻¹`) instead — the bug this
+/// guards — gives -Y. The axis-swap case carries a local +Z normal to world +X. Type 108 planes
+/// use the normal directly, Type 190 planes through a direction entity (123).
+#[test]
+fn iges_type124_plane_normals_follow_the_inverse_transpose() {
+    // Right-handed rotation: local x -> world y, local y -> -world x, local z -> z;
+    // the translation is (10, 20, 30).
+    let rotation = "0.,-1.,0.,10.,1.,0.,0.,20.,0.,0.,1.,30.";
+    // Right-handed cyclic swap: local x -> y, y -> z, z -> x.
+    let swap = "0.,0.,1.,0.,1.,0.,0.,0.,0.,1.,0.,0.";
+    let plane = |matrix: &str, normal: &str, typ: i64| -> ([f64; 3], [f64; 3]) {
+        let mut ents: Vec<(i64, i64, String, i64)> = vec![(124, 0, matrix.into(), 0)];
+        let surface = if typ == 108 {
+            ents.push((108, 0, format!("{normal},0."), 1));
+            3
+        } else {
+            ents.push((116, 0, "0.,0.,0.,0".into(), 0));
+            ents.push((123, 0, normal.into(), 0));
+            ents.push((190, 0, "3,5".into(), 1));
+            7
+        };
+        let f = parse(&iges_file_placed(&ents)).unwrap();
+        let mut t = translator(&f);
+        t.surface(surface, &Xf::ID).unwrap();
+        let (o, z, _) = first_placement(&t.o.lines);
+        (o, z)
+    };
+    for typ in [108i64, 190i64] {
+        let (o, z) = plane(rotation, "1.,0.,0.", typ);
+        assert!(close(o, [10.0, 20.0, 30.0]), "Type {typ}: origin {o:?}");
+        assert!(close(z, [0.0, 1.0, 0.0]), "Type {typ}: a 90° Z rotation takes +X to +Y, not {z:?}");
+        let (_, z) = plane(swap, "0.,0.,1.", typ);
+        assert!(close(z, [1.0, 0.0, 0.0]), "Type {typ}: the axis swap takes +Z to +X, not {z:?}");
+    }
+    // A per-axis scale is the documented extension: lines and planes stay exact, and the normal
+    // is still the inverse transpose. C = Rz(90°)·diag(2, 3, 1) takes the normal (1, 0, 1) to
+    // (0, 1, 2); the cofactor's transpose (C⁻¹) would give (0, -1, 3).
+    let scaled = "0.,-3.,0.,0.,2.,0.,0.,0.,0.,0.,1.,0.";
+    for typ in [108i64, 190i64] {
+        let (_, z) = plane(scaled, "1.,0.,1.", typ);
+        let want = unit([0.0, 1.0, 2.0]).unwrap();
+        assert!(close(z, want), "Type {typ}: non-uniform inverse transpose gave {z:?}, want {want:?}");
+    }
+}
+
+/// A rotation written with six or seven decimals is orthonormal only to that rounding: its axis
+/// cosines are off by 1e-7 to 1e-6 and its axis lengths by a similar fraction, which the fixed
+/// 1e-8 cosine and 1e-9 uniform-scale tolerances refused. The tolerance now follows the axis
+/// length and the written decimals, so such a matrix imports (the NURBS patches and lines of a
+/// box sew into a closed solid) and still counts as uniformly scaled for the analytic readers.
+#[test]
+fn iges_type124_decimal_rounded_rotations_are_accepted() {
+    // A general rotation (Z 50°, Y 40°, X 30°) written to seven and to six decimals.
+    let seven = "0.4924039,-0.456826,0.7408431,0.,0.5868241,0.8028723,0.1050405,0.,-0.6427876,0.3830222,0.6634139,0.";
+    let six = "0.492404,-0.456826,0.740843,0.,0.586824,0.802872,0.10504,0.,-0.642788,0.383022,0.663414,0.";
+    for (label, matrix) in [("seven decimals", seven), ("six decimals", six)] {
+        let imp = iges_import(&box_with_124(0, matrix)).unwrap_or_else(|e| panic!("{label}: {e}"));
+        assert!(imp.warnings.is_empty(), "{label}: {:?}", imp.warnings);
+        let [body] = imp.bodies.as_slice() else { panic!("{label}: expected one body, warnings {:?}", imp.warnings) };
+        assert!(body.closed, "{label}");
+        let m = measure(&body.body).unwrap();
+        assert!(rel(m.volume, 6000.0) < 1e-3, "{label}: volume {}", m.volume);
+    }
+    // The analytic readers apply one scale to radii and so need a uniformly scaled frame; the
+    // rounding of a real rotation must not look like an anisotropic scale.
+    let seven = [[0.4924039, -0.456826, 0.7408431, 0.0], [0.5868241, 0.8028723, 0.1050405, 0.0], [-0.6427876, 0.3830222, 0.6634139, 0.0]];
+    let six = [[0.492404, -0.456826, 0.740843, 0.0], [0.586824, 0.802872, 0.10504, 0.0], [-0.642788, 0.383022, 0.663414, 0.0]];
+    for matrix in [seven, six] {
+        assert!(Xf(matrix).is_uniform_scale(), "decimal rounding was read as an anisotropic scale: {matrix:?}");
+    }
+}
+
+/// The rounding tolerance is bounded: a shear an order of magnitude above it is still refused,
+/// and so is a real per-axis scale on an analytic conic, which would become an ellipse.
+#[test]
+fn iges_type124_shear_and_anisotropy_are_still_rejected() {
+    // Columns (1, 0, 0) and (0.001, 1, 0): a 1e-3 shear, far above six decimals of rounding.
+    let shear = "1.,0.001,0.,0.,0.,1.,0.,0.,0.,0.,1.,0.";
+    let error = iges_import(&box_with_124(0, shear)).unwrap_err().to_string();
+    assert!(error.contains("非直交") && error.contains("せん断"), "{error}");
+    // 1.001 per axis is not rounding either: the circle (Type 100) is refused, not distorted.
+    let anisotropic = "1.,0.,0.,0.,0.,1.001,0.,0.,0.,0.,1.,0.";
+    let input = transformed_circular_sector(&[(0, anisotropic, 0)], [30.0, 50.0], [20.0, 40.0]);
+    let error = iges_import(&input).unwrap_err().to_string();
+    assert!(error.contains("非一様") && error.contains("Type 100"), "{error}");
 }
