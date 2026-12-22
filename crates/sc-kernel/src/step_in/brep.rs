@@ -860,6 +860,7 @@ impl Builder {
             return Err(format!("shell #{id} lists face #{f} more than once"));
         }
         self.allow_periodic_cylinder = self.strict_open && !closed && faces.len() == 1;
+        let allow_offset_ball = e.name() == "CLOSED_SHELL" && faces.len() == 1;
         let mut out = Vec::with_capacity(faces.len());
         let mut origin = Vec::with_capacity(faces.len());
         for f in faces {
@@ -898,7 +899,7 @@ impl Builder {
             out = parts;
         }
         let ball = match (out.as_slice(), origin.as_slice()) {
-            ([face], [file_face]) => whole_sphere(cx, *file_face, face).map(|patches| (*file_face, patches)),
+            ([face], [file_face]) => whole_sphere(cx, *file_face, face, allow_offset_ball).map(|patches| (*file_face, patches)),
             _ => None,
         };
         if let Some((file_face, patches)) = ball {
@@ -910,17 +911,49 @@ impl Builder {
     }
 }
 
+/// Unlike a generic periodic face, this authored boundary is a single
+/// explicitly circular seam used once in each direction.
+fn authored_offset_ball_circle(cx: &Ctx, face: u64) -> Option<(mt::Point3, f64)> {
+    fn params<'a>(cx: &Ctx<'a>, id: u64, kind: &str) -> Option<&'a [Param]> {
+        let e = entity(cx, id).ok()?;
+        (!e.is_complex() && e.name() == kind).then(|| e.params())
+    }
+    let rf = |p: &[Param], i: usize| p.get(i)?.as_ref_id();
+    let f = params(cx, face, "ADVANCED_FACE")?;
+    let [bound] = f.get(1)?.as_list()? else { return None };
+    let bound = params(cx, bound.as_ref_id()?, "FACE_OUTER_BOUND")?;
+    let loop_ = params(cx, rf(bound, 1)?, "EDGE_LOOP")?;
+    let [a, b] = loop_.get(1)?.as_list()? else { return None };
+    let a = params(cx, a.as_ref_id()?, "ORIENTED_EDGE")?;
+    let b = params(cx, b.as_ref_id()?, "ORIENTED_EDGE")?;
+    let curve = rf(a, 3)?;
+    if rf(b, 3)? != curve || a.get(4)?.as_bool()? == b.get(4)?.as_bool()? {
+        return None;
+    }
+    let edge = params(cx, curve, "EDGE_CURVE")?;
+    if rf(edge, 1)? == rf(edge, 2)? {
+        return None;
+    }
+    let circle = rf(edge, 3)?;
+    let cp = params(cx, circle, "CIRCLE")?;
+    params(cx, rf(cp, 1)?, "AXIS2_PLACEMENT_3D")?;
+    let geom::CurveGeo::Conic { f, a, b } = geom::curve(cx, circle, 0).ok()? else { return None };
+    (a == b && a.is_finite() && a > 0.0).then_some((f.o, a))
+}
+
 /// A ball written as one face on a sphere bounded only by its seam, run out and back from pole
 /// to pole. Truck meshes a face on a revolved surface in parameter space, where that loop
 /// encloses nothing, so the ball is built as the kernel's own sphere instead: six patches with
 /// no pole or seam inside them (`build::sphere_patch_faces`), turned inside out for a void.
 /// `None` for any other face.
-fn whole_sphere(cx: &Ctx, file_face: u64, face: &mt::Face) -> Option<Vec<mt::Face>> {
+fn whole_sphere(cx: &Ctx, file_face: u64, face: &mt::Face, allow_offset_ball: bool) -> Option<Vec<mt::Face>> {
     use mt::{ParametricSurface3D, SearchParameter};
     let surface = entity(cx, file_face).ok()?.params().get(2).and_then(Param::as_ref_id)?;
-    if entity(cx, surface).ok()?.name() != "SPHERICAL_SURFACE" {
-        return None;
-    }
+    let certified = match entity(cx, surface).ok()?.name() {
+        "SPHERICAL_SURFACE" => None,
+        "OFFSET_SURFACE" if allow_offset_ball => Some((geom::direct_offset_sphere(cx, surface)?, authored_offset_ball_circle(cx, file_face)?)),
+        _ => return None,
+    };
     let wires = face.boundaries();
     let edges: Vec<&mt::Edge> = wires.iter().flat_map(|w| w.edge_iter()).collect();
     let mut uses: HashMap<mt::EdgeID, usize> = HashMap::new();
@@ -941,7 +974,30 @@ fn whole_sphere(cx: &Ctx, file_face: u64, face: &mt::Face) -> Option<Vec<mt::Fac
     let (a, b) = (a.point(), b.point());
     let center = a + (b - a) * 0.5;
     let radius = a.distance(b) * 0.5;
-    let tol = cx.tol.max(radius * 1e-6);
+    let (center, radius, tol) = if let Some(((declared, declared_r), (circle, circle_r))) = certified {
+        // Do not use imported model uncertainty to convert a mismatched seam
+        // into a different solid. Allow ordinary serialization and ULP error.
+        let max_coord = [a, b, declared, circle].iter().fold(1.0_f64, |scale, p| scale.max(p.x.abs()).max(p.y.abs()).max(p.z.abs()));
+        let tol = (declared_r * 1e-7).max(64.0 * f64::EPSILON * max_coord);
+        if !tol.is_finite()
+            || tol > declared_r * 1e-5
+            || ![
+                center.distance(declared),
+                circle.distance(declared),
+                (radius - declared_r).abs(),
+                (circle_r - declared_r).abs(),
+                (a.distance(declared) - declared_r).abs(),
+                (b.distance(declared) - declared_r).abs(),
+            ]
+            .iter()
+            .all(|d| *d <= tol)
+        {
+            return None;
+        }
+        (declared, declared_r, tol)
+    } else {
+        (center, radius, cx.tol.max(radius * 1e-6))
+    };
     // The seam is a meridian: all of it on the sphere whose diameter joins the poles.
     let samples = |e: &&mt::Edge| {
         let c = e.curve();
@@ -955,7 +1011,15 @@ fn whole_sphere(cx: &Ctx, file_face: u64, face: &mt::Face) -> Option<Vec<mt::Fac
     let probe = edges.first().and_then(|e| samples(e).nth(4))?;
     let oriented = face.oriented_surface();
     let (u, v) = oriented.search_parameter(probe, mt::SPHint2D::None, 100)?;
-    let outward = oriented.normal(u, v).dot(probe - center) > 0.0;
+    let normal = oriented.normal(u, v);
+    let sense = normal.dot(probe - center);
+    if certified.is_some() {
+        let length = normal.magnitude();
+        if !sense.is_finite() || !length.is_finite() || length == 0.0 || sense.abs() / (length * radius) < 1.0 - 1e-6 {
+            return None;
+        }
+    }
+    let outward = sense > 0.0;
     let z = (crate::body::from_p3(a) - crate::body::from_p3(b)).normalized()?;
     let x = z.any_perp();
     let c = crate::body::from_p3(center);
