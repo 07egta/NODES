@@ -1056,8 +1056,12 @@ mod tests {
         over_limit.triangles.push([0, 0, 0]);
         assert!(!preview_within_limits(&over_limit));
         // The kernel generator limit is larger than the reader's limit, so a
-        // preview generated at that size must be skipped by the writer.
-        assert!(kb::limits::MAX_TRIANGLES > crate::model::MAX_TRIANGLES);
+        // preview generated at that size must be skipped by the writer. Check it
+        // at compile time: clippy rejects `assert!` on constants, and this keeps
+        // the boundary case meaningful if either limit changes.
+        const {
+            assert!(kb::limits::MAX_TRIANGLES > crate::model::MAX_TRIANGLES);
+        }
         let generated_max = Mesh {
             vertices: vec![[0., 0., 0.]],
             triangles: vec![[0, 0, 0]; kb::limits::MAX_TRIANGLES],
