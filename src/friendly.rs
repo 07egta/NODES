@@ -1,27 +1,40 @@
 //! Turns an engine error message into three short Japanese lines:
 //! what happened, why, and how to fix it. Pure text; no UI here.
 
+/// Both displayed lines stay short so a long engine message cannot flood the node panel.
+const MAX_WHAT_CHARS: usize = 120;
+const MAX_FIX_CHARS: usize = 120;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Friendly {
     /// 何が起きたか。
     pub what: String,
     /// なぜ起きたか。
     pub why: &'static str,
-    /// どう直すか。
-    pub fix: &'static str,
+    /// どう直すか。ノードが直し方を添えている場合はその文。
+    pub fix: String,
 }
 
-/// First sentence of a message (up to and including the first 「。」), at most 120 chars.
-fn first_sentence(message: &str) -> String {
-    let end = message
-        .find('。')
-        .map_or(message.len(), |i| i + '。'.len_utf8());
-    message[..end].trim().chars().take(120).collect()
+/// First sentence (up to and including the first 「。」) and the remedy the node
+/// supplied after it, if any. Both are bounded in length for the UI.
+fn split_message(message: &str) -> (String, String) {
+    let (head, tail) = match message.find('。') {
+        Some(i) => {
+            let end = i + '。'.len_utf8();
+            (&message[..end], &message[end..])
+        }
+        None => (message, ""),
+    };
+    (
+        head.trim().chars().take(MAX_WHAT_CHARS).collect(),
+        tail.trim().chars().take(MAX_FIX_CHARS).collect(),
+    )
 }
 
 /// Explains `message` (as returned by the engine) in plain Japanese.
 pub fn explain(message: &str) -> Friendly {
-    let (why, fix): (&'static str, &'static str) = if message.contains("接続してください") {
+    let (why, generic_fix): (&'static str, &'static str) = if message.contains("接続してください")
+    {
         (
             "このノードは、材料になるデータを左の入力から受け取る必要があります。",
             "足りない入力の丸へ、前のノードの出力（右の丸）から線をドラッグしてつなぎます。",
@@ -69,10 +82,15 @@ pub fn explain(message: &str) -> Friendly {
             "ノードを選んで F1 で説明を読み、上流のノードの値を見直してください。",
         )
     };
+    let (what, remedy) = split_message(message);
     Friendly {
-        what: first_sentence(message),
+        what,
         why,
-        fix,
+        fix: if remedy.is_empty() {
+            String::from(generic_fix)
+        } else {
+            remedy
+        },
     }
 }
 
@@ -106,6 +124,42 @@ mod tests {
         let f = explain("なにかのエラー");
         assert_eq!(f.what, "なにかのエラー");
         assert!(!f.why.is_empty() && !f.fix.is_empty());
+    }
+
+    #[test]
+    fn single_sentence_error_keeps_the_generic_fix() {
+        let f = explain("サンプル数は 2 以上にしてください。");
+        assert_eq!(f.what, "サンプル数は 2 以上にしてください。");
+        assert_eq!(
+            f.fix,
+            "ノードを選び、右の設定で数値を範囲内に戻してください。範囲は F1 の辞典で確認できます。"
+        );
+    }
+
+    #[test]
+    fn two_sentence_error_shows_the_node_remedy() {
+        let f = explain(
+            "閉じたなめらかな曲線にはサンプル数 3 以上が必要です。「閉じる」を 0 にするか、サンプル数を 3 以上にしてください。",
+        );
+        assert_eq!(
+            f.what,
+            "閉じたなめらかな曲線にはサンプル数 3 以上が必要です。"
+        );
+        assert_eq!(
+            f.fix,
+            "「閉じる」を 0 にするか、サンプル数を 3 以上にしてください。"
+        );
+        assert!(f.fix.contains("「閉じる」を 0 にするか"));
+    }
+
+    #[test]
+    fn very_long_messages_stay_bounded_for_the_ui() {
+        let message = format!("{}。{}。", "あ".repeat(500), "い".repeat(500));
+        let f = explain(&message);
+        assert!(f.what.chars().count() <= 120);
+        assert!(f.fix.chars().count() <= 120);
+        assert!(f.fix.starts_with('い'));
+        assert!(!f.fix.contains("F1"));
     }
 
     #[test]
