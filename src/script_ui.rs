@@ -526,11 +526,11 @@ pub fn expression_editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId, revis
     });
     let key = egui::Id::new(("expression_draft", id));
     let field_id = key.with("field");
-    let mut buffer = ui
-        .data(|d| d.get_temp::<(u64, String, String)>(key))
-        .filter(|(saved_revision, base, _)| *saved_revision == revision && base == &node.script)
-        .map(|(_, _, draft)| draft)
-        .unwrap_or_else(|| node.script.clone());
+    let (mut buffer, mut ime_composing) = ui
+        .data(|d| d.get_temp::<(u64, String, String, bool)>(key))
+        .filter(|(saved_revision, base, _, _)| *saved_revision == revision && base == &node.script)
+        .map(|(_, _, draft, composing)| (draft, composing))
+        .unwrap_or_else(|| (node.script.clone(), false));
     // egui clears focus at the beginning of a frame containing Escape.
     let (focused, previously_focused) = ui.memory(|memory| {
         (
@@ -538,9 +538,49 @@ pub fn expression_editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId, revis
             memory.had_focus_last_frame(field_id),
         )
     });
-    let (enter, escape) = ui.input(|input| {
+    // A Japanese IME candidate can be accepted on the same frame as Enter.
+    // That key must neither apply the formula nor end editing in TextEdit.
+    ime_composing &= focused;
+    let mut ime_owns_enter = ime_composing;
+    let (fresh_enter, blocked_enter, escape) = ui.input(|input| {
+        if focused {
+            for event in &input.events {
+                match event {
+                    egui::Event::Ime(egui::ImeEvent::Preedit(text)) => {
+                        ime_owns_enter = true;
+                        ime_composing = !text.is_empty();
+                    }
+                    egui::Event::Ime(egui::ImeEvent::Commit(_) | egui::ImeEvent::Disabled) => {
+                        ime_owns_enter = true;
+                        ime_composing = false;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // egui sets repeat from held-key state. An IME-accepting Enter can
+        // repeat after Commit, so only a new unmodified key-down may apply.
+        let mut fresh_enter = false;
+        let mut blocked_enter = false;
+        for event in &input.events {
+            if let egui::Event::Key {
+                key: egui::Key::Enter,
+                pressed: true,
+                modifiers,
+                repeat,
+                ..
+            } = event
+            {
+                if !repeat && *modifiers == egui::Modifiers::NONE {
+                    fresh_enter = true;
+                } else {
+                    blocked_enter = true;
+                }
+            }
+        }
         (
-            input.key_pressed(egui::Key::Enter),
+            fresh_enter,
+            blocked_enter,
             input.key_pressed(egui::Key::Escape),
         )
     });
@@ -548,6 +588,10 @@ pub fn expression_editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId, revis
         egui::TextEdit::singleline(&mut buffer)
             .id(field_id)
             .code_editor()
+            .return_key(
+                (!ime_owns_enter && !blocked_enter)
+                    .then(|| egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::Enter)),
+            )
             .desired_width(ui.available_width())
             // Keep an extra scalar so a paste cannot become a valid truncated prefix.
             .char_limit(expr::MAX_EXPR_LEN + 1)
@@ -555,13 +599,14 @@ pub fn expression_editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId, revis
     );
     let mut parsed = expr::parse(&buffer);
     let dirty = buffer != node.script;
-    let mut apply = focused && enter;
+    let mut apply = focused && fresh_enter && !ime_owns_enter;
     let mut cancel = (focused || previously_focused) && escape;
     ui.horizontal_wrapped(|ui| {
-        if ui
+        let apply_button = ui
             .add_enabled(dirty && parsed.is_ok(), egui::Button::new("適用"))
-            .on_hover_text("式を確定します（Enter）")
-            .clicked()
+            .on_hover_text("式を確定します（Enter）");
+        if apply_button.clicked_by(egui::PointerButton::Primary)
+            || (apply_button.clicked() && !blocked_enter && !ime_owns_enter)
         {
             apply = true;
         }
@@ -599,7 +644,7 @@ pub fn expression_editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId, revis
     } else {
         "未確定（適用または Enter で確定、取消または Esc で戻す）"
     }));
-    ui.data_mut(|d| d.insert_temp(key, (revision, node.script.clone(), buffer)));
+    ui.data_mut(|d| d.insert_temp(key, (revision, node.script.clone(), buffer, ime_composing)));
 }
 
 /// Keep the pre-existing implicit formula editor behavior separate.
@@ -963,6 +1008,16 @@ mod formula_overflow_tests {
         }
     }
 
+    fn release_enter() -> Event {
+        Event::Key {
+            key: Key::Enter,
+            physical_key: Some(Key::Enter),
+            pressed: false,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
     #[test]
     fn oversized_expression_does_not_apply_a_valid_but_different_prefix() {
         let mut edit = Formula::new(NodeKind::Expression);
@@ -1081,6 +1136,62 @@ mod formula_overflow_tests {
         edit.click("Ｚ＋ｗ");
         edit.frame(vec![key(Key::Enter, Modifiers::NONE)]);
         assert_eq!(edit.graph, committed, "unchanged confirmation is a no-op");
+    }
+
+    #[test]
+    fn expression_ime_commit_does_not_apply_until_a_second_enter() {
+        use egui::ImeEvent;
+        let mut edit = Formula::new(NodeKind::Expression);
+        edit.click(OLD);
+        edit.paste_into_focused("x+");
+        edit.frame(vec![Event::Ime(ImeEvent::Enabled)]);
+        edit.frame(vec![Event::Ime(ImeEvent::Preedit("２".into()))]);
+        edit.frame(vec![
+            Event::Ime(ImeEvent::Commit("２".into())),
+            key(Key::Enter, Modifiers::NONE),
+        ]);
+        assert_eq!(edit.applied(), OLD, "IME Enter only accepts the candidate");
+        // egui derives repeat from key-down state, not the supplied repeat bit.
+        // No key-up has occurred since the Enter used to confirm the candidate.
+        for _ in 0..2 {
+            edit.frame(vec![key(Key::Enter, Modifiers::NONE)]);
+            assert_eq!(edit.applied(), OLD, "a held IME Enter must not apply");
+            assert!(
+                edit.ctx.memory(|memory| memory
+                    .has_focus(egui::Id::new(("expression_draft", edit.id)).with("field"))),
+                "held Enter must not defocus the editor"
+            );
+        }
+        edit.frame(vec![release_enter()]);
+        edit.frame(vec![key(Key::Enter, Modifiers::NONE)]);
+        assert_eq!(
+            edit.applied(),
+            "x+２",
+            "the next Enter applies the full formula"
+        );
+    }
+
+    #[test]
+    fn expression_enter_with_active_ime_preedit_keeps_draft_focused() {
+        use egui::ImeEvent;
+        let mut edit = Formula::new(NodeKind::Expression);
+        edit.click(OLD);
+        edit.paste_into_focused("x+");
+        edit.frame(vec![
+            Event::Ime(ImeEvent::Enabled),
+            Event::Ime(ImeEvent::Preedit("２".into())),
+        ]);
+        edit.frame(vec![key(Key::Enter, Modifiers::NONE)]);
+        assert_eq!(edit.applied(), OLD, "preedit text must not reach the graph");
+        edit.frame(vec![Event::Ime(ImeEvent::Commit("３".into()))]);
+        assert_eq!(edit.applied(), OLD);
+        edit.frame(vec![release_enter()]);
+        edit.frame(vec![key(Key::Enter, Modifiers::NONE)]);
+        assert_eq!(
+            edit.applied(),
+            "x+３",
+            "accepted candidate is still editable"
+        );
     }
 
     #[test]
