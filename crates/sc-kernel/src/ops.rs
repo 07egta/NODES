@@ -3375,9 +3375,7 @@ mod working_frame_tests {
                     Err(e) => tried.push(format!("{k:e}: {e}")),
                 }
             }
-            let (tol, curves) = found.unwrap_or_else(|| {
-                panic!("scale {s:e}: the cut met the sphere at no tolerance tried ({})", tried.join(", "))
-            });
+            let (tol, curves) = found.unwrap_or_else(|| panic!("scale {s:e}: the cut met the sphere at no tolerance tried ({})", tried.join(", ")));
             // At the tolerance they were made with: truck's own transform scales it by the
             // matrix's operator norm, which a translation inflates many times over, so the frame
             // sets it back by hand. The evaluation tolerance is a projection distance only, so it
