@@ -613,6 +613,23 @@ impl StlExportUi {
         if !self.open {
             return None;
         }
+        if self.split_overwrite.is_some() {
+            // The key that selected the base filename must not also approve
+            // replacing the numbered destinations in this separate review.
+            ctx.input_mut(|input| {
+                input.events.retain(|event| {
+                    !matches!(
+                        event,
+                        egui::Event::Key {
+                            key: egui::Key::Enter,
+                            pressed: true,
+                            repeat: true,
+                            ..
+                        }
+                    )
+                });
+            });
+        }
         let mut open = true;
         let mut request: Option<UiRequest> = None;
         egui::Window::new("メッシュを書き出す")
@@ -660,10 +677,18 @@ impl StlExportUi {
             ui.separator();
             let (approve, cancel) = ui
                 .horizontal(|ui| {
-                    (
-                        ui.button("上書きして書き出す").clicked(),
-                        ui.button("キャンセル").clicked(),
-                    )
+                    let approve = ui.button("上書きして書き出す");
+                    #[cfg(test)]
+                    {
+                        let recorded = (approve.id, approve.has_focus(), approve.clicked());
+                        ui.ctx().data_mut(|data| {
+                            data.insert_temp(
+                                egui::Id::new("stl_split_overwrite_test_response"),
+                                recorded,
+                            );
+                        });
+                    }
+                    (approve.clicked(), ui.button("キャンセル").clicked())
                 })
                 .inner;
             if approve {
@@ -1246,6 +1271,122 @@ mod split_overwrite_tests {
         ui.open_dialog();
         ui.options.split_bodies = true;
         ui
+    }
+
+    #[test]
+    fn split_review_waits_for_a_fresh_enter_before_writing_files() {
+        let dir = Temp::new("fresh-enter");
+        let base = dir.0.join("part.stl");
+        let first = dir.0.join("part_01.stl");
+        let second = dir.0.join("part_02.stl");
+        let unrelated = dir.0.join("別の作品.stl");
+        for (path, bytes) in [
+            (&first, b"old first".as_slice()),
+            (&second, b"old second".as_slice()),
+            (&unrelated, b"do not replace".as_slice()),
+        ] {
+            std::fs::write(path, bytes).unwrap();
+        }
+        let src = split_sources(&dir.0);
+        let mut dialog = split_ui();
+        assert!(dialog.pick_request(&src).is_some());
+        let ctx = egui::Context::default();
+        let key = |key, pressed| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let frame = |dialog: &mut StlExportUi, events, showing| {
+            let mut repeated_enter = false;
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1024., 720.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    repeated_enter |= ctx.input(|input| {
+                        input.events.iter().any(|event| {
+                            matches!(
+                                event,
+                                egui::Event::Key {
+                                    key: egui::Key::Enter,
+                                    pressed: true,
+                                    repeat: true,
+                                    ..
+                                }
+                            )
+                        })
+                    });
+                    if showing {
+                        assert!(dialog.show(ctx, &src).is_none());
+                    }
+                },
+            );
+            let approve = ctx.data(|data| {
+                data.get_temp::<(egui::Id, bool, bool)>(egui::Id::new(
+                    "stl_split_overwrite_test_response",
+                ))
+            });
+            (repeated_enter, approve)
+        };
+        // Keep the Enter that chose the unnumbered base down during the dialog handoff.
+        assert!(!frame(&mut dialog, vec![key(egui::Key::Enter, true)], false).0);
+        dialog.finish_picker(&src, &base);
+        assert_eq!(
+            dialog.split_overwrite.as_ref().unwrap().existing,
+            [first.clone(), second.clone()]
+        );
+        for _ in 0..3 {
+            frame(&mut dialog, vec![], true);
+        }
+        let mut confirm = None;
+        for _ in 0..10 {
+            frame(&mut dialog, vec![key(egui::Key::Tab, true)], true);
+            let (_, approve) = frame(&mut dialog, vec![key(egui::Key::Tab, false)], true);
+            let (id, has_focus, clicked) =
+                approve.expect("split review must paint its actual Approve button");
+            assert!(!clicked);
+            if has_focus && ctx.memory(|mem| mem.focused()) == Some(id) {
+                assert!(ctx.read_response(id).unwrap().sense.senses_click());
+                confirm = Some(id);
+                break;
+            }
+        }
+        let confirm = confirm.expect("Tab must focus the actual numbered overwrite action");
+        let (repeated, repeat_response) =
+            frame(&mut dialog, vec![key(egui::Key::Enter, true)], true);
+        assert!(repeated);
+        assert_eq!(repeat_response.map(|r| r.0), Some(confirm));
+        assert!(
+            dialog.split_overwrite.is_some()
+                && std::fs::read(&first).unwrap() == b"old first"
+                && std::fs::read(&second).unwrap() == b"old second",
+            "held Enter must not save the numbered output files: response={repeat_response:?}, notice={:?}",
+            dialog.notice
+        );
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(confirm));
+        frame(&mut dialog, vec![key(egui::Key::Enter, false)], true);
+        let (repeat, response) = frame(&mut dialog, vec![key(egui::Key::Enter, true)], true);
+        assert!(!repeat);
+        assert!(
+            dialog.split_overwrite.is_none(),
+            "fresh Enter must approve: response={response:?}, focused={:?}, notice={:?}",
+            ctx.memory(|memory| memory.focused()),
+            dialog.notice
+        );
+        for path in [&first, &second] {
+            let bytes = std::fs::read(path).unwrap();
+            let mesh = nodes::import::parse_stl(&bytes, &|| false).unwrap();
+            assert_eq!(mesh.triangles.len(), 1);
+        }
+        assert!(!base.exists());
+        assert_eq!(std::fs::read(unrelated).unwrap(), b"do not replace");
     }
 
     #[test]
