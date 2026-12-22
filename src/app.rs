@@ -12894,6 +12894,8 @@ mod make_size_preflight_tests {
             "{message}"
         );
 
+        // An active error toast is kept, so clear it to read the next one.
+        app.toast = Default::default();
         app.add_part_instance(def_id, true);
         assert_eq!(app.project, before);
         assert_eq!(app.canvas.selected, selected_before);
