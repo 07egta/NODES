@@ -1468,7 +1468,7 @@ fn far_origin_cylinder_round_trips_with_local_tolerance() {
         source_seam_vertices_match_poles(&imported),
         tolerance,
     );
-    let mut second_import =
+    let second_import =
         parse_3dm_breps(&second_bytes, &|| false).expect("second far-origin import");
     assert_eq!(second_import.len(), 1);
     assert_measured(&second_import[0], 2.5, 7.0);
