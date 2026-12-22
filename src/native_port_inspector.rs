@@ -3,7 +3,7 @@ use eframe::egui;
 use nodes::model::{InputSpec, NodeId, NodeKind};
 use nodes::multi_port::native_file::NativePortProject;
 use nodes::multi_port::native_inspect::inspect_node_wire_indices;
-use nodes::multi_port::{OutputPort, PRIMARY_PORT};
+use nodes::multi_port::{OutputPort, PRIMARY_PORT, PortRef, declared_outputs};
 use nodes::persistence::ports::native::open_v3_read_only as open;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -15,7 +15,7 @@ struct Details {
     declared_inputs: Vec<(InputSpec, usize)>,
     incoming: Vec<usize>,
     incoming_positions: Vec<(usize, usize)>,
-    list_item_primary_sources: std::collections::BTreeSet<NodeId>,
+    source_output_labels: std::collections::BTreeMap<PortRef, &'static str>,
     target_input_labels:
         std::collections::BTreeMap<NodeId, std::collections::BTreeMap<&'static str, &'static str>>,
     outgoing: Vec<usize>,
@@ -96,27 +96,54 @@ impl View {
                 .iter()
                 .map(|spec| (*spec, incoming_by_key.get(spec.key).copied().unwrap_or(0)))
                 .collect();
-            // Only selected primary connections need the signed List Item label.
-            // Scan metadata once, never resolve a node with a linear search in a rendered row.
-            let related_primary: std::collections::BTreeSet<_> = detail
-                .incoming
-                .iter()
-                .chain(detail.outgoing.iter())
-                .map(|&i| graph.wires()[i].from)
-                .filter(|source| source.port == PRIMARY_PORT)
-                .map(|source| source.node)
-                .collect();
-            let list_item_primary_sources = graph
-                .metadata()
-                .nodes
-                .iter()
-                .filter(|n| {
-                    n.kind == NodeKind::ListItem
-                        && n.baked.is_none()
-                        && related_primary.contains(&n.id)
-                })
-                .map(|n| n.id)
-                .collect();
+            // Collect only endpoints referenced by these rows. A single node
+            // scan resolves declaration labels by persistent node/port IDs, never
+            // by visible position or by a port number shared with another node.
+            let mut touched_sources =
+                std::collections::BTreeMap::<_, std::collections::BTreeSet<_>>::new();
+            for &index in detail.incoming.iter().chain(&detail.outgoing) {
+                let from = graph.wires()[index].from;
+                touched_sources
+                    .entry(from.node)
+                    .or_default()
+                    .insert(from.port);
+            }
+            let mut source_output_labels = std::collections::BTreeMap::new();
+            for node in &graph.metadata().nodes {
+                let Some(ports) = touched_sources.get(&node.id) else {
+                    continue;
+                };
+                if let Some(extra) = graph.extra_outputs().get(&node.id) {
+                    for port in extra.iter().filter(|port| ports.contains(&port.id)) {
+                        source_output_labels.insert(
+                            PortRef {
+                                node: node.id,
+                                port: port.id,
+                            },
+                            port.label,
+                        );
+                    }
+                }
+                if ports.contains(&PRIMARY_PORT)
+                    && node.kind == NodeKind::ListItem
+                    && node.baked.is_none()
+                {
+                    source_output_labels
+                        .entry(PortRef::primary(node.id))
+                        .or_insert("i");
+                }
+                for port in declared_outputs(node.kind)
+                    .into_iter()
+                    .filter(|port| ports.contains(&port.id))
+                {
+                    source_output_labels
+                        .entry(PortRef {
+                            node: node.id,
+                            port: port.id,
+                        })
+                        .or_insert(port.label);
+                }
+            }
             let touched_targets: std::collections::BTreeSet<_> = detail
                 .incoming
                 .iter()
@@ -142,7 +169,7 @@ impl View {
                 })
                 .collect();
             Details {
-                list_item_primary_sources,
+                source_output_labels,
                 target_input_labels,
                 output_is_fixed: detail.node.baked.is_some(),
                 outputs: detail.outputs,
@@ -388,22 +415,9 @@ impl View {
                                         ("接続".to_owned(), d.outgoing[j - d.incoming.len()])
                                     };
                                     let wire = &self.document.graph.wires()[index];
-                                    let signed_label = self
-                                        .document
-                                        .graph
-                                        .extra_outputs()
-                                        .get(&wire.from.node)
-                                        .and_then(|ports| {
-                                            ports.iter().find(|port| port.id == wire.from.port)
-                                        })
-                                        .map(|port| port.label)
-                                        .or_else(|| {
-                                            (wire.from.port == PRIMARY_PORT
-                                                && d.list_item_primary_sources
-                                                    .contains(&wire.from.node))
-                                            .then_some("i")
-                                        });
-                                    let endpoint = if let Some(label) = signed_label {
+                                    let source_label =
+                                        d.source_output_labels.get(&wire.from).copied();
+                                    let endpoint = if let Some(label) = source_label {
                                         format!(
                                             "#{}:{label} [ID {}]",
                                             wire.from.node, wire.from.port
@@ -812,7 +826,9 @@ mod tests {
     fn selecting_native_nodes_paints_read_only_connection_metadata() {
         use super::{View, egui, open};
         use nodes::model::{Graph, NodeKind, Tree, Value};
-        use nodes::multi_port::{PortRef, X_PORT, list_item, native_file::NativePortProject};
+        use nodes::multi_port::{
+            DISPATCH_A_PORT, PortRef, X_PORT, list_item, native_file::NativePortProject,
+        };
         use nodes::persistence::{Project, ports::native::save_copy};
         use std::{
             fs,
@@ -859,6 +875,8 @@ mod tests {
         let downstream = graph.add(NodeKind::Add, [0.; 2]).unwrap();
         let primary_target = graph.add(NodeKind::Add, [0.; 2]).unwrap();
         let reroute_target = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
+        let dispatch = graph.add(NodeKind::SetDispatch, [0.; 2]).unwrap();
+        let label_target = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
         graph.connect(literal, fixed, "a").unwrap();
         graph
             .bake_node(fixed, &Tree::single(Value::Number(3.)))
@@ -919,6 +937,27 @@ mod tests {
             )
             .unwrap();
 
+        assert_eq!(DISPATCH_A_PORT, X_PORT);
+        doc.graph
+            .connect(
+                PortRef {
+                    node: point,
+                    port: X_PORT,
+                },
+                label_target,
+                "value",
+            )
+            .unwrap();
+        doc.graph
+            .connect(
+                PortRef {
+                    node: dispatch,
+                    port: DISPATCH_A_PORT,
+                },
+                label_target,
+                "value",
+            )
+            .unwrap();
         save_copy(&path, &doc).unwrap();
         let initial = fs::read(&path).unwrap();
 
@@ -1011,6 +1050,22 @@ mod tests {
             source.contains(&format!("接続  {author_label}")),
             "a visible V3 wire must show the target declaration label and canonical key"
         );
+        click_node(&mut view, label_target);
+        let labelled = paint(&mut view);
+        assert!(
+            labelled.contains(&format!(
+                "入力 1/2  #{point}:X [ID {X_PORT}] → #{label_target}:入力 [value]"
+            )) && labelled.contains(&format!(
+                "入力 2/2  #{dispatch}:A [ID {DISPATCH_A_PORT}] → #{label_target}:入力 [value]"
+            )),
+            "same numeric source ports must display their own published declaration"
+        );
+        assert!(
+            !labelled
+                .iter()
+                .any(|row| row.contains(&format!("#{point}:A "))
+                    || row.contains(&format!("#{dispatch}:X ")))
+        );
         click_node(&mut view, reroute_target);
         let reroute = paint(&mut view);
         assert!(reroute.contains(&format!("入力 1/1  {author_label}")));
@@ -1050,7 +1105,7 @@ mod tests {
             primary.port
         )));
         assert!(primary_input.contains(&format!(
-            "入力 1/1  #{literal}:{} → #{primary_target}:b",
+            "入力 1/1  #{literal}:Result [ID {}] → #{primary_target}:b",
             primary.port
         )));
         assert!(
@@ -1069,7 +1124,7 @@ mod tests {
             "入力 1/2  #{}:-1 [ID {}] → #{add}:a",
             previous.node, previous.port
         );
-        let ordinary_a = format!("入力 2/2  #{point}:{X_PORT} → #{add}:a");
+        let ordinary_a = format!("入力 2/2  #{point}:X [ID {X_PORT}] → #{add}:a");
         let signed_b = format!("入力 1/1  #{}:+1 [ID {}] → #{add}:b", next.node, next.port);
         let visible_slots = |labels: &[String], target_id| {
             labels
@@ -1097,7 +1152,7 @@ mod tests {
             assert!(target.contains(&full), "missing signed lane: {full}");
             assert!(!target.contains(&old), "numeric-only signed lane: {old}");
         }
-        let ordinary = format!("入力 2/2  #{point}:{X_PORT} → #{add}:a");
+        let ordinary = format!("入力 2/2  #{point}:X [ID {X_PORT}] → #{add}:a");
         assert!(target.contains(&ordinary));
         assert!(!target.iter().any(|s| s.contains("出力  +1  [ID ")));
         click_node(&mut view, second_target);
@@ -1115,7 +1170,7 @@ mod tests {
             "入力 1/2  #{}:-1 [ID {}] → #{second_target}:a",
             previous.node, previous.port
         );
-        let from_ordinary = format!("入力 2/2  #{point}:{X_PORT} → #{second_target}:a");
+        let from_ordinary = format!("入力 2/2  #{point}:X [ID {X_PORT}] → #{second_target}:a");
         let first = declared
             .iter()
             .position(|s| s == &from_signed)
@@ -1200,7 +1255,7 @@ mod tests {
         assert_eq!(
             visible_slots(&shifted, add),
             [
-                format!("入力 1/2  #{point}:{X_PORT} → #{add}:a"),
+                format!("入力 1/2  #{point}:X [ID {X_PORT}] → #{add}:a"),
                 format!(
                     "入力 2/2  #{}:-1 [ID {}] → #{add}:a",
                     previous.node, previous.port
