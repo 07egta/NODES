@@ -313,6 +313,15 @@ pub fn diagnose_cancellable(
     evaluation: &Evaluation,
     should_cancel: impl Fn() -> bool,
 ) -> Option<DiagnosticReport> {
+    diagnose_with_profile(graph, evaluation, should_cancel, true)
+}
+
+fn diagnose_with_profile(
+    graph: &Graph,
+    evaluation: &Evaluation,
+    should_cancel: impl Fn() -> bool,
+    prefer_dense: bool,
+) -> Option<DiagnosticReport> {
     let mut cancellation = Cancellation {
         should_cancel,
         remaining: CANCEL_CHECK_INTERVAL,
@@ -421,11 +430,20 @@ pub fn diagnose_cancellable(
             return cancellation.finish(report);
         }
     };
+    // The validated graph has unique IDs, and `nodes` is already sorted.
+    // If the largest ID is below the count, the IDs cover 0..count exactly.
+    let dense_slots = (prefer_dense
+        && nodes.len() <= 16_384
+        && nodes
+            .last()
+            .is_some_and(|node| node.id < nodes.len() as NodeId))
+    .then_some(nodes.len());
     report.dependency_profile = Some(dependency_profile(
         graph,
         &order,
         evaluation,
         &mut cancellation,
+        dense_slots,
     )?);
     report.summary.complete =
         !evaluation.cancelled && report.summary.completed_count == report.summary.node_count;
@@ -623,15 +641,78 @@ pub fn diagnose_cancellable(
 // Recovered from PR #20 (4ef925c), adapted to the current diagnostics API.
 // Only actual cluster inputs participate. Traverse the validated DAG once;
 // missing measurements break the weighted path rather than inventing zero costs.
+type ProfileWeight = (f64, Option<NodeId>);
+
+#[derive(Clone, Copy, Default)]
+struct ProfileSlot {
+    depth: usize,
+    weighted: Option<ProfileWeight>,
+}
+
+enum ProfileSlots {
+    Dense(Vec<ProfileSlot>),
+    Sparse {
+        depths: BTreeMap<NodeId, usize>,
+        weights: BTreeMap<NodeId, ProfileWeight>,
+    },
+}
+
+impl ProfileSlots {
+    fn parent(&self, id: NodeId) -> ProfileSlot {
+        match self {
+            Self::Dense(slots) => usize::try_from(id)
+                .ok()
+                .and_then(|i| slots.get(i))
+                .copied()
+                .unwrap_or_default(),
+            Self::Sparse { depths, weights } => ProfileSlot {
+                depth: depths.get(&id).copied().unwrap_or_default(),
+                weighted: weights.get(&id).copied(),
+            },
+        }
+    }
+
+    fn previous(&self, id: NodeId) -> Option<NodeId> {
+        match self {
+            Self::Dense(slots) => slots[id as usize].weighted.and_then(|(_, prev)| prev),
+            Self::Sparse { weights, .. } => weights.get(&id).and_then(|(_, prev)| *prev),
+        }
+    }
+
+    fn set_depth(&mut self, id: NodeId, depth: usize) {
+        match self {
+            Self::Dense(slots) => slots[id as usize].depth = depth,
+            Self::Sparse { depths, .. } => {
+                depths.insert(id, depth);
+            }
+        }
+    }
+
+    fn set_weight(&mut self, id: NodeId, weight: ProfileWeight) {
+        match self {
+            Self::Dense(slots) => slots[id as usize].weighted = Some(weight),
+            Self::Sparse { weights, .. } => {
+                weights.insert(id, weight);
+            }
+        }
+    }
+}
+
 fn dependency_profile<F: Fn() -> bool>(
     graph: &Graph,
     order: &[&Node],
     evaluation: &Evaluation,
     cancellation: &mut Cancellation<F>,
+    dense_slots: Option<usize>,
 ) -> Option<DependencyProfile> {
     let mut profile = DependencyProfile::default();
-    let mut depths = BTreeMap::<NodeId, usize>::new();
-    let mut weights = BTreeMap::<NodeId, (f64, Option<NodeId>)>::new();
+    let mut slots = match dense_slots {
+        Some(n) => ProfileSlots::Dense(vec![ProfileSlot::default(); n]),
+        None => ProfileSlots::Sparse {
+            depths: BTreeMap::new(),
+            weights: BTreeMap::new(),
+        },
+    };
     let mut endpoint: Option<(NodeId, f64)> = None;
 
     for &node in order {
@@ -649,16 +730,15 @@ fn dependency_profile<F: Fn() -> bool>(
             let Some(&parent) = node.inputs.get(spec.key) else {
                 continue;
             };
-            if let Some(&parent_depth) = depths.get(&parent) {
-                depth = depth.max(parent_depth + 1);
-            }
-            if let Some(&(cost, _)) = weights.get(&parent)
+            let inherited = slots.parent(parent);
+            depth = depth.max(inherited.depth + 1);
+            if let Some((cost, _)) = inherited.weighted
                 && best_parent.is_none_or(|(id, best)| cost > best || (cost == best && parent < id))
             {
                 best_parent = Some((parent, cost));
             }
         }
-        depths.insert(node.id, depth);
+        slots.set_depth(node.id, depth);
         profile.depth = profile.depth.max(depth);
 
         if node.off {
@@ -672,7 +752,7 @@ fn dependency_profile<F: Fn() -> bool>(
             continue;
         };
         let cost = (best_parent.map_or(0.0, |(_, cost)| cost) + ms).min(f64::MAX);
-        weights.insert(node.id, (cost, best_parent.map(|(id, _)| id)));
+        slots.set_weight(node.id, (cost, best_parent.map(|(id, _)| id)));
         if endpoint.is_none_or(|(id, best)| cost > best || (cost == best && node.id < id)) {
             endpoint = Some((node.id, cost));
         }
@@ -684,7 +764,7 @@ fn dependency_profile<F: Fn() -> bool>(
         while let Some(id) = current {
             cancellation.step()?;
             profile.measured_path.push(id);
-            current = weights.get(&id).and_then(|(_, parent)| *parent);
+            current = slots.previous(id);
         }
         profile.measured_path.reverse();
     }
@@ -905,5 +985,182 @@ mod dependency_profile_tests {
         let report = diagnose(&graph, &evaluation);
         assert!(report.graph_error.is_some());
         assert!(report.dependency_profile.is_none());
+    }
+}
+
+#[cfg(test)]
+mod dependency_profile_dense_experiment {
+    use super::*;
+    use crate::engine::NodeTiming;
+    use std::{cell::Cell, hint::black_box, time::Instant};
+
+    fn add(g: &mut Graph, e: &mut Evaluation, kind: NodeKind, inputs: &[(&str, NodeId)]) -> NodeId {
+        let id = g.add(kind, [0.; 2]).unwrap();
+        g.nodes
+            .last_mut()
+            .unwrap()
+            .inputs
+            .extend(inputs.iter().map(|(key, src)| ((*key).into(), *src)));
+        e.node_timings.insert(
+            id,
+            NodeTiming {
+                elapsed_ms: 1.0,
+                cached: true,
+            },
+        );
+        id
+    }
+
+    fn fixture(rounds: usize) -> (Graph, Evaluation, Vec<NodeId>) {
+        let (mut g, mut e) = (Graph::default(), Evaluation::default());
+        let mut tip = add(&mut g, &mut e, NodeKind::Number, &[]);
+        let mut expected = vec![tip];
+        for _ in 0..rounds {
+            let lower = add(&mut g, &mut e, NodeKind::Add, &[("a", tip), ("b", tip)]);
+            let higher = add(&mut g, &mut e, NodeKind::Add, &[("a", tip)]);
+            tip = add(
+                &mut g,
+                &mut e,
+                NodeKind::Multiply,
+                &[("a", higher), ("b", lower)],
+            );
+            expected.extend([lower, tip]);
+        }
+        (g, e, expected)
+    }
+
+    fn run(
+        g: &Graph,
+        order: &[&Node],
+        e: &Evaluation,
+        dense: bool,
+        callback: impl Fn() -> bool,
+    ) -> Option<DependencyProfile> {
+        let mut c = Cancellation {
+            should_cancel: callback,
+            remaining: CANCEL_CHECK_INTERVAL,
+        };
+        let size = (dense
+            && order.len() <= 16_384
+            && !order.iter().any(|node| node.id >= order.len() as NodeId))
+        .then_some(order.len());
+        dependency_profile(g, order, e, &mut c, size)
+    }
+
+    fn parity(g: &Graph, e: &Evaluation) -> DependencyProfile {
+        let order = g.topological_nodes().unwrap();
+        let a = run(g, &order, e, false, || false).unwrap();
+        let b = run(g, &order, e, true, || false).unwrap();
+        assert_eq!(
+            serde_json::to_vec(&a).unwrap(),
+            serde_json::to_vec(&b).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_vec(&diagnose(g, e).dependency_profile).unwrap(),
+            serde_json::to_vec(&Some(b)).unwrap()
+        );
+        // Compare the entire serialized report through its actual entry point.
+        let old = diagnose_with_profile(g, e, || false, false).unwrap();
+        let new = diagnose_cancellable(g, e, || false).unwrap();
+        assert_eq!(
+            serde_json::to_vec(&old).unwrap(),
+            serde_json::to_vec(&new).unwrap()
+        );
+        a
+    }
+
+    #[test]
+    fn profile_dense_trial_preserves_order_parity_timing_gaps_and_sparse_fallback() {
+        let (mut g, mut e, want) = fixture(4);
+        g.nodes.reverse();
+        let a = parity(&g, &e);
+        assert_eq!(a.depth, want.len());
+        assert_eq!(a.measured_path, want);
+        assert_eq!(a.measured_path_ms, Some(want.len() as f64));
+        e.node_timings.get_mut(&want[1]).unwrap().elapsed_ms = f64::NAN;
+        g.node_mut(want[4]).unwrap().off = true;
+        e.node_timings.remove(&want[5]);
+        let a = parity(&g, &e);
+        assert_eq!(a.depth, want.len());
+        assert!(
+            a.measured_path
+                .iter()
+                .all(|id| ![want[1], want[4], want[5]].contains(id))
+        );
+
+        let (mut g, mut e, _) = fixture(3);
+        let offset = 1_000_000;
+        g.next_id += offset;
+        for n in &mut g.nodes {
+            n.id += offset;
+            n.inputs.values_mut().for_each(|id| *id += offset);
+        }
+        e.node_timings = std::mem::take(&mut e.node_timings)
+            .into_iter()
+            .map(|(id, t)| (id + offset, t))
+            .collect();
+        assert_eq!(parity(&g, &e).measured_path[0], offset);
+    }
+
+    #[test]
+    #[ignore = "manual comparison only; not whole-app performance"]
+    fn profile_dense_trial_against_stock_maps_benchmark() {
+        for rounds in [2730, 5461] {
+            let (g, e, want) = fixture(rounds);
+            let order = g.topological_nodes().unwrap();
+            assert_eq!(parity(&g, &e).measured_path, want);
+            for dense in [false, true] {
+                let polls = Cell::new(0);
+                assert!(
+                    run(&g, &order, &e, dense, || {
+                        polls.set(polls.get() + 1);
+                        false
+                    })
+                    .is_some()
+                );
+                let last = polls.get();
+                assert!(last > 2);
+                for stop in [1, last / 2, last] {
+                    polls.set(0);
+                    assert!(
+                        run(&g, &order, &e, dense, || {
+                            polls.set(polls.get() + 1);
+                            polls.get() == stop
+                        })
+                        .is_none()
+                    );
+                    assert_eq!(polls.get(), stop);
+                }
+            }
+            let repeated = |dense| {
+                let start = Instant::now();
+                for _ in 0..3 {
+                    drop(black_box(
+                        run(
+                            black_box(&g),
+                            black_box(&order),
+                            black_box(&e),
+                            dense,
+                            || false,
+                        )
+                        .unwrap(),
+                    ));
+                }
+                start.elapsed().as_nanos()
+            };
+            let _ = (repeated(false), repeated(true));
+            for pair in 0..7 {
+                let (a, b) = if pair % 2 == 0 {
+                    (repeated(false), repeated(true))
+                } else {
+                    let b = repeated(true);
+                    (repeated(false), b)
+                };
+                eprintln!(
+                    "PROFILE_DENSE nodes={} pair={pair} stock_ns={a} trial_ns={b}",
+                    order.len()
+                );
+            }
+        }
     }
 }
