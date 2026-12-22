@@ -1115,6 +1115,21 @@ impl Body {
         })
     }
 
+    /// A cached coarse orientation can serve this exact unmodified solid only
+    /// if a new Body would not rephase it and would use the same coarse mesh.
+    pub(crate) fn reusable_unchanged_orientation(&self) -> bool {
+        if !self.phased
+            || self.boundary_tol.is_some()
+            || !crate::boolean_checked::has_closed_native_shells(self)
+            || self.solid.face_iter().any(|f| matches!(f.surface(), mt::Surface::RevolutedCurve(_)))
+        {
+            return false;
+        }
+        let span = span_of(&self.solid);
+        self.coarse_missing
+            .is_some_and(|(tol, missing)| missing == 0 && tol.to_bits() == orientation_tolerance(span, piece_span(&self.solid, span)).to_bits())
+    }
+
     /// Like [`Body::new`], for a solid made by placing an already-oriented body (see
     /// [`crate::ops::transform_matrix`]): a placement keeps the faces pointing the way they did
     /// unless it mirrors them, so its orientation is read from the matrix rather than meshed

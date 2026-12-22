@@ -627,25 +627,28 @@ impl HealMap {
 /// along lines they were split along on purpose (`keep`), with what each face and edge of the
 /// result was made from (`None` when that could not be followed).
 pub(crate) fn heal_traced(solid: Solid, size: f64, keep: &[Vec<Vec3>]) -> (Solid, Option<HealMap>) {
-    healed(solid, size, keep, true, false)
+    let (solid, map, _) = healed(solid, size, keep, true, false);
+    (solid, map)
 }
 
 /// [`heal_traced`] that only merges coplanar neighbouring faces and joins the straight edges
 /// they leave split in line (#1049), leaving every curve and surface as it is: for results
 /// whose geometry is already exact (a prism boolean's).
-pub(crate) fn merge_faces_traced(solid: Solid, size: f64, keep: &[Vec<Vec3>]) -> (Solid, Option<HealMap>) {
+pub(crate) fn merge_faces_traced(solid: Solid, size: f64, keep: &[Vec<Vec3>]) -> (Solid, Option<HealMap>, bool) {
     healed(solid, size, keep, true, true)
 }
 
 /// The healed solid, and what it was made from when `traced`.
-fn healed(solid: Solid, size: f64, keep: &[Vec<Vec3>], traced: bool, faces_only: bool) -> (Solid, Option<HealMap>) {
+fn healed(solid: Solid, size: f64, keep: &[Vec<Vec3>], traced: bool, faces_only: bool) -> (Solid, Option<HealMap>, bool) {
     // Edges a boolean made are intersection curves, which panic where they no longer
     // evaluate; the solid then stays as it is.
-    match crate::guard("heal", || Ok(heal_shells(&solid, size, keep, traced, faces_only))) {
-        Ok(Some((healed, map))) => (healed, map),
-        _ => {
+    match crate::guard("heal", || heal_shells(&solid, size, keep, traced, faces_only)) {
+        Ok(Some((healed, map))) => (healed, map, false),
+        result => {
             let map = if traced { crate::guard("heal map", || Ok(HealMap::identity(&solid))).ok() } else { None };
-            (solid, map)
+            // Only a successful no-change result can reuse prior orientation.
+            let original = matches!(result, Ok(None)) && map.is_some();
+            (solid, map, original)
         }
     }
 }
@@ -687,7 +690,7 @@ impl Trace {
     }
 }
 
-fn heal_shells(solid: &Solid, size: f64, keep: &[Vec<Vec3>], traced: bool, faces_only: bool) -> Option<(Solid, Option<HealMap>)> {
+fn heal_shells(solid: &Solid, size: f64, keep: &[Vec<Vec3>], traced: bool, faces_only: bool) -> crate::Result<Option<(Solid, Option<HealMap>)>> {
     let tol = (size * 1e-7).max(1e-9);
     let mut shells = Vec::new();
     let mut changed = false;
@@ -725,11 +728,11 @@ fn heal_shells(solid: &Solid, size: f64, keep: &[Vec<Vec3>], traced: bool, faces
         shells.push(cur);
     }
     if !changed {
-        return None;
+        return Ok(None);
     }
-    let healed = Solid::try_new(shells).ok()?;
+    let healed = Solid::try_new(shells).map_err(|e| crate::KernelError::Failed(format!("heal shell: {e}")))?;
     if !traced {
-        return Some((healed, None));
+        return Ok(Some((healed, None)));
     }
     let edges: Option<HashMap<mt::EdgeID, Vec<usize>>> = crate::body::edge_order(healed.face_iter())
         .0
@@ -740,11 +743,11 @@ fn heal_shells(solid: &Solid, size: f64, keep: &[Vec<Vec3>], traced: bool, faces
         })
         .collect();
     let map = edges.map(|edges| HealMap { faces, edges });
-    Some((healed, map))
+    Ok(Some((healed, map)))
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::Body;
 
@@ -757,7 +760,7 @@ mod tests {
 
     /// A prism whose front face was cut into `n` strips along a single line: the strips merge
     /// into one face, which leaves `n` collinear pieces on each of its long edges.
-    fn strip_prism(n: usize) -> Solid {
+    pub(crate) fn strip_prism(n: usize) -> Solid {
         let pts: Vec<mt::Vertex> = (0..=n)
             .map(|k| builder::vertex(mt::Point3::new(k as f64, 0.0, 0.0)))
             .chain([builder::vertex(mt::Point3::new(n as f64, 3.0, 0.0)), builder::vertex(mt::Point3::new(0.0, 3.0, 0.0))])
