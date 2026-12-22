@@ -66,6 +66,32 @@ impl ToastQueue {
         }
     }
 
+    /// A newer direct user action supersedes an older success message so its
+    /// own feedback is shown immediately. Errors keep their preemption rules,
+    /// and an identical active message does not restart its timer.
+    pub fn notify_latest_success(&mut self, message: impl Into<String>, now: Instant) {
+        self.tick(now);
+        if !self.active.as_ref().is_some_and(|t| !t.error) {
+            self.notify(message, false, now);
+            return;
+        }
+        let message = message.into();
+        if message.is_empty()
+            || self
+                .active
+                .as_ref()
+                .is_some_and(|t| !t.error && t.message == message)
+        {
+            return;
+        }
+        self.pending.retain(|t| t.error || t.message != message);
+        self.active = Some(Toast {
+            message,
+            error: false,
+            started: now,
+        });
+    }
+
     fn ensure_room(&mut self) {
         if self.pending.len() == MAX_PENDING {
             let victim = self.pending.iter().position(|t| !t.error).unwrap_or(0);
@@ -183,6 +209,32 @@ mod tests {
                 Step::Notify("same", true, 1),
             ],
             &[("same", true), ("same", false)],
+        );
+    }
+
+    #[test]
+    fn latest_success_replaces_active_success_and_keeps_error_priority() {
+        let origin = Instant::now();
+        let mut queue = ToastQueue::default();
+        queue.notify("copy", false, origin);
+        queue.notify_latest_success("paste", origin + Duration::from_millis(1));
+        let active = queue.active().unwrap();
+        assert_eq!(active.message, "paste");
+        assert!(!active.error);
+        let started = active.started;
+        queue.notify_latest_success("paste", origin + Duration::from_millis(2));
+        assert_eq!(queue.active().unwrap().started, started);
+        queue.notify("failed", true, origin + Duration::from_millis(3));
+        queue.notify_latest_success("done", origin + Duration::from_millis(4));
+        assert_eq!(queue.active().unwrap().message, "failed");
+        assert!(queue.active().unwrap().error);
+        assert_eq!(
+            queue
+                .pending
+                .iter()
+                .map(|t| (t.message.as_str(), t.error))
+                .collect::<Vec<_>>(),
+            vec![("paste", false), ("done", false)]
         );
     }
 
