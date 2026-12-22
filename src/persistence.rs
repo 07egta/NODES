@@ -1233,9 +1233,7 @@ impl SaveLease {
                     match read_save_lock_state(&lock) {
                         Ok(SaveLockState::Owner(existing)) => match owner_status(&existing) {
                             OwnerStatus::Live => {
-                                return Err(lease_error(
-                                    last_conflict.take().unwrap_or_else(lock_conflict_error),
-                                ));
+                                return Err(lease_error(lock_conflict_error()));
                             }
                             OwnerStatus::DeadVerified => {
                                 match recover_stale_save_lock(&directory, &lock) {
