@@ -230,6 +230,7 @@ struct Entry {
 
 pub struct FilePicker {
     pub task: FileTask,
+    recovered_name_only: bool,
     directory: PathBuf,
     location: String,
     filename: String,
@@ -258,6 +259,7 @@ impl FilePicker {
         };
         let mut picker = Self {
             task,
+            recovered_name_only: false,
             location: directory.to_string_lossy().into_owned(),
             directory,
             filename,
@@ -276,6 +278,12 @@ impl FilePicker {
         };
         picker.refresh();
         picker
+    }
+
+    /// A recovered copy must retain the source and choose an unused name.
+    pub(crate) fn with_recovered_name_only(mut self, required: bool) -> Self {
+        self.recovered_name_only = required && self.task == FileTask::Save;
+        self
     }
 
     pub fn show(&mut self, ctx: &egui::Context) -> Option<PickerEvent> {
@@ -805,15 +813,19 @@ impl FilePicker {
                 Some("保存先のフォルダーが見つかりません。場所を選び直してください。".into());
             return None;
         }
-        // Never enter overwrite confirmation for a backup, even for a
-        // dangling symlink. Publication independently checks for races.
-        if self.task == FileTask::ManualBackup {
+        // Backups and recovered copies never overwrite, including dangling
+        // symlinks. The persistence layer independently checks publication races.
+        if self.task == FileTask::ManualBackup || self.recovered_name_only {
             return match fs::symlink_metadata(&path) {
                 Ok(_) => {
-                    self.error = Some(
+                    self.error = Some(if self.recovered_name_only {
+                        self.focus_filename = true;
+                        "復旧した作品を保存するには、使われていない新しい名前を指定してください。"
+                            .into()
+                    } else {
                         "同じ名前が使われています。バックアップには新しい名前を指定してください。"
-                            .into(),
-                    );
+                            .into()
+                    });
                     None
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
