@@ -893,7 +893,7 @@ pub fn integrate(faces: &[Face<'_>], reference: P3, size: f64, options: Options,
         for level in 0..=MAX_LEVEL {
             let value = face_at_level(&chart, &traced, z, reference, level, &mut deviation, &mut work)?;
             if tracing() {
-                eprintln!("[gm]   level {level} total {value:?} deviation {:e}", *deviation);
+                eprintln!("[gm]   level {level} total {value:?} deviation {deviation:e}");
             }
             if let Some(last) = last {
                 let change = (0..N).map(|i| (value[i] - last[i]).abs() / scale[i]).fold(0.0, f64::max);
@@ -906,7 +906,7 @@ pub fn integrate(faces: &[Face<'_>], reference: P3, size: f64, options: Options,
         }
         let (mut value, change) = accepted.ok_or(NOT_CONVERGED)?;
         if tracing() {
-            eprintln!("[gm]   face done: area {:+.17e} volume {:+.17e} change {:e} deviation {:e}", value[0], value[4], change, *deviation);
+            eprintln!("[gm]   face done: area {:+.17e} volume {:+.17e} change {:e} deviation {deviation:e}", value[0], value[4], change);
         }
         if deviation > options.deviation * size {
             return Err(DEVIATION);
