@@ -92,7 +92,7 @@ jobs:
       - name: Check Clippy warnings
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: Test all targets
-        run: cargo test --all-targets --locked
+        run: cargo test --all-targets --locked --no-fail-fast
       # The root package is the default workspace member. Its --all-targets
       # command does not execute the vendored kernel's own regression tests.
       - name: Test SolidCraft kernel library
@@ -181,7 +181,7 @@ jobs:
           rustc --version --verbose
           cargo --version
       - name: Test all targets
-        run: cargo test --all-targets --locked
+        run: cargo test --all-targets --locked --no-fail-fast
       - name: Build Windows desktop and console applications
         run: cargo build --release --locked --bins
       - name: Test archive helper on Windows
