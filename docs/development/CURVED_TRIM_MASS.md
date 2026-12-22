@@ -103,10 +103,17 @@ faces is solved the same way against those two faces' surfaces, whatever its
 stored curve: a boolean may fit an arc through vertex points that is only near
 both surfaces, and the stored curve would bias the mass properties. Where the
 two surfaces do not meet along the edge (the two sides of one surface's seam,
-coincident surfaces) the stored curve is kept. The solved point is accepted
-only when its distance to both surfaces and to the leader's plane is at
-rounding level (refined to 1e-11 of the body size, required below 1e-9) and it
-stays within 1e-3 of the size of the leader. Refused (the node then
+coincident surfaces) the stored curve is kept: the conversion samples nine
+parameters of the edge and refuses it unless the two surfaces meet there at a
+clear angle (the sine of the angle at least 0.2) and the solved point stays
+within 1e-4 of the size of the stored one. At a seam the surfaces are tangent,
+`n0 x n1` vanishes, and the solved speed would be rounding noise; the
+intersection solver therefore also falls back to the stored curve wherever that
+angle or the direction it divides by vanishes, or the solve does not converge.
+The solved point is accepted only when its distance to both surfaces and to
+the leader's plane is at rounding level (refined to 1e-11 of the body size,
+required below 1e-9) and it stays within 1e-3 of the body size from the
+leader. Refused (the node then
 reports a tessellated approximation): curve farther than 1e-6 of the body size
 from its surface, loop gaps above 1e-7 of the size, no convergence to 1e-10
 between panel halvings, loops winding both periods, degenerate tangent frames,

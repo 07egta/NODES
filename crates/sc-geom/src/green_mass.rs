@@ -30,7 +30,7 @@ thread_local! {
 /// Temporary diagnostics: print every face, level and trim piece of the quadrature of this
 /// thread.
 pub fn set_trace(on: bool) {
-    TRACE_ON.with(|on| on.set(on));
+    TRACE_ON.with(|flag| flag.set(on));
 }
 
 /// Whether [`set_trace`] is on.
