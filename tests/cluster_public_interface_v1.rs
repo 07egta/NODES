@@ -162,7 +162,10 @@ fn v1_boundary_type_metadata_and_required_geometry() {
     assert_eq!(def.inputs[0].key, "geometry");
     assert_eq!(NodeKind::Move.spec().inputs[0].kind, DataType::Geometry);
     assert_eq!(specs[0].kind, DataType::Any);
-    assert_eq!(cluster::port_default(def, &def.inputs[0]), None);
+    assert_eq!(
+        cluster::port_default(&graph.clusters, def, &def.inputs[0]),
+        None
+    );
     assert!(cluster::input_needs_link(&graph, node, 0, &specs[0]));
     assert!(!cluster::input_needs_link(&graph, node, 1, &specs[1]));
     assert!(evaluate(&graph, instance).is_err());

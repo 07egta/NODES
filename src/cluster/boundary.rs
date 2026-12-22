@@ -125,7 +125,7 @@ impl ClusterBoundary {
                 return Err(format!("Unknown cluster input: {key}"));
             }
         }
-        let slots = resolve_slots(def, node, upstream)?;
+        let slots = resolve_slots(&graph.clusters, def, node, upstream)?;
         let mut weight = 0usize;
         let mut checked = Vec::with_capacity(slots.len());
         for tree in slots {
