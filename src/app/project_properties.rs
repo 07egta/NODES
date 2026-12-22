@@ -66,17 +66,18 @@ impl NodesApp {
             ui.label("現在の作品形式はこれらの属性を保存しません。出力時の単位設定とは別です。");
             ui.separator();
             ui.label("適用すると作品名が変わります。ファイルへの保存は別途行ってください。");
-            ui.horizontal(|ui| {
-                let apply = ui
-                    .add_enabled(valid && !composing, egui::Button::new("適用"))
-                    .clicked();
-                let cancel = ui.button("キャンセル").clicked();
-                if apply || cancel {
-                    ime_input::discard(ui, field_id);
-                }
-                (apply, cancel)
-            })
-            .inner;
+            let (apply, cancel) = ui
+                .horizontal(|ui| {
+                    let apply = ui
+                        .add_enabled(valid && !composing, egui::Button::new("適用"))
+                        .clicked();
+                    let cancel = ui.button("キャンセル").clicked();
+                    if apply || cancel {
+                        ime_input::discard(ui, field_id);
+                    }
+                    (apply, cancel)
+                })
+                .inner;
             (apply, cancel, composing)
         });
         let (apply, cancel, composing) = modal.inner;
