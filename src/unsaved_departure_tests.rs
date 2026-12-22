@@ -483,6 +483,9 @@ fn save_copy_cannot_overwrite_the_document_queued_by_a_same_frame_drop() {
             .is_some_and(|t| t.error && t.message.contains("これから開く作品"))
     );
     f.assert_kept(&edited, Some(&f.source));
+    // The drop queues the confirmation after this frame's modal pass, so the
+    // next frame registers the modal and the following paint exposes it.
+    f.frame(vec![], false, None);
     assert!(find_text(&f.frame(vec![], false, None), "保存して進む").is_some());
 
     // A copy to another path remains legitimate while the pending Open stays.
