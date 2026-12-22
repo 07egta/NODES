@@ -188,18 +188,29 @@ fn header_state_and_declaration_errors() {
 fn header_limit_counts_bytes_through_real_terminator() {
     let dir = FixtureDir::new();
     let admitted = import_available();
-    for size in [65_535, 65_536] {
-        let header = header_at_length(size);
-        expect_control(&dir, admitted, &format!("limit-{size}"), &ascii(&header));
+    let with_bom = |bytes: &[u8]| {
+        let mut out = vec![0xef, 0xbb, 0xbf];
+        out.extend_from_slice(bytes);
+        out
+    };
+    for (label, bom) in [("plain", false), ("bom", true)] {
+        for size in [65_535, 65_536] {
+            let header = header_at_length(size);
+            let bytes = ascii(&header);
+            let bytes = if bom { with_bom(&bytes) } else { bytes };
+            expect_control(&dir, admitted, &format!("limit-{label}-{size}"), &bytes);
+        }
+        let header = header_at_length(65_537);
+        let bytes = ascii(&header);
+        let bytes = if bom { with_bom(&bytes) } else { bytes };
+        expect_reject(
+            &dir,
+            admitted,
+            &format!("limit-{label}-plus-one"),
+            &bytes,
+            BAD_HEADER,
+        );
     }
-    let header = header_at_length(65_537);
-    expect_reject(
-        &dir,
-        admitted,
-        "limit-plus-one",
-        &ascii(&header),
-        BAD_HEADER,
-    );
 }
 
 fn binary(little: bool, signed: bool) -> (Vec<u8>, usize) {
@@ -356,4 +367,26 @@ fn mixed_mesh_and_unreferenced_point_records_keep_global_indices_and_bits() {
             &[3, 2, 0, 0, 0, 4, 0, 0, 0, 3, 0, 0, 0]
         );
     }
+}
+
+#[test]
+fn utf8_bom_is_accepted_without_shifting_header_or_body_offsets() {
+    let dir = FixtureDir::new();
+    let admitted = import_available();
+    let with_bom = |bytes: &[u8]| {
+        let mut out = vec![0xef, 0xbb, 0xbf];
+        out.extend_from_slice(bytes);
+        out
+    };
+    expect_control(&dir, admitted, "bom-ascii", &with_bom(&ascii(HEADER)));
+    for (label, little, signed) in [
+        ("bom-binary-le", true, false),
+        ("bom-binary-be", false, true),
+    ] {
+        let (valid, _) = binary(little, signed);
+        expect_control(&dir, admitted, label, &with_bom(&valid));
+    }
+    // Only one leading UTF-8 BOM is part of the accepted header envelope.
+    let doubled = with_bom(&with_bom(&ascii(HEADER)));
+    expect_reject(&dir, admitted, "double-bom", &doubled, BAD_HEADER);
 }
