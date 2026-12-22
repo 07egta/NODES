@@ -274,8 +274,13 @@ pub(super) struct Layers {
     query: String,
     name: String,
     color: [u8; 3],
+    draft_owner: LayerId,
     message: String,
     move_source: Option<LayerId>,
+    #[cfg(test)]
+    row_checkboxes: BTreeMap<LayerId, eframe::egui::Rect>,
+    #[cfg(test)]
+    child_create_button: Option<eframe::egui::Rect>,
 }
 
 impl Default for Layers {
@@ -287,8 +292,13 @@ impl Default for Layers {
             query: String::new(),
             name: String::new(),
             color: [112, 173, 202],
+            draft_owner: DEFAULT_LAYER,
             message: String::new(),
             move_source: None,
+            #[cfg(test)]
+            row_checkboxes: BTreeMap::new(),
+            #[cfg(test)]
+            child_create_button: None,
         }
     }
 }
@@ -336,6 +346,17 @@ impl Layers {
             self.chosen.iter().next().copied()
         } else {
             None
+        }
+    }
+
+    // A temporary bulk selection does not transfer ownership of the draft.
+    fn refresh_selection_draft(&mut self) {
+        if let Some(id) = self.one_chosen().filter(|id| *id != self.draft_owner)
+            && let Some(layer) = self.book.layers.get(&id)
+        {
+            self.name.clone_from(&layer.name);
+            self.color = layer.color;
+            self.draft_owner = id;
         }
     }
 
@@ -398,7 +419,10 @@ impl Layers {
                                 let count = counts.get(&id).copied().unwrap_or_default();
                                 ui.horizontal(|ui| {
                                     let mut checked = self.chosen.contains(&id);
-                                    if ui.checkbox(&mut checked, "").changed() {
+                                    let checkbox = ui.checkbox(&mut checked, "");
+                                    #[cfg(test)]
+                                    self.row_checkboxes.insert(id, checkbox.rect);
+                                    if checkbox.changed() {
                                         if checked {
                                             self.chosen.insert(id);
                                         } else {
@@ -459,6 +483,7 @@ impl Layers {
                         self.chosen.clear();
                     }
                 });
+                self.refresh_selection_draft();
                 ui.horizontal(|ui| {
                     for (label, visible, locked) in [
                         ("表示", Some(true), None),
@@ -481,13 +506,18 @@ impl Layers {
                 ui.horizontal_wrapped(|ui| {
                     let parent = self.one_chosen();
                     let root = ui.button("新規レイヤー").clicked();
-                    let child = ui
-                        .add_enabled(parent.is_some(), egui::Button::new("子レイヤー"))
-                        .clicked();
+                    let child = ui.add_enabled(parent.is_some(), egui::Button::new("子レイヤー"));
+                    #[cfg(test)]
+                    {
+                        self.child_create_button = Some(child.rect);
+                    }
+                    let child = child.clicked();
                     if root || child {
                         match self.book.add(&self.name, if child { parent } else { None }) {
                             Ok(id) => {
                                 self.chosen = BTreeSet::from([id]);
+                                self.draft_owner = id;
+                                self.color = self.book.layers[&id].color;
                                 self.name.clear();
                                 self.message.clear();
                             }
@@ -527,6 +557,7 @@ impl Layers {
                                     changed |= did_change;
                                     self.move_source = None;
                                     self.chosen = BTreeSet::from([source]);
+                                    self.refresh_selection_draft();
                                     self.message.clear();
                                 }
                                 Err(error) => self.message = error.into(),
@@ -603,6 +634,124 @@ impl Layers {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn real_checkboxes_and_child_creation_keep_the_layer_editor_draft_local() {
+        use eframe::egui;
+        let mut panel = Layers {
+            open: true,
+            ..Default::default()
+        };
+        let a = panel.book.add("外装", None).unwrap();
+        let b = panel.book.add("内装", None).unwrap();
+        let blue = [15, 80, 178];
+        let orange = [231, 135, 24];
+        panel.book.layers.get_mut(&a).unwrap().color = blue;
+        panel.book.layers.get_mut(&b).unwrap().color = orange;
+        panel.chosen = BTreeSet::from([a]);
+        panel.name = "外装".into();
+        panel.color = blue;
+        let graph = Graph::default();
+        let mut selected = BTreeSet::new();
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+        let mut paint = |panel: &mut Layers, events| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(920., 760.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |c| {
+                    panel.show(c, &graph, &mut selected);
+                },
+            );
+        };
+        paint(&mut panel, vec![]);
+        paint(&mut panel, vec![]);
+        let mut click = |panel: &mut Layers, layer: LayerId| {
+            let pos = panel.row_checkboxes[&layer].center();
+            for pressed in [true, false] {
+                paint(
+                    panel,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+        };
+        panel.name = "外装の下書き".into();
+        panel.color = [3, 2, 1];
+        click(&mut panel, b);
+        assert_eq!(panel.chosen, BTreeSet::from([a, b]));
+        click(&mut panel, b);
+        assert_eq!(panel.one_chosen(), Some(a));
+        assert_eq!(
+            panel.name, "外装の下書き",
+            "round trip discarded layer draft"
+        );
+        assert_eq!(panel.color, [3, 2, 1]);
+        click(&mut panel, b);
+        assert_eq!(panel.chosen, BTreeSet::from([a, b]));
+        click(&mut panel, a);
+        assert_eq!(panel.one_chosen(), Some(b));
+        assert_eq!(
+            panel.name, "内装",
+            "selection checkbox carried the previous layer draft"
+        );
+        assert_eq!(panel.color, orange);
+        panel.name = "内装の下書き".into();
+        panel.color = [1, 2, 3];
+        paint(&mut panel, vec![]);
+        assert_eq!(panel.name, "内装の下書き");
+        assert_eq!(panel.color, [1, 2, 3]);
+        assert_eq!(panel.book.layers[&a].name, "外装");
+        assert_eq!(panel.book.layers[&b].name, "内装");
+        assert_eq!(panel.book.layers[&a].color, blue);
+        assert_eq!(panel.book.layers[&b].color, orange);
+
+        panel.name = "内装の子".into();
+        let pos = panel.child_create_button.unwrap().center();
+        for pressed in [true, false] {
+            paint(
+                &mut panel,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        let child = panel.one_chosen().expect("created child is selected");
+        let stored = &panel.book.layers[&child];
+        assert_ne!(child, b);
+        assert_eq!(stored.parent, Some(b));
+        assert_eq!(stored.name, "内装の子");
+        assert!(
+            panel.name.is_empty(),
+            "creation should clear the name field"
+        );
+        assert_ne!(stored.color, [1, 2, 3]);
+        assert_eq!(
+            panel.color, stored.color,
+            "new child must show its own default color"
+        );
+        assert_eq!(panel.book.layers[&b].color, orange);
+    }
 
     #[test]
     fn hierarchy_inherits_flags_and_preserves_child_preferences() {
