@@ -1327,6 +1327,18 @@ pub(crate) fn surface(cx: &Ctx, id: u64, extent: &[mt::Point3], seam: &[mt::Poin
             let (_, v) = ent_of(cx, p.get(2), "extrusion vector")?;
             let d = direction(cx, v.params().get(1).and_then(Param::as_ref_id).ok_or("VECTOR without direction")?)?;
             let profile = match &g {
+                CurveGeo::Line { p, d: along } => {
+                    // For an oblique sweep the face's displacement along the extrusion
+                    // must not move the bounded generating line. Its dual direction
+                    // extracts the generator parameter with zero sweep contribution.
+                    let perp = d.cross(*along).cross(d);
+                    let scale = perp.magnitude2();
+                    if !scale.is_finite() || scale <= 1e-24 {
+                        return Err("linear extrusion profile is parallel to the sweep".into());
+                    }
+                    let (lo, hi) = span_along(extent, *p, perp / scale);
+                    mt::Curve::Line(mt::Line(*p + *along * lo, *p + *along * hi))
+                }
                 CurveGeo::Conic { f, a, b } if d.dot(f.z).abs() > 1e-12 => {
                     // Keep the closed profile's parameter seam outside the trim. Otherwise a
                     // tooth tip crossing it can mesh as almost the whole extruded ellipse.
