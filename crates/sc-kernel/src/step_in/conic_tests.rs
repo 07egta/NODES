@@ -1564,3 +1564,662 @@ fn far_integer_centimetre_anchor_roundtrips_as_an_explicit_plane() {
     let written = check(&raw, true);
     let _ = check(&written, false);
 }
+
+#[test]
+fn uniform_tiny_step_surface_weights_do_not_erase_tangents() {
+    use mt::{ParametricSurface, ParametricSurface3D};
+    let point = mt::Point3::new(0.5, 2.25, 0.1875);
+    let du = mt::Vector3::new(2., 0., 0.75);
+    let dv = mt::Vector3::new(0., 3., 0.25);
+    for weight in ["1.", "1.E-170"] {
+        let document = format!("{HEAD}
+#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=CARTESIAN_POINT('',(0.,3.,0.));
+#3=CARTESIAN_POINT('',(2.,0.,0.));
+#4=CARTESIAN_POINT('',(2.,3.,1.));
+#5=(BOUNDED_SURFACE()B_SPLINE_SURFACE(1,1,((#1,#2),(#3,#4)),.UNSPECIFIED.,.F.,.F.,.F.)B_SPLINE_SURFACE_WITH_KNOTS((2,2),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.)GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_SURFACE((({weight},{weight}),({weight},{weight})))REPRESENTATION_ITEM('')SURFACE());
+{TAIL}");
+        let ex = p21::parse(&document).unwrap();
+        let cx = Ctx { ex: &ex, len: 1., ang: 1., tol: 1e-7, snap: 1e-7 };
+        let surface = geom::surface(&cx, 5, &[], &[], true, 0).unwrap();
+        assert!(matches!(surface, mt::Surface::NurbsSurface(_)));
+        assert!((surface.subs(0.25, 0.75) - point).magnitude() < 1e-10, "weight {weight}");
+        let a = surface.uder(0.25, 0.75);
+        let b = surface.vder(0.25, 0.75);
+        assert!(
+            (a - du).magnitude() < 1e-10 && (b - dv).magnitude() < 1e-10,
+            "common rational weight scale erased native surface tangents: weight={weight}, du={a:?}, dv={b:?}"
+        );
+        assert!(surface.normal(0.25, 0.75).dot(du.cross(dv).normalize()) > 1. - 1e-10);
+    }
+}
+
+#[test]
+fn step_tiny_uniform_nurbs_weights_keep_a_bounded_sheet_on_disk() {
+    let input=format!("{HEAD}
+#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=CARTESIAN_POINT('',(0.,3.,0.));
+#3=CARTESIAN_POINT('',(2.,0.,0.));
+#4=CARTESIAN_POINT('',(2.,3.,1.));
+#5=(BOUNDED_SURFACE()B_SPLINE_SURFACE(1,1,((#1,#2),(#3,#4)),.UNSPECIFIED.,.F.,.F.,.F.)B_SPLINE_SURFACE_WITH_KNOTS((2,2),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.)GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_SURFACE(((1.E-170,1.E-170),(1.E-170,1.E-170)))REPRESENTATION_ITEM('')SURFACE());
+#6=VERTEX_POINT('',#1);
+#7=VERTEX_POINT('',#2);
+#8=VERTEX_POINT('',#3);
+#9=VERTEX_POINT('',#4);
+#10=B_SPLINE_CURVE_WITH_KNOTS('',1,(#1,#3),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);
+#11=B_SPLINE_CURVE_WITH_KNOTS('',1,(#3,#4),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);
+#12=B_SPLINE_CURVE_WITH_KNOTS('',1,(#4,#2),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);
+#13=B_SPLINE_CURVE_WITH_KNOTS('',1,(#2,#1),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);
+#14=EDGE_CURVE('',#6,#8,#10,.T.);
+#15=EDGE_CURVE('',#8,#9,#11,.T.);
+#16=EDGE_CURVE('',#9,#7,#12,.T.);
+#17=EDGE_CURVE('',#7,#6,#13,.T.);
+#18=ORIENTED_EDGE('',*,*,#14,.T.);
+#19=ORIENTED_EDGE('',*,*,#15,.T.);
+#20=ORIENTED_EDGE('',*,*,#16,.T.);
+#21=ORIENTED_EDGE('',*,*,#17,.T.);
+#22=EDGE_LOOP('',(#18,#19,#20,#21));
+#23=FACE_OUTER_BOUND('',#22,.T.);
+#24=ADVANCED_FACE('',(#23),#5,.T.);
+#25=OPEN_SHELL('',(#24));
+#26=SHELL_BASED_SURFACE_MODEL('rational sheet',(#25));
+#27=SHAPE_REPRESENTATION('',(#26),#90);
+#90=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#93))GLOBAL_UNIT_ASSIGNED_CONTEXT((#91,#92))REPRESENTATION_CONTEXT('',''));
+#91=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#92=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+#93=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-7),#91,'distance_accuracy_value','');
+{TAIL}");
+    use solidcraft_geom::Vec3;
+    let sample = |body: &crate::Body| {
+        let plan = body.display_plan_without_fills(0.001).unwrap();
+        assert_eq!(plan.faces.len(), 1);
+        assert_eq!(plan.edges.len(), 4);
+        let mesh = plan.evaluate();
+        assert!(!mesh.triangles.is_empty());
+        for (x, y) in [(0.25, 0.4), (0.5, 2.25), (1.7, 2.4)] {
+            let d = mesh.raycast(Vec3::new(x, y, 2.), -Vec3::Z).expect("bounded bilinear face at interior probe").0;
+            let z = x * y / 6.;
+            assert!((2. - d - z).abs() < 0.02, "bounded surface height");
+        }
+        for (x, y) in [(-0.1, 1.), (2.1, 1.), (1., 3.1)] {
+            assert!(mesh.raycast(Vec3::new(x, y, 2.), -Vec3::Z).is_none());
+        }
+    };
+    let read = |raw: &str| {
+        let doc = step_import(raw).unwrap();
+        assert!(doc.warnings.is_empty(), "{:?}", doc.warnings);
+        assert_eq!(doc.bodies.len(), 1);
+        assert!(!doc.bodies[0].closed && !doc.bodies[0].body.is_mesh());
+        sample(&doc.bodies[0].body);
+        doc
+    };
+    let parsed = read(&input);
+    let bytes = step_export(&[&parsed.bodies[0].body], "Bilinear weight gauge").unwrap();
+    if let Some(path) = std::env::var_os("NODES_GAUGE_STEP") {
+        use std::io::Write;
+        std::fs::File::create_new(path).unwrap().write_all(bytes.as_bytes()).unwrap();
+    }
+    let _ = read(&bytes);
+}
+
+#[test]
+fn comparable_tiny_nonuniform_step_surface_weights_preserve_shape_and_tangents() {
+    use mt::ParametricSurface3D;
+    let build = |weights: [f64; 4]| {
+        let [w0, w1, w2, w3] = weights;
+        let document = format!("{HEAD}
+#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=CARTESIAN_POINT('',(0.,3.,0.));
+#3=CARTESIAN_POINT('',(2.,0.,0.));
+#4=CARTESIAN_POINT('',(2.,3.,1.));
+#5=(BOUNDED_SURFACE() B_SPLINE_SURFACE(1,1,((#1,#2),(#3,#4)),.UNSPECIFIED.,.F.,.F.,.F.) B_SPLINE_SURFACE_WITH_KNOTS((2,2),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.) GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_SURFACE((({w0:.17E},{w1:.17E}),({w2:.17E},{w3:.17E}))) REPRESENTATION_ITEM('') SURFACE());
+{TAIL}");
+        let ex = p21::parse(&document).unwrap();
+        let cx = Ctx { ex: &ex, len: 1., ang: 1., tol: 1e-7, snap: 1e-7 };
+        let mt::Surface::NurbsSurface(surface) = geom::surface(&cx, 5, &[], &[], true, 0).unwrap() else { panic!("reference NURBS surface") };
+        surface
+    };
+    let weights = [1., 2., 4., 8.];
+    let hw = |surface: mt::NurbsSurface<mt::Vector4>| {
+        surface.into_non_rationalized().control_points().iter().flatten().map(|v| v.w.to_bits()).collect::<Vec<_>>()
+    };
+    let normal = mt::Vector3::new(-18. / 7., -8. / 7., 6.).normalize();
+    let point = mt::Point3::new(8. / 7., 18. / 7., 24. / 49.);
+    let du = mt::Vector3::new(128. / 49., 0., 384. / 343.);
+    let dv = mt::Vector3::new(0., 96. / 49., 128. / 343.);
+    let power = f64::from_bits((423u64) << 52); // 2^-600, exact normal scale.
+    for factor in [1., power] {
+        let s = build(weights.map(|w| w * factor));
+        let (u, v) = (0.25, 0.75);
+        assert!((s.subs(u, v) - point).magnitude() < 1e-10, "different nonuniform shape");
+        assert!(
+            (s.uder(u, v) - du).magnitude() < 1e-10 && (s.vder(u, v) - dv).magnitude() < 1e-10,
+            "comparable small nonuniform weight scale erased native tangents: factor {factor}, uder={:?}, vder={:?}",
+            s.uder(u, v),
+            s.vder(u, v)
+        );
+        assert!(s.normal(u, v).dot(normal) > 1. - 1e-10);
+    }
+    assert_eq!(hw(build(weights)), weights.map(f64::to_bits));
+    assert_eq!(hw(build(weights.map(|w| w * power))), weights.map(|w| (w / 8.).to_bits()));
+    let wide = [power, power, power / 1024., power];
+    assert_eq!(hw(build(wide)), wide.map(f64::to_bits), "do not silently normalize extremely different weights");
+}
+
+#[test]
+fn tiny_uniform_tilted_nurbs_keeps_interior_square_trim_on_disk() {
+    use solidcraft_geom::Vec3;
+    use std::io::Write;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    // The whole bilinear carrier is S(u,v)=(2u,3v,uv). The bounded face is
+    // strictly inside it: [1/4,3/4]². A proper rotation and translation make
+    // all world-space probes distinct from the untrimmed parameter axes.
+    let rotate = |p: Vec3| Vec3::new(0.6 * p.x + 0.8 * p.z, p.y, -0.8 * p.x + 0.6 * p.z);
+    let world = |u: f64, v: f64| rotate(Vec3::new(2. * u, 3. * v, u * v)) + Vec3::new(7., -4., 5.);
+    let xyz = |u, v| {
+        let p = world(u, v);
+        format!("{:.17},{:.17},{:.17}", p.x, p.y, p.z)
+    };
+    let fixture = |weight| {
+        let [p00, p01, p10, p11] = [xyz(0., 0.), xyz(0., 1.), xyz(1., 0.), xyz(1., 1.)];
+        let [a, b, c, d] = [xyz(0.25, 0.25), xyz(0.75, 0.25), xyz(0.75, 0.75), xyz(0.25, 0.75)];
+        format!(
+            "{HEAD}
+#1=CARTESIAN_POINT('',({p00}));
+#2=CARTESIAN_POINT('',({p01}));
+#3=CARTESIAN_POINT('',({p10}));
+#4=CARTESIAN_POINT('',({p11}));
+#5=(BOUNDED_SURFACE()B_SPLINE_SURFACE(1,1,((#1,#2),(#3,#4)),.UNSPECIFIED.,.F.,.F.,.F.)B_SPLINE_SURFACE_WITH_KNOTS((2,2),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.)GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_SURFACE((({weight},{weight}),({weight},{weight})))REPRESENTATION_ITEM('')SURFACE());
+#31=CARTESIAN_POINT('',({a}));
+#32=CARTESIAN_POINT('',({b}));
+#33=CARTESIAN_POINT('',({c}));
+#34=CARTESIAN_POINT('',({d}));
+#6=VERTEX_POINT('',#31);
+#7=VERTEX_POINT('',#32);
+#8=VERTEX_POINT('',#33);
+#9=VERTEX_POINT('',#34);
+#10=B_SPLINE_CURVE_WITH_KNOTS('',1,(#31,#32),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);
+#11=B_SPLINE_CURVE_WITH_KNOTS('',1,(#32,#33),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);
+#12=B_SPLINE_CURVE_WITH_KNOTS('',1,(#33,#34),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);
+#13=B_SPLINE_CURVE_WITH_KNOTS('',1,(#34,#31),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);
+#14=EDGE_CURVE('',#6,#7,#10,.T.);
+#15=EDGE_CURVE('',#7,#8,#11,.T.);
+#16=EDGE_CURVE('',#8,#9,#12,.T.);
+#17=EDGE_CURVE('',#9,#6,#13,.T.);
+#18=ORIENTED_EDGE('',*,*,#14,.T.);
+#19=ORIENTED_EDGE('',*,*,#15,.T.);
+#20=ORIENTED_EDGE('',*,*,#16,.T.);
+#21=ORIENTED_EDGE('',*,*,#17,.T.);
+#22=EDGE_LOOP('',(#18,#19,#20,#21));
+#23=FACE_OUTER_BOUND('',#22,.T.);
+#24=ADVANCED_FACE('',(#23),#5,.T.);
+#25=OPEN_SHELL('',(#24));
+#26=SHELL_BASED_SURFACE_MODEL('tilted gauge with interior square trim',(#25));
+#27=SHAPE_REPRESENTATION('',(#26),#90);
+#90=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#93))GLOBAL_UNIT_ASSIGNED_CONTEXT((#91,#92))REPRESENTATION_CONTEXT('',''));
+#91=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#92=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+#93=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-7),#91,'distance_accuracy_value','');
+{TAIL}"
+        )
+    };
+    // Independent integral of sqrt(36+4u²+9v²) over the trimmed UV square.
+    // The tolerance below is for the strict display mesh, not the analytic STEP.
+    const AREA: f64 = 1.571_382_607_954_47;
+    let vertical = rotate(Vec3::Z);
+    let open = |bytes: &str| {
+        let doc = step_import(bytes).unwrap();
+        assert!(doc.warnings.is_empty(), "{:?}", doc.warnings);
+        let [sheet] = doc.bodies.as_slice() else { panic!("expected one trimmed open sheet") };
+        assert!(!sheet.closed && !sheet.body.is_mesh());
+        assert_eq!((sheet.file_faces, sheet.body.face_count()), (1, 1));
+        let plan = sheet.body.display_plan_without_fills(0.001).unwrap();
+        assert_eq!((plan.faces.len(), plan.edges.len()), (1, 4));
+        let mesh = plan.evaluate();
+        assert!(!mesh.triangles.is_empty());
+        assert!((mesh.measure().area - AREA).abs() < 0.02, "trimmed area {}", mesh.measure().area);
+        for (u, v) in [(0.33, 0.31), (0.5, 0.5), (0.68, 0.65)] {
+            let q = world(u, v);
+            let (t, face) = mesh.raycast(q + vertical, -vertical).expect("interior point must hit trimmed surface");
+            assert!((t - 1.).abs() < 0.005, "trimmed surface point ({u},{v})");
+            let [a, b, c] = mesh.triangles[face].map(|i| mesh.positions[i as usize]);
+            let actual = (b - a).cross(c - a).normalized().unwrap();
+            let expected = rotate(Vec3::new(-3. * v, -2. * u, 6.)).normalized().unwrap();
+            assert!(actual.dot(expected) > 0.99, "trimmed surface normal ({u},{v})");
+        }
+        // These lie on the mathematical carrier, not on the trimmed material.
+        for (u, v) in [(0.125, 0.5), (0.875, 0.5), (0.5, 0.125), (0.5, 0.875)] {
+            assert!(mesh.raycast(world(u, v) + vertical, -vertical).is_none(), "unexpected material at ({u},{v})");
+        }
+        doc
+    };
+
+    struct ScratchFile(std::path::PathBuf);
+    impl Drop for ScratchFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    for (label, weight) in [("unit", "1."), ("tiny", "1.E-170")] {
+        let input = open(&fixture(weight));
+        let emitted = step_export(&[&input.bodies[0].body], "NODES tilted interior gauge trim").unwrap();
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!("nodes-interior-gauge-{label}-{}-{nonce}.step", std::process::id()));
+        let mut file = std::fs::File::create_new(&path).unwrap();
+        let path = ScratchFile(path);
+        file.write_all(emitted.as_bytes()).unwrap();
+        drop(file);
+        let bytes = std::fs::read_to_string(&path.0).unwrap();
+        assert_eq!(bytes, emitted);
+        let exchange = p21::parse(&bytes).unwrap();
+        let mut faces = exchange.entities.values().filter(|e| e.name() == "ADVANCED_FACE");
+        let face = faces.next().unwrap();
+        assert!(faces.next().is_none());
+        let carrier = exchange.get(face.params()[2].as_ref_id().unwrap()).unwrap();
+        assert!(carrier.record("B_SPLINE_SURFACE_WITH_KNOTS").is_some());
+        assert!(carrier.record("RATIONAL_B_SPLINE_SURFACE").is_some());
+        let _ = open(&bytes);
+        if label == "tiny"
+            && let Some(path) = std::env::var_os("NODES_INTERIOR_GAUGE_STEP")
+        {
+            std::fs::File::create_new(path).unwrap().write_all(bytes.as_bytes()).unwrap();
+        }
+    }
+}
+
+#[test]
+fn comparable_nonuniform_step_sheet_preserves_physical_trim_on_disk() {
+    use solidcraft_geom::Vec3;
+    use std::io::Write;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    // For weights proportional to [[1,2],[4,8]], U=4u/(1+3u),
+    // V=2v/(1+v). The physical carrier is z=xy/6. Its interior rectangle
+    // x=[.5,1.5], y=[1,2] is not a square of raw NURBS knot parameters.
+    let rotate = |p: Vec3| Vec3::new(0.6 * p.x + 0.8 * p.z, p.y, -0.8 * p.x + 0.6 * p.z);
+    let world = |x: f64, y: f64| rotate(Vec3::new(x, y, x * y / 6.)) + Vec3::new(7., -4., 5.);
+    let xyz = |u, v| {
+        let p = world(u, v);
+        format!("{:.17},{:.17},{:.17}", p.x, p.y, p.z)
+    };
+    let fixture = |scale: f64| {
+        let [w0, w1, w2, w3] = [scale, 2. * scale, 4. * scale, 8. * scale].map(|x| format!("{x:.17E}"));
+        let [p00, p01, p10, p11] = [xyz(0., 0.), xyz(0., 3.), xyz(2., 0.), xyz(2., 3.)];
+        let [a, b, c, d] = [xyz(0.5, 1.), xyz(1.5, 1.), xyz(1.5, 2.), xyz(0.5, 2.)];
+        format!(
+            "{HEAD}
+#1=CARTESIAN_POINT('',({p00}));
+#2=CARTESIAN_POINT('',({p01}));
+#3=CARTESIAN_POINT('',({p10}));
+#4=CARTESIAN_POINT('',({p11}));
+#5=(BOUNDED_SURFACE()B_SPLINE_SURFACE(1,1,((#1,#2),(#3,#4)),.UNSPECIFIED.,.F.,.F.,.F.)B_SPLINE_SURFACE_WITH_KNOTS((2,2),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.)GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_SURFACE((({w0},{w1}),({w2},{w3})))REPRESENTATION_ITEM('')SURFACE());
+#31=CARTESIAN_POINT('',({a}));
+#32=CARTESIAN_POINT('',({b}));
+#33=CARTESIAN_POINT('',({c}));
+#34=CARTESIAN_POINT('',({d}));
+#6=VERTEX_POINT('',#31);
+#7=VERTEX_POINT('',#32);
+#8=VERTEX_POINT('',#33);
+#9=VERTEX_POINT('',#34);
+#10=B_SPLINE_CURVE_WITH_KNOTS('',1,(#31,#32),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);
+#11=B_SPLINE_CURVE_WITH_KNOTS('',1,(#32,#33),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);
+#12=B_SPLINE_CURVE_WITH_KNOTS('',1,(#33,#34),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);
+#13=B_SPLINE_CURVE_WITH_KNOTS('',1,(#34,#31),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.);
+#14=EDGE_CURVE('',#6,#7,#10,.T.);
+#15=EDGE_CURVE('',#7,#8,#11,.T.);
+#16=EDGE_CURVE('',#8,#9,#12,.T.);
+#17=EDGE_CURVE('',#9,#6,#13,.T.);
+#18=ORIENTED_EDGE('',*,*,#14,.T.);
+#19=ORIENTED_EDGE('',*,*,#15,.T.);
+#20=ORIENTED_EDGE('',*,*,#16,.T.);
+#21=ORIENTED_EDGE('',*,*,#17,.T.);
+#22=EDGE_LOOP('',(#18,#19,#20,#21));
+#23=FACE_OUTER_BOUND('',#22,.T.);
+#24=ADVANCED_FACE('',(#23),#5,.T.);
+#25=OPEN_SHELL('',(#24));
+#26=SHELL_BASED_SURFACE_MODEL('tilted rational gauge with interior physical rectangle',(#25));
+#27=SHAPE_REPRESENTATION('',(#26),#90);
+#90=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#93))GLOBAL_UNIT_ASSIGNED_CONTEXT((#91,#92))REPRESENTATION_CONTEXT('',''));
+#91=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#92=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+#93=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-7),#91,'distance_accuracy_value','');
+{TAIL}"
+        )
+    };
+    // Independent integral of sqrt(1+(x²+y²)/36) over the physical rectangle.
+    // The tolerance below is for the strict display mesh, not the analytic STEP.
+    const AREA: f64 = 1.046_286_281_598_55;
+    let vertical = rotate(Vec3::Z);
+    let open = |bytes: &str| {
+        let doc = step_import(bytes).unwrap();
+        assert!(doc.warnings.is_empty(), "{:?}", doc.warnings);
+        let [sheet] = doc.bodies.as_slice() else { panic!("expected one trimmed open sheet") };
+        assert!(!sheet.closed && !sheet.body.is_mesh());
+        assert_eq!((sheet.file_faces, sheet.body.face_count()), (1, 1));
+        let plan = sheet.body.display_plan_without_fills(0.001).unwrap();
+        assert_eq!((plan.faces.len(), plan.edges.len()), (1, 4));
+        let mesh = plan.evaluate();
+        assert!(!mesh.triangles.is_empty());
+        assert!((mesh.measure().area - AREA).abs() < 0.02, "trimmed area {}", mesh.measure().area);
+        for (u, v) in [(1., 1.5), (0.75, 1.25), (1.25, 1.75)] {
+            let q = world(u, v);
+            let (t, face) = mesh.raycast(q + vertical, -vertical).expect("interior point must hit trimmed surface");
+            assert!((t - 1.).abs() < 0.005, "trimmed surface point ({u},{v})");
+            let [a, b, c] = mesh.triangles[face].map(|i| mesh.positions[i as usize]);
+            let actual = (b - a).cross(c - a).normalized().unwrap();
+            let expected = rotate(Vec3::new(-v, -u, 6.)).normalized().unwrap();
+            assert!(actual.dot(expected) > 0.99, "trimmed surface normal ({u},{v})");
+        }
+        // These lie on the mathematical carrier, not on the trimmed material.
+        for (u, v) in [(0.25, 1.5), (1.75, 1.5), (1., 0.75), (1., 2.25)] {
+            assert!(mesh.raycast(world(u, v) + vertical, -vertical).is_none(), "unexpected material at ({u},{v})");
+        }
+        doc
+    };
+
+    struct ScratchFile(std::path::PathBuf);
+    impl Drop for ScratchFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    for (label, weight) in [("unit", 1.), ("tiny", 2.0_f64.powi(-600))] {
+        let input = open(&fixture(weight));
+        let emitted = step_export(&[&input.bodies[0].body], "NODES tilted nonuniform physical trim").unwrap();
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!("nodes-nonuniform-interior-{label}-{}-{nonce}.step", std::process::id()));
+        let mut file = std::fs::File::create_new(&path).unwrap();
+        let path = ScratchFile(path);
+        file.write_all(emitted.as_bytes()).unwrap();
+        drop(file);
+        let bytes = std::fs::read_to_string(&path.0).unwrap();
+        assert_eq!(bytes, emitted);
+        let exchange = p21::parse(&bytes).unwrap();
+        let mut faces = exchange.entities.values().filter(|e| e.name() == "ADVANCED_FACE");
+        let face = faces.next().unwrap();
+        assert!(faces.next().is_none());
+        let carrier = exchange.get(face.params()[2].as_ref_id().unwrap()).unwrap();
+        assert!(carrier.record("B_SPLINE_SURFACE_WITH_KNOTS").is_some());
+        assert!(carrier.record("RATIONAL_B_SPLINE_SURFACE").is_some());
+        let _ = open(&bytes);
+        if label == "tiny"
+            && let Some(path) = std::env::var_os("NODES_NONUNIFORM_INTERIOR_STEP")
+        {
+            std::fs::File::create_new(path).unwrap().write_all(bytes.as_bytes()).unwrap();
+        }
+    }
+}
+
+#[test]
+fn tiny_rational_cylinder_keeps_analytic_tangents_on_both_sides_of_the_seam() {
+    let build = |scale: f64| {
+        let mut poles = String::new();
+        let mut pole_rows = Vec::new();
+        let mut rows = Vec::new();
+        for (i, (x, y)) in
+            [(10., 0.), (10., 10.), (0., 10.), (-10., 10.), (-10., 0.), (-10., -10.), (0., -10.), (10., -10.), (10., 0.)].into_iter().enumerate()
+        {
+            let a = i * 2 + 1;
+            let b = a + 1;
+            poles.push_str(&format!("#{a}=CARTESIAN_POINT('',({x:.1},{y:.1},0.));\n#{b}=CARTESIAN_POINT('',({x:.1},{y:.1},1.));\n"));
+            pole_rows.push(format!("(#{a},#{b})"));
+            let q = if i % 2 == 0 { scale } else { scale * std::f64::consts::FRAC_1_SQRT_2 };
+            rows.push(format!("({q:.17E},{q:.17E})"));
+        }
+        let poles_list = pole_rows.join(",");
+        let rows = rows.join(",");
+        let raw = format!("{HEAD}{poles}
+#30=(BOUNDED_SURFACE() B_SPLINE_SURFACE(2,1,({poles_list}),.UNSPECIFIED.,.T.,.F.,.F.) B_SPLINE_SURFACE_WITH_KNOTS((3,2,2,2,3),(2,2),(0.,0.25,0.5,0.75,1.),(0.,1.),.UNSPECIFIED.) GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_SURFACE(({rows})) REPRESENTATION_ITEM('') SURFACE());
+{TAIL}");
+        let exchange = p21::parse(&raw).unwrap();
+        let ctx = Ctx { ex: &exchange, len: 1., ang: 1., tol: 1e-7, snap: 1e-7 };
+        let mt::Surface::NurbsSurface(surface) = geom::surface(&ctx, 30, &[], &[], true, 0).unwrap() else {
+            panic!("expected a rational cylinder carrier");
+        };
+        surface
+    };
+    // First and last rational Bézier quarters face the same oriented seam, but
+    // are distinct knot intervals. Compare their oriented analytic properties
+    // without requiring equality of their global derivatives at distinct x/y.
+    let delta = 1. / 4096.;
+    for scale in [1., 2.0_f64.powi(-600)] {
+        let s = build(scale);
+        for (u, side) in [(delta, 1.), (1. - delta, -1.)] {
+            let p = s.subs(u, 0.5);
+            assert!(side * p.y > 0.005 && (p.z - 0.5).abs() < 1e-10);
+            let radial = mt::Vector3::new(p.x, p.y, 0.);
+            assert!((radial.magnitude() - 10.).abs() < 1e-10);
+            let uder = s.uder(u, 0.5);
+            let vder = s.vder(u, 0.5);
+            // Rational quadratic quarter parameter t=4*delta. This angular
+            // formula is independent of Truck's Cartesian derivative routine.
+            let t: f64 = 4. * delta;
+            let c = std::f64::consts::FRAC_1_SQRT_2;
+            let q = 1. - t;
+            let theta = 2. * (t * c / (q + t * c)).atan();
+            let dtheta = 4. * std::f64::consts::SQRT_2 / (q * q + 2. * c * t * q + t * t);
+            let expected = mt::Vector3::new(-side * 10. * theta.sin() * dtheta, 10. * theta.cos() * dtheta, 0.);
+            assert!(
+                (uder - expected).magnitude() < 1e-8 && uder.dot(radial).abs() < 1e-7,
+                "near-seam angular tangent changed at scale={scale}, u={u}, measured={uder:?}, expected={expected:?}"
+            );
+            assert!((vder - mt::Vector3::new(0., 0., 1.)).magnitude() < 1e-10);
+            assert!(uder.cross(vder).normalize().dot(radial.normalize()) > 1. - 1e-10);
+        }
+    }
+}
+
+#[test]
+fn tiny_positive_64_to_1_step_gauge_preserves_doubly_curved_surface_hessian() {
+    // Rational parameterizations U=4u/(1+3u), V=2v/(1+v) are exact for
+    // quadratic weights formed as [1,4,16] x [1,2,4]. This is curved
+    // in both directions with a nonzero mixed derivative and Gaussian curvature.
+    let axis_u = [1., 4., 16.];
+    let axis_v = [1., 2., 4.];
+    let base: [[f64; 3]; 3] = axis_u.map(|a| axis_v.map(|b| a * b));
+    let power = 2.0_f64.powi(-600);
+    let build = |weights: [[f64; 3]; 3]| {
+        let mut points = String::new();
+        let mut rows = Vec::new();
+        for (i, a) in [0., 0.5, 1.].into_iter().enumerate() {
+            let mut ids = Vec::new();
+            for (j, b) in [0., 0.5, 1.].into_iter().enumerate() {
+                let id = i * 3 + j + 1;
+                // Degree-2 Bezier control values for U²/V² are [0,0,1].
+                let z = (if i == 2 { 1. } else { 0. }) + (if j == 2 { 0.75 } else { 0. }) + 0.5 * a * b;
+                points.push_str(&format!("#{id}=CARTESIAN_POINT('',({:.17E},{:.17E},{:.17E}));\n", 2. * a, 3. * b, z));
+                ids.push(format!("#{id}"));
+            }
+            rows.push(format!("({})", ids.join(",")));
+        }
+        let poles = rows.join(",");
+        let rows = weights.map(|row| format!("({:.17E},{:.17E},{:.17E})", row[0], row[1], row[2])).join(",");
+        let raw = format!("{HEAD}{points}
+#30=(BOUNDED_SURFACE() B_SPLINE_SURFACE(2,2,({poles}),.UNSPECIFIED.,.F.,.F.,.F.) B_SPLINE_SURFACE_WITH_KNOTS((3,3),(3,3),(0.,1.),(0.,1.),.UNSPECIFIED.) GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_SURFACE(({rows})) REPRESENTATION_ITEM('') SURFACE());
+{TAIL}");
+        let exchange = p21::parse(&raw).unwrap();
+        let ctx = Ctx { ex: &exchange, len: 1., ang: 1., tol: 1e-7, snap: 1e-7 };
+        let mt::Surface::NurbsSurface(surface) = geom::surface(&ctx, 30, &[], &[], true, 0).unwrap() else {
+            panic!("expected the rational quadratic surface");
+        };
+        surface
+    };
+    for factor in [1., power] {
+        let surface = build(base.map(|row| row.map(|w| w * factor)));
+        for (u, v) in [(0.17, 0.38), (0.65, 0.21)] {
+            let a: f64 = 1. + 3. * u;
+            let b: f64 = 1. + v;
+            let x = 4. * u / a;
+            let y = 2. * v / b;
+            let ux = 4. / a.powi(2);
+            let vy = 2. / b.powi(2);
+            let uux = -24. / a.powi(3);
+            let vvy = -4. / b.powi(3);
+            let zx = 2. * x + 0.5 * y;
+            let zy = 1.5 * y + 0.5 * x;
+            let p = mt::Point3::new(2. * x, 3. * y, x * x + 0.75 * y * y + 0.5 * x * y);
+            assert!((surface.subs(u, v) - p).magnitude() < 1e-10, "analytic point changed before the derivative check");
+            let got = [surface.uder(u, v), surface.vder(u, v), surface.uuder(u, v), surface.uvder(u, v), surface.vvder(u, v)];
+            let expected = [
+                mt::Vector3::new(2. * ux, 0., zx * ux),
+                mt::Vector3::new(0., 3. * vy, zy * vy),
+                mt::Vector3::new(2. * uux, 0., 2. * ux * ux + zx * uux),
+                mt::Vector3::new(0., 0., 0.5 * ux * vy),
+                mt::Vector3::new(0., 3. * vvy, 1.5 * vy * vy + zy * vvy),
+            ];
+            for (index, (value, reference)) in got.into_iter().zip(expected).enumerate() {
+                assert!(
+                    (value - reference).magnitude() < 1e-8,
+                    "64:1 positive normal weights erased the analytic Hessian: factor={factor}, derivative={index}, got={value:?}, expected={reference:?}"
+                );
+            }
+            let [du, dv, duu, duv, dvv] = got;
+            let n = du.cross(dv).normalize();
+            let metric = du.dot(du) * dv.dot(dv) - du.dot(dv).powi(2);
+            let measured_k = (n.dot(duu) * n.dot(dvv) - n.dot(duv).powi(2)) / metric;
+            // z(X,Y)=X²/4+Y²/12+XY/12; analytic graph curvature in world coordinates.
+            let fx = p.x / 2. + p.y / 12.;
+            let fy = p.y / 6. + p.x / 12.;
+            let expected_k = (11. / 144.) / (1. + fx * fx + fy * fy).powi(2);
+            assert!(measured_k > 0. && (measured_k - expected_k).abs() < 1e-9);
+        }
+    }
+    let bits = |weights| build(weights).into_non_rationalized().control_points().iter().flatten().map(|p| p.w.to_bits()).collect::<Vec<_>>();
+    let split = |weights: [[f64; 3]; 3]| weights.into_iter().flatten().map(f64::to_bits).collect::<Vec<_>>();
+    let tiny = base.map(|row| row.map(|w| w * power));
+    assert_eq!(bits(base), split(base));
+    assert_eq!(bits(tiny), split(base.map(|row| row.map(|w| w / 64.))));
+    let mut just_wider = tiny;
+    just_wider[0][0] = f64::from_bits(power.to_bits() - 1);
+    assert_eq!(bits(just_wider), split(just_wider), "do not rescale beyond the verified 64:1 bound");
+}
+
+#[test]
+fn sixty_four_to_one_quadratic_trim_keeps_curved_boundaries_on_disk() {
+    use solidcraft_geom::Vec3;
+    use std::io::Write;
+    let height = |x: f64, y: f64| x * x / 4. + y * y / 12. + x * y / 12.;
+    let open = |bytes: &str| {
+        let doc = step_import(bytes).unwrap();
+        assert!(doc.warnings.is_empty(), "{:?}", doc.warnings);
+        assert_eq!(doc.bodies.len(), 1);
+        let sheet = &doc.bodies[0];
+        assert!(!sheet.closed && !sheet.body.is_mesh());
+        let plan = sheet.body.display_plan_without_fills(0.001).unwrap();
+        assert_eq!((plan.faces.len(), plan.edges.len()), (1, 4));
+        let mesh = plan.evaluate();
+        let area = mesh.measure().area;
+        assert!((area - 1.232_510_916_236).abs() < 0.015, "trimmed curved area={area}");
+        for (x, y) in [(0.75, 1.2), (1., 1.5), (1.25, 1.75)] {
+            let z = height(x, y);
+            let (dist, face) = mesh.raycast(Vec3::new(x, y, z + 1.), -Vec3::Z).expect("trimmed quadratic surface");
+            assert!((dist - 1.).abs() < 0.005, "curved height at ({x},{y})");
+            let [a, b, c] = mesh.triangles[face].map(|i| mesh.positions[i as usize]);
+            let got = (b - a).cross(c - a).normalized().unwrap();
+            let want = Vec3::new(-x / 2. - y / 12., -y / 6. - x / 12., 1.).normalized().unwrap();
+            assert!(got.dot(want) > 0.99, "curved normal at ({x},{y})");
+        }
+        for (x, y) in [(0.25, 1.5), (1.75, 1.5), (1., 0.75), (1., 2.25)] {
+            assert!(mesh.raycast(Vec3::new(x, y, height(x, y) + 1.), -Vec3::Z).is_none());
+        }
+        doc
+    };
+    struct Staged(std::path::PathBuf);
+    impl Drop for Staged {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    for (label, raw) in [("ordinary", include_str!("fixtures/curved-ordinary.step")), ("tiny", include_str!("fixtures/curved-tiny.step"))] {
+        let solid = open(raw);
+        let exported = step_export(&[&solid.bodies[0].body], "Quadratic rational interior").unwrap();
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!("nodes-quadratic-trim-{label}-{}-{nonce}.step", std::process::id()));
+        let mut file = std::fs::File::create_new(&path).unwrap();
+        let cleanup = Staged(path);
+        file.write_all(exported.as_bytes()).unwrap();
+        drop(file);
+        let exact = std::fs::read_to_string(&cleanup.0).unwrap();
+        assert_eq!(exact, exported);
+        let _ = open(&exact);
+        if label == "tiny"
+            && let Some(receipt) = std::env::var_os("NODES_QUADRATIC_TRIM_64_STEP")
+        {
+            std::fs::File::create_new(receipt).unwrap().write_all(exact.as_bytes()).unwrap();
+        }
+    }
+}
+
+#[test]
+fn reflected_tiny_nonuniform_open_trim_keeps_visible_side_after_step_roundtrip() {
+    use solidcraft_geom::Vec3;
+    let initial = include_str!("fixtures/tiny_nonuniform_open_trim.step");
+    let lift = |x: f64, y: f64| {
+        let z = x * y / 6.;
+        Vec3::new(7. + 0.6 * x + 0.8 * z, -4. + y, 5. - 0.8 * x + 0.6 * z)
+    };
+    let map_point = |p: Vec3, mirrored| if mirrored { Vec3::new(20. - p.x, p.y, p.z) } else { p };
+    let map_dir = |p: Vec3, mirrored| if mirrored { Vec3::new(-p.x, p.y, p.z) } else { p };
+    let sample = |body: &crate::Body, mirrored| {
+        let plan = body.display_plan_without_fills(0.001).unwrap();
+        assert_eq!((plan.faces.len(), plan.edges.len()), (1, 4));
+        let mesh = plan.evaluate();
+        let up = map_dir(Vec3::new(0.8, 0., 0.6), mirrored);
+        let area = mesh.measure().area;
+        assert!((area - 1.046_286_281_598_55).abs() < 0.02, "mirror area {area}");
+        for (x, y) in [(1., 1.5), (0.75, 1.25), (1.25, 1.75)] {
+            let q = map_point(lift(x, y), mirrored);
+            let (distance, index) = mesh.raycast(q + up, -up).expect("trimmed material exists");
+            assert!((distance - 1.).abs() < 0.005);
+            let [a, b, c] = mesh.triangles[index].map(|i| mesh.positions[i as usize]);
+            let normal = (b - a).cross(c - a).normalized().unwrap();
+            let expected = map_dir(Vec3::new(4.8 - 0.6 * y, -x, 3.6 + 0.8 * y), mirrored).normalized().unwrap();
+            assert!(normal.dot(expected) > 0.99, "reflection flipped the physical face side");
+        }
+        for (x, y) in [(0.25, 1.5), (1.75, 1.5), (1., 0.75), (1., 2.25)] {
+            assert!(mesh.raycast(map_point(lift(x, y), mirrored) + up, -up).is_none(), "material outside trim");
+        }
+        if mirrored {
+            let original = lift(1., 1.5);
+            let vertical = Vec3::new(0.8, 0., 0.6);
+            assert!(mesh.raycast(original + vertical, -vertical).is_none(), "old unreflected material survived");
+        }
+    };
+    let open = |bytes: &str| {
+        let doc = step_import(bytes).unwrap();
+        assert!(doc.warnings.is_empty(), "{:?}", doc.warnings);
+        assert_eq!(doc.bodies.len(), 1);
+        assert!(!doc.bodies[0].closed && !doc.bodies[0].body.is_mesh());
+        doc
+    };
+    let original = open(initial);
+    sample(&original.bodies[0].body, false);
+    let mirror = crate::place_matrix(&original.bodies[0].body, [[-1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.], [20., 0., 0., 1.]]).unwrap();
+    sample(&mirror, true);
+    let bytes = step_export(&[&mirror], "Reflected tiny nonuniform open trim").unwrap();
+    use std::io::Write;
+    struct KeptStep(Option<std::path::PathBuf>);
+    impl Drop for KeptStep {
+        fn drop(&mut self) {
+            if let Some(path) = &self.0 {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+    let receipt = std::env::var_os("NODES_REFLECTED_NONUNIFORM_STEP").map(std::path::PathBuf::from);
+    let output = receipt.clone().unwrap_or_else(|| {
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        std::env::temp_dir().join(format!("nodes-readback-reflected-trim-{}-{nonce}.step", std::process::id()))
+    });
+    let mut file = std::fs::File::create_new(&output).unwrap();
+    let _cleanup = KeptStep(receipt.is_none().then_some(output.clone()));
+    file.write_all(bytes.as_bytes()).unwrap();
+    drop(file);
+    let saved = std::fs::read_to_string(output).unwrap();
+    assert_eq!(saved, bytes);
+    let result = open(&saved);
+    sample(&result.bodies[0].body, true);
+}
