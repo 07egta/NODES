@@ -2490,6 +2490,35 @@ pub fn subdivide(
     Ok(out)
 }
 
+/// Valid parameter ranges for the path transforms below. The node input clamps in
+/// `gcode_nodes.rs` use the same constants, so the UI and the checks stay in sync.
+pub const SPLIT_MAX_LEN_RANGE: (f64, f64) = (1.0, 1000.0);
+pub const SPLIT_CORNER_RANGE_DEG: (f64, f64) = (0.0, 179.0);
+pub const NONPLANAR_MODE_MAX: u8 = 3;
+pub const NONPLANAR_AMPLITUDE_RANGE_MM: (f64, f64) = (0.0, 20.0);
+pub const NONPLANAR_WAVELENGTH_RANGE_MM: (f64, f64) = (1.0, 1000.0);
+pub const NONPLANAR_PHASE_RANGE_DEG: (f64, f64) = (-360.0, 360.0);
+pub const NONPLANAR_LAYER_MAX: u32 = 3000;
+pub const TEXTURE_MODE_MAX: u8 = 2;
+pub const TEXTURE_AMPLITUDE_RANGE_MM: (f64, f64) = (0.0, 20.0);
+pub const TEXTURE_WAVELENGTH_RANGE_MM: (f64, f64) = (1.0, 200.0);
+pub const TEXTURE_Z_WAVELENGTH_RANGE_MM: (f64, f64) = (0.0, 500.0);
+pub const TEXTURE_TWIST_RANGE_DEG: (f64, f64) = (-360.0, 360.0);
+
+fn check_range(label: &str, value: f64, (lo, hi): (f64, f64), unit: &str) -> Result<(), String> {
+    if !value.is_finite() {
+        return Err(format!(
+            "{label}は有限の数値で指定してください（{lo}〜{hi} {unit} の範囲）。"
+        ));
+    }
+    if !in_range(value, lo, hi) {
+        return Err(format!(
+            "{label}は {lo}〜{hi} {unit} の範囲で指定してください。"
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Nonplanar {
     /// 0 = wave along X, 1 = along Y, 2 = concentric, 3 = egg crate.
@@ -2499,6 +2528,46 @@ pub struct Nonplanar {
     pub phase_deg: f64,
     pub start_layer: u32,
     pub fade_layers: u32,
+}
+
+impl Nonplanar {
+    /// Reject values outside the documented ranges before any path is changed.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.mode > NONPLANAR_MODE_MAX {
+            return Err(format!(
+                "ノンプラナーのモードは 0〜{NONPLANAR_MODE_MAX} で指定してください。"
+            ));
+        }
+        check_range(
+            "ノンプラナーの振幅",
+            self.amplitude,
+            NONPLANAR_AMPLITUDE_RANGE_MM,
+            "mm",
+        )?;
+        check_range(
+            "ノンプラナーの波長",
+            self.wavelength,
+            NONPLANAR_WAVELENGTH_RANGE_MM,
+            "mm",
+        )?;
+        check_range(
+            "ノンプラナーの位相",
+            self.phase_deg,
+            NONPLANAR_PHASE_RANGE_DEG,
+            "度",
+        )?;
+        if self.start_layer > NONPLANAR_LAYER_MAX {
+            return Err(format!(
+                "ノンプラナーの開始する層は 0〜{NONPLANAR_LAYER_MAX} で指定してください。"
+            ));
+        }
+        if !(1..=NONPLANAR_LAYER_MAX).contains(&self.fade_layers) {
+            return Err(format!(
+                "ノンプラナーのフェード層数は 1〜{NONPLANAR_LAYER_MAX} で指定してください。"
+            ));
+        }
+        Ok(())
+    }
 }
 
 fn wave_value(mode: u8, x: f64, y: f64, c: [f64; 2], wl: f64, phase: f64) -> f64 {
@@ -2529,9 +2598,7 @@ impl GcodeJob {
         np: Nonplanar,
         cancel: &dyn Fn() -> bool,
     ) -> Result<(), String> {
-        if !(np.amplitude.is_finite() && np.wavelength.is_finite() && np.wavelength > 0.5) {
-            return Err("ノンプラナーの振幅または波長が無効です。".into());
-        }
+        np.validate()?;
         let (low, high) = bounds_xy(&self.paths).ok_or("経路がありません。")?;
         let centre = [(low[0] + high[0]) / 2.0, (low[1] + high[1]) / 2.0];
         let step = (np.wavelength / 8.0).clamp(0.2, 1.0);
@@ -2563,9 +2630,8 @@ impl GcodeJob {
         corner_deg: f64,
         cancel: &dyn Fn() -> bool,
     ) -> Result<(), String> {
-        if !(max_len.is_finite() && max_len >= 1.0) {
-            return Err("分割の長さは 1 mm 以上にしてください。".into());
-        }
+        check_range("分割の最大長", max_len, SPLIT_MAX_LEN_RANGE, "mm")?;
+        check_range("角で分ける角度", corner_deg, SPLIT_CORNER_RANGE_DEG, "度")?;
         let cos_limit = corner_deg.to_radians().cos();
         let mut out: Vec<PathSeg> = Vec::with_capacity(self.paths.len());
         let mut total = 0usize;
@@ -2767,6 +2833,42 @@ pub struct Texture {
     pub twist_deg: f64,
 }
 
+impl Texture {
+    /// Reject values outside the documented ranges before any path is changed.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.mode > TEXTURE_MODE_MAX {
+            return Err(format!(
+                "テクスチャのモードは 0〜{TEXTURE_MODE_MAX} で指定してください。"
+            ));
+        }
+        check_range(
+            "テクスチャの振幅",
+            self.amplitude,
+            TEXTURE_AMPLITUDE_RANGE_MM,
+            "mm",
+        )?;
+        check_range(
+            "テクスチャの波長",
+            self.wavelength,
+            TEXTURE_WAVELENGTH_RANGE_MM,
+            "mm",
+        )?;
+        check_range(
+            "テクスチャの縦の波長",
+            self.z_wavelength,
+            TEXTURE_Z_WAVELENGTH_RANGE_MM,
+            "mm",
+        )?;
+        check_range(
+            "テクスチャの層ごとのねじり",
+            self.twist_deg,
+            TEXTURE_TWIST_RANGE_DEG,
+            "度",
+        )?;
+        Ok(())
+    }
+}
+
 fn shape(mode: u8, phase: f64) -> f64 {
     let t = phase / (2.0 * PI);
     let frac = t - t.floor();
@@ -2782,9 +2884,7 @@ impl GcodeJob {
     /// Works on outer, inner and spiral paths. Contour paths must be oriented
     /// counter-clockwise for outer loops (the contour node does that).
     pub fn apply_texture(&mut self, tx: Texture, cancel: &dyn Fn() -> bool) -> Result<(), String> {
-        if !(tx.amplitude.is_finite() && tx.wavelength.is_finite() && tx.wavelength >= 0.5) {
-            return Err("テクスチャの振幅または波長が無効です。".into());
-        }
+        tx.validate()?;
         let step = (tx.wavelength / 10.0).clamp(0.2, 1.0);
         let mut budget = MAX_POINTS.saturating_sub(self.point_count());
         for (i, path) in self.paths.iter_mut().enumerate() {
@@ -3851,6 +3951,307 @@ mod tests {
             assert!(p[0] > 20.0 - 2.5 && p[0] < 40.0 + 2.5);
         }
         assert!(path.pts.iter().all(|p| p.iter().all(|v| v.is_finite())));
+    }
+
+    fn nonplanar(amplitude: f64, wavelength: f64, phase_deg: f64) -> Nonplanar {
+        Nonplanar {
+            mode: 0,
+            amplitude,
+            wavelength,
+            phase_deg,
+            start_layer: 0,
+            fade_layers: 1,
+        }
+    }
+
+    fn texture(amplitude: f64, wavelength: f64, z_wavelength: f64, twist_deg: f64) -> Texture {
+        Texture {
+            mode: 0,
+            amplitude,
+            wavelength,
+            z_wavelength,
+            twist_deg,
+        }
+    }
+
+    #[test]
+    fn split_rejects_invalid_parameters_before_changing_paths() {
+        for bad in [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            0.0,
+            -1.0,
+            1000.5,
+        ] {
+            let mut job = job_with(vec![square(0.2, 0, PathKind::Outer)]);
+            let before = job.paths.clone();
+            let err = job.apply_split(bad, 0.0, &never).unwrap_err();
+            assert!(err.contains("最大長"), "{bad}: {err}");
+            assert!(err.contains("1〜1000"), "{bad}: {err}");
+            assert_eq!(job.paths, before, "{bad}");
+        }
+        for bad in [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            -0.5,
+            179.5,
+            180.0,
+            360.0,
+        ] {
+            let mut job = job_with(vec![square(0.2, 0, PathKind::Outer)]);
+            let before = job.paths.clone();
+            let err = job.apply_split(10.0, bad, &never).unwrap_err();
+            assert!(err.contains("角で分ける角度"), "{bad}: {err}");
+            assert!(err.contains("0〜179"), "{bad}: {err}");
+            assert_eq!(job.paths, before, "{bad}");
+        }
+        for (max_len, corner_deg) in [(1.0, 0.0), (1000.0, 179.0)] {
+            let mut job = job_with(vec![square(0.2, 0, PathKind::Outer)]);
+            job.apply_split(max_len, corner_deg, &never)
+                .unwrap_or_else(|e| panic!("{max_len} {corner_deg}: {e}"));
+        }
+    }
+
+    #[test]
+    fn nonplanar_rejects_invalid_parameters_before_changing_paths() {
+        let base = nonplanar(2.0, 20.0, 0.0);
+        let mut cases: Vec<(Nonplanar, &str, &str)> = Vec::new();
+        for mode in [NONPLANAR_MODE_MAX + 1, u8::MAX] {
+            cases.push((Nonplanar { mode, ..base }, "モード", "0〜3"));
+        }
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.1, 20.5] {
+            cases.push((
+                Nonplanar {
+                    amplitude: bad,
+                    ..base
+                },
+                "振幅",
+                "0〜20",
+            ));
+        }
+        for bad in [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            0.0,
+            -3.0,
+            0.99,
+            1000.5,
+        ] {
+            cases.push((
+                Nonplanar {
+                    wavelength: bad,
+                    ..base
+                },
+                "波長",
+                "1〜1000",
+            ));
+        }
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -360.5, 360.5] {
+            cases.push((
+                Nonplanar {
+                    phase_deg: bad,
+                    ..base
+                },
+                "位相",
+                "-360〜360",
+            ));
+        }
+        cases.push((
+            Nonplanar {
+                start_layer: NONPLANAR_LAYER_MAX + 1,
+                ..base
+            },
+            "開始する層",
+            "0〜3000",
+        ));
+        cases.push((
+            Nonplanar {
+                fade_layers: 0,
+                ..base
+            },
+            "フェード層数",
+            "1〜3000",
+        ));
+        cases.push((
+            Nonplanar {
+                fade_layers: NONPLANAR_LAYER_MAX + 1,
+                ..base
+            },
+            "フェード層数",
+            "1〜3000",
+        ));
+        for (np, label, range) in cases {
+            let mut job = job_with(vec![
+                square(0.2, 0, PathKind::Outer),
+                square(0.4, 1, PathKind::Outer),
+            ]);
+            let before = job.paths.clone();
+            let err = job.apply_nonplanar(np, &never).unwrap_err();
+            assert!(err.contains(label), "{np:?}: {err}");
+            assert!(err.contains(range), "{np:?}: {err}");
+            assert_eq!(job.paths, before, "{np:?}");
+        }
+        // Valid boundaries are accepted and keep every coordinate finite.
+        let valid = [
+            Nonplanar {
+                mode: 0,
+                amplitude: 0.0,
+                wavelength: 1.0,
+                phase_deg: -360.0,
+                start_layer: 0,
+                fade_layers: 1,
+            },
+            Nonplanar {
+                mode: 1,
+                amplitude: 20.0,
+                wavelength: 1.0,
+                phase_deg: 360.0,
+                start_layer: 0,
+                fade_layers: NONPLANAR_LAYER_MAX,
+            },
+            Nonplanar {
+                mode: 2,
+                amplitude: 0.0,
+                wavelength: 1000.0,
+                phase_deg: -360.0,
+                start_layer: 0,
+                fade_layers: 1,
+            },
+            Nonplanar {
+                mode: NONPLANAR_MODE_MAX,
+                amplitude: 20.0,
+                wavelength: 1000.0,
+                phase_deg: 360.0,
+                start_layer: NONPLANAR_LAYER_MAX,
+                fade_layers: NONPLANAR_LAYER_MAX,
+            },
+        ];
+        for np in valid {
+            let mut job = job_with(vec![
+                square(0.2, 0, PathKind::Outer),
+                square(0.4, 1, PathKind::Outer),
+            ]);
+            job.apply_nonplanar(np, &never)
+                .unwrap_or_else(|e| panic!("{np:?}: {e}"));
+            assert!(
+                job.paths
+                    .iter()
+                    .flat_map(|p| p.pts.iter())
+                    .all(|p| p.iter().all(|v| v.is_finite())),
+                "{np:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn texture_rejects_invalid_parameters_before_changing_paths() {
+        let base = texture(1.0, 10.0, 0.0, 0.0);
+        let mut cases: Vec<(Texture, &str, &str)> = Vec::new();
+        for mode in [TEXTURE_MODE_MAX + 1, u8::MAX] {
+            cases.push((Texture { mode, ..base }, "モード", "0〜2"));
+        }
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.1, 20.5] {
+            cases.push((
+                Texture {
+                    amplitude: bad,
+                    ..base
+                },
+                "振幅",
+                "0〜20",
+            ));
+        }
+        for bad in [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            0.0,
+            -1.0,
+            0.5,
+            200.5,
+        ] {
+            cases.push((
+                Texture {
+                    wavelength: bad,
+                    ..base
+                },
+                "波長",
+                "1〜200",
+            ));
+        }
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.1, 500.5] {
+            cases.push((
+                Texture {
+                    z_wavelength: bad,
+                    ..base
+                },
+                "縦の波長",
+                "0〜500",
+            ));
+        }
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -360.5, 360.5] {
+            cases.push((
+                Texture {
+                    twist_deg: bad,
+                    ..base
+                },
+                "ねじり",
+                "-360〜360",
+            ));
+        }
+        for (tx, label, range) in cases {
+            let mut job = job_with(vec![square(0.2, 0, PathKind::Outer)]);
+            let before = job.paths.clone();
+            let err = job.apply_texture(tx, &never).unwrap_err();
+            assert!(err.contains(label), "{tx:?}: {err}");
+            assert!(err.contains(range), "{tx:?}: {err}");
+            assert_eq!(job.paths, before, "{tx:?}");
+        }
+        // Valid boundaries are accepted and keep every coordinate finite.
+        let valid = [
+            Texture {
+                mode: 0,
+                amplitude: 0.0,
+                wavelength: 1.0,
+                z_wavelength: 0.0,
+                twist_deg: -360.0,
+            },
+            Texture {
+                mode: 1,
+                amplitude: 20.0,
+                wavelength: 1.0,
+                z_wavelength: 500.0,
+                twist_deg: 0.0,
+            },
+            Texture {
+                mode: 0,
+                amplitude: 0.0,
+                wavelength: 200.0,
+                z_wavelength: 0.0,
+                twist_deg: 360.0,
+            },
+            Texture {
+                mode: TEXTURE_MODE_MAX,
+                amplitude: 20.0,
+                wavelength: 200.0,
+                z_wavelength: 500.0,
+                twist_deg: 360.0,
+            },
+        ];
+        for tx in valid {
+            let mut job = job_with(vec![square(0.2, 0, PathKind::Outer)]);
+            job.apply_texture(tx, &never)
+                .unwrap_or_else(|e| panic!("{tx:?}: {e}"));
+            assert!(
+                job.paths
+                    .iter()
+                    .flat_map(|p| p.pts.iter())
+                    .all(|p| p.iter().all(|v| v.is_finite())),
+                "{tx:?}"
+            );
+        }
     }
 
     #[test]
