@@ -1630,7 +1630,11 @@ impl NodesApp {
             self.block_for_oversized_drafts(ctx, DraftIntent::Departure(action));
             return;
         }
-        if self.block_for_changed_drafts(ctx, DraftIntent::Departure(action)) {
+        // Gate on the draft predicate first, like the oversized case above, so
+        // `action` is only moved into the modal that keeps it; a clean
+        // departure still owns the action for the confirm/perform below.
+        if self.has_changed_script_drafts(ctx) {
+            self.block_for_changed_drafts(ctx, DraftIntent::Departure(action));
             return;
         }
         // Menus, commands and drops can request departure before finish().
