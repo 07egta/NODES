@@ -225,15 +225,26 @@ pub fn decode_project(bytes: &[u8]) -> Result<Project, String> {
     let mut project: Project = match serde_json::from_slice::<Project>(bytes) {
         Ok(project) => project,
         Err(error) => {
-            let header: Header = match serde_json::from_slice::<Header>(bytes) {
-                Ok(header) => header,
-                Err(_) => return Err(parse_error(error)),
-            };
-            check_schema_version(header.schema_version)?;
+            if let Ok(header) = serde_json::from_slice::<Header>(bytes) {
+                // A future schema keeps its version error even when the
+                // document also carries duplicate members.
+                check_schema_version(header.schema_version)?;
+            }
+            // Reject ambiguous duplicate object members (for example inside raw
+            // baked values or CAD metadata maps) with the shared syntax
+            // diagnosis; non-duplicate syntax errors keep the parse error.
+            unique_json::reject_duplicates(bytes, || {
+                serde_json::from_slice::<Project>(bytes).map_err(parse_error)
+            })?;
             return Err(parse_error(error));
         }
     };
     check_schema_version(project.schema_version)?;
+    // Reject ambiguous duplicate object members instead of silently keeping the
+    // last one. Non-duplicate syntax errors fall through to the parse error.
+    unique_json::reject_duplicates(bytes, || {
+        serde_json::from_slice::<Project>(bytes).map_err(parse_error)
+    })?;
     crate::compatibility::normalize_legacy_inputs(&mut project.graph)?;
     project.validate()?;
     Ok(project)

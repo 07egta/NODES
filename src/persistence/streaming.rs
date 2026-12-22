@@ -1,7 +1,7 @@
 //! Opt-in bounded file I/O. These APIs never return a partially decoded Project
 //! or turn a raw STL scan into an indexed Mesh.
 //!
-//! The budget limits file bytes and the explicit input buffer, NOT the allocator,
+//! The budget limits file bytes and explicit input buffers, NOT the allocator,
 //! decoded graph, serializer scratch, filesystem cache, or the existing 128 KiB
 //! atomic writer. Cancel/progress callbacks must be nonblocking and not panic.
 //! Cancellation is cooperative; an OS read, flush, sync or rename can block.
@@ -13,7 +13,7 @@ use super::{
 use serde::Deserialize;
 use std::cell::Cell;
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::time::SystemTime;
 
@@ -171,32 +171,57 @@ impl Read for ExactReader<'_> {
     }
 }
 
-fn decode_from_file<T: serde::de::DeserializeOwned>(
+fn read_project_source(
     file: &mut File,
     stamp: SourceStamp,
     budget: IoBudget,
     phase: Phase,
     cancel: &dyn Fn() -> bool,
     progress: &dyn Fn(Progress),
-) -> Result<T, serde_json::Error> {
+) -> io::Result<Vec<u8>> {
     notify(progress, phase, 0, Some(stamp.len));
-    serde_json::from_reader(BufReader::with_capacity(
-        budget.chunk_bytes,
-        ExactReader {
-            inner: file,
-            expected: stamp.len,
-            seen: 0,
-            phase,
-            cancel,
-            progress,
-        },
-    ))
+    let expected = usize::try_from(stamp.len)
+        .map_err(|_| io::Error::other("ファイルが I/O 上限を超えています。"))?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(expected)
+        .map_err(io::Error::other)?;
+    bytes.resize(expected, 0);
+    let mut reader = ExactReader {
+        inner: file,
+        expected: stamp.len,
+        seen: 0,
+        phase,
+        cancel,
+        progress,
+    };
+    let mut filled = 0usize;
+    while filled < expected {
+        let end = filled + budget.chunk_bytes.min(expected - filled);
+        let n = reader.read(&mut bytes[filled..end])?;
+        if n == 0 {
+            return Err(io::Error::other(
+                "読み込み中にファイルの長さが変わりました。",
+            ));
+        }
+        filled += n;
+    }
+    // ExactReader permits one sentinel byte so growth after the last chunk is
+    // rejected instead of being silently truncated at the observed length.
+    let mut sentinel = [0u8; 1];
+    if reader.read(&mut sentinel)? != 0 {
+        return Err(io::Error::other(
+            "読み込み中にファイルの長さが変わりました。",
+        ));
+    }
+    Ok(bytes)
 }
 
-/// Read ordinary v1 .morph without retaining the complete JSON byte vector.
-/// Keep the same primary decode, future-version fallback, normalization and
-/// validation as decode_project. A full Project is still allocated; no partial
-/// graph is exposed. The caller must only replace its active project on Ok.
+/// Read ordinary v1 .morph bytes once with bounded per-chunk progress, then
+/// apply the same duplicate-member guard, primary decode, future-version
+/// fallback, normalization and validation as decode_project from that source
+/// buffer. A full Project is allocated; no partial graph is exposed. The caller
+/// must only replace its active project on Ok.
 pub fn load_project(
     path: &Path,
     budget: IoBudget,
@@ -207,46 +232,51 @@ pub fn load_project(
     check_cancel(cancel).map_err(io_error)?;
     let (mut file, stamp) =
         SourceStamp::open(path, budget.project_cap() as u64).map_err(io_error)?;
-    #[derive(Deserialize)]
-    struct Header {
-        schema_version: u32,
-    }
-    let mut project = match decode_from_file::<Project>(
+    let bytes = read_project_source(
         &mut file,
         stamp,
         budget,
         Phase::ReadingProject,
         cancel,
         progress,
-    ) {
-        Ok(project) => project,
+    )
+    .map_err(io_error)?;
+    check_cancel(cancel).map_err(io_error)?;
+    stamp.verify(&file).map_err(io_error)?;
+    #[derive(Deserialize)]
+    struct Header {
+        schema_version: u32,
+    }
+    // Same duplicate-member guard and typed explanation as the ordinary v1
+    // decoder. Any other syntax error falls through to the decode/version path.
+    let mut project = match serde_json::from_slice::<Project>(&bytes) {
+        Ok(project) => {
+            check_schema_version(project.schema_version)?;
+            super::unique_json::reject_duplicates(&bytes, || {
+                serde_json::from_slice::<Project>(&bytes).map_err(parse_error)
+            })?;
+            project
+        }
         Err(error) => {
+            notify(progress, Phase::RetryingHeader, 0, Some(stamp.len));
+            check_cancel(cancel).map_err(io_error)?;
+            let header = serde_json::from_slice::<Header>(&bytes);
+            notify(progress, Phase::RetryingHeader, stamp.len, Some(stamp.len));
             check_cancel(cancel).map_err(io_error)?;
             stamp.verify(&file).map_err(io_error)?;
-            if error.is_io() {
-                return Err(parse_error(error));
+            if let Ok(header) = header {
+                // A future schema keeps its version error even when the
+                // document also carries duplicate members.
+                check_schema_version(header.schema_version)?;
             }
-            file.seek(SeekFrom::Start(0)).map_err(io_error)?;
-            let header = decode_from_file::<Header>(
-                &mut file,
-                stamp,
-                budget,
-                Phase::RetryingHeader,
-                cancel,
-                progress,
-            );
-            check_cancel(cancel).map_err(io_error)?;
-            stamp.verify(&file).map_err(io_error)?;
-            match header {
-                Ok(header) => check_schema_version(header.schema_version)?,
-                Err(e) if e.is_io() => return Err(parse_error(e)),
-                Err(_) => {}
-            }
+            super::unique_json::reject_duplicates(&bytes, || {
+                serde_json::from_slice::<Project>(&bytes).map_err(parse_error)
+            })?;
             return Err(parse_error(error));
         }
     };
+    check_cancel(cancel).map_err(io_error)?;
     stamp.verify(&file).map_err(io_error)?;
-    check_schema_version(project.schema_version)?;
     notify(
         progress,
         Phase::ValidatingProject,
