@@ -182,6 +182,7 @@ struct NodeFilter {
     applied: String,
     composing: bool,
     ignore_held_enter: bool,
+    block_target_until_primary_release: bool,
 }
 
 impl NodeFilter {
@@ -237,10 +238,26 @@ struct Editor {
 #[derive(Default)]
 struct CloseState {
     opened: Vec<Wire>,
-    tagged_copy: Option<Vec<Wire>>,
+    tagged_copy: Option<TaggedCopy>,
+    verifying: Option<CopyCloseCheck>,
+    retired_check: Option<mpsc::Receiver<bool>>,
+    copy_not_verified: bool,
     confirming: bool,
-    discarding: bool,
+    closing: bool,
 }
+
+struct TaggedCopy {
+    path: PathBuf,
+    wires: Vec<Wire>,
+    fingerprint: copy::Fingerprint,
+}
+
+struct CopyCloseCheck {
+    ready: mpsc::Receiver<bool>,
+    deadline: Instant,
+}
+
+const COPY_CLOSE_CHECK_LIMIT: Duration = Duration::from_secs(2);
 
 fn windows_reserved_copy_filename(name: &str) -> bool {
     if name.contains(['<', '>', '"', '|', '?', '*']) || name.chars().any(|c| c <= '\u{1f}') {
@@ -303,13 +320,118 @@ impl Editor {
     /// Native close takes precedence over editor events in the same input pass.
     fn close_frame(&mut self, ctx: &egui::Context) -> bool {
         let requested = ctx.input(|input| input.viewport().close_requested());
-        if self.close.discarding {
+        if self.close.closing {
             return true;
         }
-        if requested && !self.close.confirming {
-            let current = Self::canonical_wires(self.session.document());
-            if current == self.close.opened || self.close.tagged_copy.as_ref() == Some(&current) {
+        if self
+            .close
+            .retired_check
+            .as_ref()
+            .is_some_and(|ready| !matches!(ready.try_recv(), Err(mpsc::TryRecvError::Empty)))
+        {
+            self.close.retired_check = None;
+        }
+        let mut failed_check = false;
+        if let Some(check) = &self.close.verifying {
+            if requested {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
+            let (back, held) = egui::Modal::new(egui::Id::new("typed-port-check-saved-copy"))
+                .show(ctx, |ui| {
+                    ui.heading("保存した配線コピーを確認中");
+                    ui.spinner();
+                    let back = ui.button("確認を中止して編集に戻る");
+                    (back.clicked(), back.is_pointer_button_down_on())
+                })
+                .inner;
+            // A user can cancel even when the worker has just finished.
+            // Defer committing Close during an in-progress Back click.
+            let escape = ctx.input(|input| {
+                !input
+                    .events
+                    .iter()
+                    .any(|event| matches!(event, egui::Event::Ime(_)))
+                    && input.events.iter().any(|event| {
+                        matches!(event,
+                        egui::Event::Key { key: egui::Key::Escape, pressed: true,
+                            repeat: false, modifiers, .. } if *modifiers == egui::Modifiers::NONE)
+                    })
+            });
+            if back || escape {
+                self.close.retired_check = self.close.verifying.take().map(|check| check.ready);
+                ctx.request_repaint();
                 return true;
+            }
+            if held {
+                return true;
+            }
+            match check.ready.try_recv() {
+                Ok(true) if Instant::now() <= check.deadline => {
+                    self.close.verifying = None;
+                    self.close.closing = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    return true;
+                }
+                Err(mpsc::TryRecvError::Empty) if Instant::now() < check.deadline => {
+                    // Do not permit edits while a close check owns this frame.
+                    // The OS may not interrupt a slow share read, so wait only
+                    // on this finite UI-side deadline, never join the worker.
+                    ctx.request_repaint_after(
+                        check.deadline.saturating_duration_since(Instant::now()),
+                    );
+                    return true;
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    // The OS may leave the checked path blocked. Retire that
+                    // attempt and never start a second reader while it drains.
+                    self.close.retired_check = self.close.verifying.take().map(|check| check.ready);
+                    failed_check = true;
+                }
+                Ok(_) | Err(mpsc::TryRecvError::Disconnected) => {
+                    self.close.verifying = None;
+                    failed_check = true;
+                }
+            }
+        }
+        if (requested || failed_check) && !self.close.confirming {
+            let current = Self::canonical_wires(self.session.document());
+            if current == self.close.opened {
+                return true;
+            }
+            if !failed_check
+                && self.close.retired_check.is_none()
+                && let Some(saved) = &self.close.tagged_copy
+                && saved.wires == current
+            {
+                let (tx, ready) = mpsc::channel();
+                let path = saved.path.clone();
+                let fingerprint = saved.fingerprint;
+                let context = ctx.clone();
+                if std::thread::Builder::new()
+                    .name("nodes-port-copy-check".into())
+                    .spawn(move || {
+                        if tx.send(fingerprint.still_matches(&path)).is_ok() {
+                            context.request_repaint();
+                        }
+                    })
+                    .is_ok()
+                {
+                    let deadline = Instant::now() + COPY_CLOSE_CHECK_LIMIT;
+                    self.close.verifying = Some(CopyCloseCheck { ready, deadline });
+                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                    ctx.request_repaint();
+                    return true;
+                }
+                failed_check = true;
+            }
+            self.close.copy_not_verified = failed_check;
+            if failed_check {
+                // A timed-out thread can no longer close this window. Do not
+                // start an unbounded series of checks for that same receipt.
+                self.close.tagged_copy = None;
+                self.notice =
+                    "保存した配線コピーを確認できませんでした。別の名前で保存し直してください。"
+                        .into();
             }
             self.close.confirming = true;
             // A text edit is not shown behind a modal. Reset only uncommitted
@@ -360,7 +482,7 @@ impl Editor {
                     key: egui::Key::Enter | egui::Key::Space, pressed: true, repeat, ..
                 } if *repeat || navigation || escape)
             });
-            (escape, requested || ime || activation)
+            (escape, requested || failed_check || ime || activation)
         });
         if block_actions {
             // Disabled widgets surrender egui focus. Filter only activation
@@ -380,6 +502,9 @@ impl Editor {
         }
         let modal = egui::Modal::new(egui::Id::new("typed-port-unsaved-close")).show(ctx, |ui| {
             ui.heading("未保存の配線があります");
+            if self.close.copy_not_verified {
+                ui.label("前回の試験形式のコピーを確認できませんでした。");
+            }
             ui.label("直接配線を残すには、編集に戻って試験形式のコピーを保存してください。通常形式のコピーでは直接配線を開き直せません。");
             if self.pending.is_some() {
                 ui.label("出力を選択中です。編集に戻り、接続先を選ぶか「選択を取り消す」を押してから保存してください。");
@@ -395,7 +520,7 @@ impl Editor {
             let (keep, discard) = modal.inner;
             if discard {
                 self.close.confirming = false;
-                self.close.discarding = true;
+                self.close.closing = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             } else if keep || (escape && modal.is_top_modal && !modal.any_popup_open) {
                 self.close.confirming = false;
@@ -430,21 +555,26 @@ impl Editor {
         let destination = self.source.with_file_name(name);
         let (result, completion) = match format {
             CopyFormat::Typed => (
-                copy::publish_copy(self.session.document(), &destination, |_| Ok(())),
+                copy::publish_copy(self.session.document(), &destination, |_| Ok(())).map(Some),
                 "試験形式でコピーを保存しました",
             ),
             CopyFormat::Normal => (
-                copy::publish_normal_copy(self.session.document(), &destination, |_| Ok(())),
+                copy::publish_normal_copy(self.session.document(), &destination, |_| Ok(()))
+                    .map(|()| None),
                 "通常形式でコピーを保存しました",
             ),
         };
         match result {
-            Ok(()) => {
+            Ok(fingerprint) => {
                 self.notice = format!("{completion}: {name}");
-                self.last_copy = Some(destination);
-                if matches!(format, CopyFormat::Typed) {
-                    self.close.tagged_copy = Some(Self::canonical_wires(self.session.document()));
+                if let Some(fingerprint) = fingerprint {
+                    self.close.tagged_copy = Some(TaggedCopy {
+                        path: destination.clone(),
+                        wires: Self::canonical_wires(self.session.document()),
+                        fingerprint,
+                    });
                 }
+                self.last_copy = Some(destination);
             }
             Err(copy::CopyError::Encode(detail)) if matches!(format, CopyFormat::Normal) => {
                 self.notice = normal_copy_encode_notice(self.session.document(), &detail);
@@ -519,7 +649,7 @@ impl Editor {
             return;
         }
         // An authored name can be hundreds of bytes. Keep the result visible
-        // without letting it consume the viewport or discarding its detail.
+        // without letting it consume the viewport or closing its detail.
         ui.add(egui::Label::new(&self.notice).truncate());
         egui::CollapsingHeader::new("操作結果の詳細")
             .id_salt("typed-port-copy-notice")
@@ -679,9 +809,95 @@ impl Editor {
         }
     }
 
+    fn arm_input_move(&mut self, to: NodeId, key: &str, from: PortRef) {
+        match self.session.begin_input_wire_move(to, key, from) {
+            Ok(gesture) => self.pending = Some((from, gesture)),
+            Err(error) => self.notice = format!("配線を移動できません。{error}"),
+        }
+    }
+
+    fn input_move_menu(
+        &mut self,
+        row: &egui::Response,
+        to: NodeId,
+        key: &str,
+        from: PortRef,
+        repeat_activation: bool,
+    ) {
+        // Caption labels do not consistently acquire keyboard focus on a
+        // pointer release. This row is an explicit keyboard target: give
+        // it focus on its own primary click, without mutating the document.
+        let hit = row.interact_rect;
+        let visible = hit.width() >= 6. && hit.height() >= 6.;
+        if visible && row.clicked_by(egui::PointerButton::Primary) {
+            row.request_focus();
+        }
+        #[cfg(test)]
+        row.ctx.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::new(("typed-move-test-caption", to, key)),
+                (row.id, visible, row.rect, row.interact_rect),
+            );
+        });
+        let can_start_by_key = self.pending.is_none()
+            && !self.node_filter.composing
+            && self.copy_ime.checkpoint.is_none()
+            && row.has_focus()
+            && visible
+            && !egui::Popup::is_any_open(&row.ctx)
+            && !repeat_activation
+            && row.ctx.input_mut(|input| {
+                let competing_input = input.events.iter().any(|event| matches!(event,
+                    egui::Event::Ime(_) | egui::Event::Key { key: egui::Key::Tab | egui::Key::Escape, pressed: true, .. } | egui::Event::PointerButton { .. }
+                ));
+                if competing_input || !input.focused {
+                    return false;
+                }
+                let press = input.events.iter().position(|event| matches!(
+                    event, egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat: false, modifiers, .. }
+                    if *modifiers == egui::Modifiers::NONE
+                ));
+                press.is_some_and(|idx| { input.events.remove(idx); true })
+            });
+        if can_start_by_key {
+            self.arm_input_move(to, key, from);
+            return;
+        }
+        let intent_id = row.id.with("move-wire-intent");
+        if row.secondary_clicked() {
+            row.ctx.data_mut(|data| {
+                data.insert_temp(intent_id, (from, self.session.lease()));
+            });
+        }
+        row.context_menu(|ui| {
+            let intent = ui
+                .ctx()
+                .data(|data| data.get_temp::<(PortRef, PortEditLease)>(intent_id));
+            let enabled = self.pending.is_none()
+                && intent.as_ref().is_some_and(|(endpoint, lease)| {
+                    *endpoint == from && self.session.lease_is_current(lease)
+                });
+            let action = ui.add_enabled(enabled, egui::Button::new("この配線を移動"));
+            if action.clicked()
+                && (!repeat_activation || action.clicked_by(egui::PointerButton::Primary))
+            {
+                self.arm_input_move(to, key, from);
+                ui.close();
+            }
+        });
+        if !row.context_menu_opened() {
+            row.ctx
+                .data_mut(|data| data.remove::<(PortRef, PortEditLease)>(intent_id));
+        }
+    }
+
     fn target(&mut self, to: NodeId, key: &str, name: &str, replacing: bool) {
-        if let Some((_, gesture)) = self.pending.take() {
-            self.notice = match self.session.finish_wire(gesture, to, key) {
+        if let Some((from, gesture)) = self.pending.take() {
+            let moved = gesture.is_move();
+            let (result, retry) = self.session.finish_wire_with_retry(gesture, to, key);
+            self.pending = retry.map(|gesture| (from, gesture));
+            self.notice = match result {
+                Ok(true) if moved => format!("配線を移動しました: #{to} / {name}"),
                 Ok(true) if replacing => format!("配線を差し替えました: #{to} / {name}"),
                 Ok(true) => format!("配線しました: #{to} / {name}"),
                 Ok(false) => "配線はすでに同じです。".into(),
@@ -706,25 +922,79 @@ impl eframe::App for Editor {
         if self.close_frame(ctx) {
             return;
         }
-        let repeat_enter = ctx.input(|input| {
-            input.events.iter().any(|event| {
-                matches!(
-                    event,
-                    egui::Event::Key {
-                        key: egui::Key::Enter,
-                        pressed: true,
-                        repeat: true,
-                        ..
-                    }
-                )
-            })
+        let (fresh_activation, repeat_activation) = ctx.input(|input| {
+            let mut repeated = false;
+            let mut fresh = false;
+            for event in &input.events {
+                if let egui::Event::Key {
+                    key: egui::Key::Enter | egui::Key::Space,
+                    pressed: true,
+                    repeat,
+                    ..
+                } = event
+                {
+                    repeated |= *repeat;
+                    fresh |= !*repeat;
+                }
+            }
+            (fresh, repeated && !fresh)
         });
         let wire_click = |response: &egui::Response| {
-            response.clicked()
-                && (!repeat_enter || response.clicked_by(egui::PointerButton::Primary))
+            if !response.clicked() {
+                return false;
+            }
+            if response.clicked_by(egui::PointerButton::Primary) {
+                return true;
+            }
+            if repeat_activation {
+                return false;
+            }
+            // egui can synthesize a primary click for keyboard focus even when
+            // the button is entirely clipped. Reveal it before editing the wire.
+            if !response.interact_rect.is_positive() {
+                if fresh_activation {
+                    // A hidden keyboard activation takes precedence over the
+                    // remaining smooth wheel movement for this frame.
+                    response
+                        .ctx
+                        .input_mut(|input| input.smooth_scroll_delta.y = 0.);
+                }
+                response.scroll_to_me_animation(
+                    Some(egui::Align::Center),
+                    egui::style::ScrollAnimation::none(),
+                );
+                response.ctx.request_repaint();
+                return false;
+            }
+            true
         };
         let filename_id = egui::Id::new("typed-port-copy-name");
         let filter_id = egui::Id::new("typed-port-node-filter");
+        let filter_owns_ime = ctx
+            .memory(|memory| memory.has_focus(filter_id) || memory.had_focus_last_frame(filter_id));
+        let (primary_pressed, primary_down, filter_ime_event) = ctx.input(|input| {
+            let primary = egui::PointerButton::Primary;
+            let filter_ime_event = filter_owns_ime
+                && input.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        egui::Event::Ime(egui::ImeEvent::Preedit(_) | egui::ImeEvent::Commit(_))
+                    )
+                });
+            (
+                input.pointer.button_pressed(primary),
+                input.pointer.button_down(primary),
+                filter_ime_event,
+            )
+        });
+        // Search may keep old destinations visible during preedit. Reject an
+        // input click that started on those rows, even if focus/IME clears on
+        // release. A new gesture after composition can use the committed query.
+        let block_target_pointer = self.node_filter.block_target_until_primary_release
+            || (self.pending.is_some()
+                && primary_pressed
+                && (self.node_filter.composing || filter_ime_event));
+        self.node_filter.block_target_until_primary_release = block_target_pointer && primary_down;
         let focus_query = !self.node_filter.composing
             && self.copy_ime.checkpoint.is_none()
             && ctx.input_mut(|input| {
@@ -770,10 +1040,26 @@ impl eframe::App for Editor {
                 input.key_down(egui::Key::Enter)
             });
         }
-        let cancel = escape_without_ime(ctx);
-        if cancel
+        let cancel = escape_without_ime(ctx); // Preserve context-menu dismissal.
+        let fresh_wire_cancel = ctx.input(|input| {
+            input.events.iter().any(|event| {
+                matches!(event, egui::Event::Key {
+                    key: egui::Key::Escape, pressed: true, repeat: false, modifiers, ..
+                } if *modifiers == egui::Modifiers::NONE)
+            }) && !input
+                .events
+                .iter()
+                .any(|event| matches!(event, egui::Event::Ime(_)))
+        });
+        if fresh_wire_cancel
             && !self.node_filter.composing
-            && !ctx.memory(|m| m.has_focus(filename_id) || m.has_focus(filter_id))
+            && self.copy_ime.checkpoint.is_none()
+            && !ctx.memory(|memory| {
+                // egui may surrender text focus at the start of the Escape frame.
+                [filename_id, filter_id]
+                    .into_iter()
+                    .any(|id| memory.has_focus(id) || memory.had_focus_last_frame(id))
+            })
         {
             self.pending = None;
         }
@@ -787,7 +1073,7 @@ impl eframe::App for Editor {
             .map(|node| (node.id, node.kind))
             .collect();
         egui::CentralPanel::default().show(ctx, |ui| {
-            let filter_changed = ui.horizontal_wrapped(|ui| {
+            let mut filter_changed = ui.horizontal_wrapped(|ui| {
                 ui.heading("複数出力の配線（試験版）");
                 self.node_filter.show(ui, filter_id)
             }).inner;
@@ -802,8 +1088,13 @@ impl eframe::App for Editor {
                 if ui.add_enabled(self.pending.is_some(), egui::Button::new("選択を取り消す")).clicked() {
                     self.pending = None;
                 }
-                if let Some((selected, _)) = self.pending.as_ref() {
-                    ui.label(format!("選択中: {}", source_caption(&source_kinds, *selected)));
+                if let Some((selected, gesture)) = self.pending.as_ref() {
+                    let caption = source_caption(&source_kinds, *selected);
+                    if gesture.is_move() {
+                        ui.label(format!("移動中: {caption}。空いている入力を選んでください。"));
+                    } else {
+                        ui.label(format!("選択中: {caption}"));
+                    }
                 }
             });
             if ui.available_width() < 580. {
@@ -845,6 +1136,9 @@ impl eframe::App for Editor {
             const BOX: &[(&str, &str)] = &[("width", "幅"), ("depth", "奥行き"), ("height", "高さ")];
             const CYLINDER: &[(&str, &str)] = &[("radius", "半径"), ("height", "高さ")];
             const SPHERE: &[(&str, &str)] = &[("radius", "半径")];
+            const REROUTE: &[(&str, &str)] = &[("value", "値")];
+            let moving = self.pending.as_ref().is_some_and(|(_, gesture)| gesture.is_move());
+            let wired_targets: HashSet<_> = self.session.document().wires.iter().map(|wire| wire.to).collect();
             let targets: Vec<_> = model
                 .nodes
                 .iter()
@@ -854,23 +1148,36 @@ impl eframe::App for Editor {
                     NodeKind::ExactBox => Some((n.id, node_caption(n, "直方体"), BOX)),
                     NodeKind::ExactCylinder => Some((n.id, node_caption(n, "円柱"), CYLINDER)),
                     NodeKind::ExactSphere => Some((n.id, node_caption(n, "厳密球"), SPHERE)),
+                    NodeKind::Reroute if moving || wired_targets.contains(&n.id) => {
+                        Some((n.id, node_caption(n, "中継"), REROUTE))
+                    }
                     _ => None,
                 })
                 .take(SHOWN_LIMIT)
                 .collect();
 
-            if self.pending.is_some() && !query.is_empty() && targets.is_empty() {
-                ui.label("絞り込みで接続先が見つかりません。選択中の出力はそのままです。");
+            let empty_target_missing = moving && !targets.iter().any(|(id, _, inputs)| {
+                inputs.iter().any(|(key, _)| self.input_source(*id, key).is_none())
+            });
+            if self.pending.is_some() && !query.is_empty() && (targets.is_empty() || empty_target_missing) {
+                ui.label(if moving {
+                    "絞り込みで空いている接続先が見つかりません。移動中の配線はそのままです。"
+                } else {
+                    "絞り込みで接続先が見つかりません。選択中の出力はそのままです。"
+                });
                 let can_clear = !self.node_filter.composing
                     && !ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Ime(_))));
                 if ui.add_enabled(can_clear, egui::Button::new("接続先の絞り込みを解除")).clicked() {
                     self.node_filter.draft.clear();
                     self.node_filter.applied.clear();
+                    filter_changed = true;
                     ui.ctx().request_repaint();
                 }
             }
 
-            let mut scroll = egui::ScrollArea::vertical();
+            // An explicit key reveal must be applied before the next fresh
+            // key activation; ordinary wheel and search scroll stay animated.
+            let mut scroll = egui::ScrollArea::vertical().animated(!fresh_activation);
             if filter_changed {
                 scroll = scroll.vertical_scroll_offset(0.);
             }
@@ -894,7 +1201,10 @@ impl eframe::App for Editor {
                         for (port, axis) in AXES {
                             let endpoint = PortRef { node: id, port };
                             let selected = self.pending.as_ref().is_some_and(|(p, _)| *p == endpoint);
-                            let output = ui.push_id(("source", id, port), |ui| ui.add(egui::Button::new(format!("#{id} 出力 {axis}")).selected(selected))).inner;
+                            let output = ui.push_id(("source", id, port), |ui| {
+                                ui.add_enabled(!moving, egui::Button::new(format!("#{id} 出力 {axis}")).selected(selected))
+                            }).inner
+                              .on_disabled_hover_text("配線を移動中です。別の出力を選ぶには、先に移動を取り消してください。");
                             let output = output.on_hover_ui(|ui| {
                                 ui.label(crate::output_port_metadata::tooltip(kind, port));
                             });
@@ -924,7 +1234,8 @@ impl eframe::App for Editor {
                             // Fold only row breaks; input actions, captions and removal remain.
                             let old = self.input_source(id, key);
                             let selection = self.pending.as_ref().map(|(endpoint, _)| *endpoint);
-                            let replacing = matches!((old, selection), (Some(old), Some(next)) if old != next);
+                            let moving = self.pending.as_ref().is_some_and(|(_, gesture)| gesture.is_move());
+                            let replacing = !moving && matches!((old, selection), (Some(old), Some(next)) if old != next);
                             let action = if replacing {
                                 format!("#{id} {name}を差し替え")
                             } else if let (Some(old), Some(next)) = (old, selection)
@@ -935,9 +1246,11 @@ impl eframe::App for Editor {
                                 format!("#{id} 入力 {name}")
                             };
                             let input = ui.push_id(("target", id, key), |ui| {
-                                ui.add_enabled(selection.is_some(), egui::Button::new(action))
+                                ui.add_enabled(selection.is_some() && (!moving || old.is_none()), egui::Button::new(action))
                             }).inner;
-                            if wire_click(&input) {
+                            if !(block_target_pointer && input.clicked_by(egui::PointerButton::Primary))
+                                && wire_click(&input)
+                            {
                                 self.target(id, key, name, replacing);
                             }
                             if move_to_match && first_input.is_none() && input.enabled() {
@@ -945,14 +1258,17 @@ impl eframe::App for Editor {
                             }
 
                             if let Some(source) = self.input_source(id, key) {
-                                ui.label(format!("← {}", source_caption(&source_kinds, source)))
-                                    .on_hover_ui(|ui| {
+                                let caption = ui.push_id(("input-source", id, key), |ui| {
+                                    ui.add(egui::Label::new(format!("← {}", source_caption(&source_kinds, source))).selectable(false).sense(egui::Sense::click()))
+                                }).inner.on_hover_ui(|ui| {
+                                        ui.label("右クリック、またはフォーカスして Enter で配線を移動");
                                         if let Some(&kind) = source_kinds.get(&source.node) {
                                             ui.label(crate::output_port_metadata::tooltip(kind, source.port));
                                         } else {
                                             ui.label("出力元の宣言なし / Source declaration unavailable");
                                         }
                                     });
+                                self.input_move_menu(&caption, id, key, source, repeat_activation);
                                 let remove = ui.push_id(("disconnect", id, key), |ui|
                                     ui.add_enabled(self.pending.is_none(), egui::Button::new(format!("#{id} 入力 {name} の配線を外す")))
                                 ).inner;
@@ -966,7 +1282,9 @@ impl eframe::App for Editor {
                 ui.label("絞り込み後、出力元と接続先はそれぞれ最大256ノードまで表示します。");
                 // Focus only after both lists handle their events. A coincident
                 // key must not activate a control that did not yet have focus.
-                if let Some(next) = first_input.or(first_output) {
+                // During a move, an output is not an alternate destination.
+                // Leave search focused if nothing here can accept the wire.
+                if let Some(next) = first_input.or(if moving { None } else { first_output }) {
                     next.request_focus();
                     next.scroll_to_me(None);
                 }
@@ -1498,6 +1816,798 @@ mod tests {
         assert!(!e.session.can_undo());
         assert!(e.session.can_redo());
         assert!(e.pending.is_none());
+    }
+
+    #[test]
+    fn real_typed_editor_moves_dispatch_b_once_and_reopens_a_safe_copy() {
+        exercise_real_dispatch_wire_move(1060., false);
+    }
+
+    #[test]
+    fn narrow_typed_editor_preserves_named_wire_move_across_actual_search() {
+        exercise_real_dispatch_wire_move(320., true);
+    }
+
+    #[test]
+    fn actual_tab_to_caption_and_arrow_to_destination_move_only_the_named_wire() {
+        exercise_keyboard_move_with_optional_filter_miss(false, false, false, false, false, false);
+    }
+
+    #[test]
+    fn keyboard_filter_miss_does_not_replace_an_armed_move_with_another_output() {
+        exercise_keyboard_move_with_optional_filter_miss(true, false, false, false, false, false);
+    }
+
+    #[test]
+    fn keyboard_move_cycle_rejection_retains_the_arm_for_a_different_empty_input() {
+        exercise_keyboard_move_with_optional_filter_miss(false, true, false, false, false, false);
+    }
+
+    #[test]
+    fn clicking_other_output_does_not_change_the_armed_exact_move() {
+        exercise_keyboard_move_with_optional_filter_miss(false, false, true, false, false, false);
+    }
+
+    #[test]
+    fn clearing_deep_destination_filter_reveals_top_without_disarming_wire() {
+        exercise_keyboard_move_with_optional_filter_miss(false, false, false, true, false, false);
+    }
+
+    #[test]
+    fn hidden_focused_destination_must_be_revealed_before_enter_moves_a_wire() {
+        exercise_keyboard_move_with_optional_filter_miss(false, false, false, false, true, false);
+    }
+
+    #[test]
+    fn escape_leaves_destination_text_before_it_cancels_the_armed_wire() {
+        exercise_keyboard_move_with_optional_filter_miss(false, false, false, false, false, true);
+    }
+
+    fn exercise_keyboard_move_with_optional_filter_miss(
+        probe_filter_miss: bool,
+        probe_cycle: bool,
+        probe_mouse_output: bool,
+        probe_clear_scroll: bool,
+        probe_hidden_activation: bool,
+        probe_filter_escape: bool,
+    ) {
+        use nodes::multi_port::{DISPATCH_A_PORT, DISPATCH_B_PORT, Y_PORT};
+        let mut graph = Graph::default();
+        let dispatch = graph.add(NodeKind::SetDispatch, [0.; 2]).unwrap();
+        let point = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let old = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
+        let keep_a = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
+        let keep_y = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
+        let new = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
+        let cycle = probe_cycle.then(|| graph.add(NodeKind::Reroute, [0.; 2]).unwrap());
+        const SCROLL_FILTER: &str = "typed-scroll-witness";
+        if probe_clear_scroll {
+            graph.node_mut(point).unwrap().name = SCROLL_FILTER.into();
+            for _ in 0..28 {
+                let id = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+                graph.node_mut(id).unwrap().name = SCROLL_FILTER.into();
+            }
+        }
+        const DESTINATION_FILTER: &str = "typed-hidden-destination-witness";
+        if probe_hidden_activation {
+            graph.node_mut(new).unwrap().name = DESTINATION_FILTER.into();
+            for _ in 0..28 {
+                let id = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
+                graph.node_mut(id).unwrap().name = DESTINATION_FILTER.into();
+            }
+        }
+        let b = PortRef {
+            node: dispatch,
+            port: DISPATCH_B_PORT,
+        };
+        let mut doc = PortProject::from_legacy(Project::new("keyboard move", graph)).unwrap();
+        doc.connect(b, old, "value").unwrap();
+        doc.connect(
+            PortRef {
+                node: dispatch,
+                port: DISPATCH_A_PORT,
+            },
+            keep_a,
+            "value",
+        )
+        .unwrap();
+        doc.connect(
+            PortRef {
+                node: point,
+                port: Y_PORT,
+            },
+            keep_y,
+            "value",
+        )
+        .unwrap();
+        if let Some(cycle) = cycle {
+            doc.connect(PortRef::primary(cycle), dispatch, "list")
+                .unwrap();
+        }
+        assert_eq!(b.port, Y_PORT);
+        let before = doc.encode().unwrap();
+        let mut editor = Editor {
+            source: PathBuf::from("unchanged.morph"),
+            session: PortSession::open_tagged(&before).unwrap(),
+            pending: None,
+            filename: String::new(),
+            copy_ime: CopyIme::default(),
+            node_filter: NodeFilter::default(),
+            folded_nodes: HashSet::new(),
+            notice: String::new(),
+            last_copy: None,
+            close: CloseState::default(),
+        };
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+        let mut window = eframe::Frame::_new_kittest();
+        let mut draw = |editor: &mut Editor, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(
+                            if probe_clear_scroll || probe_hidden_activation {
+                                420.
+                            } else {
+                                320.
+                            },
+                            830.,
+                        ),
+                    )),
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |ctx| eframe::App::update(editor, ctx, &mut window),
+            )
+        };
+        let raw = |key, pressed, modifiers| egui::Event::Key {
+            key,
+            pressed,
+            physical_key: Some(key),
+            repeat: false,
+            modifiers,
+        };
+        let plain = egui::Modifiers::NONE;
+        let command = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        };
+        let tap = |draw: &mut dyn FnMut(&mut Editor, Vec<egui::Event>) -> egui::FullOutput,
+                   editor: &mut Editor,
+                   key,
+                   mods| {
+            let _ = draw(editor, vec![raw(key, true, mods)]);
+            draw(editor, vec![raw(key, false, mods)])
+        };
+        let filter = |draw: &mut dyn FnMut(&mut Editor, Vec<egui::Event>) -> egui::FullOutput,
+                      editor: &mut Editor,
+                      target| {
+            let _ = tap(draw, editor, egui::Key::F, command);
+            let _ = draw(
+                editor,
+                vec![
+                    raw(egui::Key::A, true, command),
+                    egui::Event::Text(format!("#{target}")),
+                    raw(egui::Key::A, false, command),
+                ],
+            );
+            assert_eq!(editor.node_filter.applied, format!("#{target}"));
+            assert!(ctx.memory(|m| m.has_focus(egui::Id::new("typed-port-node-filter"))));
+        };
+        let arm = |draw: &mut dyn FnMut(&mut Editor, Vec<egui::Event>) -> egui::FullOutput,
+                   editor: &mut Editor| {
+            filter(draw, editor, old);
+            let caption = ctx
+                .data(|d| {
+                    d.get_temp::<(egui::Id, bool, egui::Rect, egui::Rect)>(egui::Id::new((
+                        "typed-move-test-caption",
+                        old,
+                        "value",
+                    )))
+                })
+                .unwrap();
+            assert!(caption.1);
+            for _ in 0..24 {
+                if ctx.memory(|m| m.has_focus(caption.0)) {
+                    break;
+                }
+                let _ = tap(draw, editor, egui::Key::Tab, plain);
+            }
+            assert!(
+                ctx.memory(|m| m.has_focus(caption.0)),
+                "Tab never reached the source caption"
+            );
+            let _ = tap(draw, editor, egui::Key::Enter, plain);
+            assert!(
+                editor
+                    .pending
+                    .as_ref()
+                    .is_some_and(|(from, g)| *from == b && g.is_move())
+            );
+            assert_eq!(editor.session.encoded(), before);
+        };
+        let _ = draw(&mut editor, vec![]);
+        arm(&mut draw, &mut editor);
+        let _ = tap(&mut draw, &mut editor, egui::Key::Escape, plain);
+        assert!(editor.pending.is_none());
+        assert!(!editor.session.can_undo());
+        arm(&mut draw, &mut editor);
+        if probe_filter_escape {
+            filter(&mut draw, &mut editor, new);
+            let field = egui::Id::new("typed-port-node-filter");
+            let filtered_destination = format!("#{new}");
+            let lease = editor.session.lease();
+            let unchanged = |editor: &Editor| {
+                assert_eq!(editor.node_filter.applied, filtered_destination);
+                assert_eq!(editor.node_filter.draft, filtered_destination);
+                assert_eq!(editor.session.encoded(), before);
+                assert!(editor.session.lease_is_current(&lease));
+                assert!(!editor.session.can_undo() && !editor.session.can_redo());
+            };
+            let move_is_armed = |editor: &Editor| {
+                editor
+                    .pending
+                    .as_ref()
+                    .is_some_and(|(from, gesture)| *from == b && gesture.is_move())
+            };
+            assert!(ctx.memory(|memory| memory.has_focus(field)));
+            assert!(move_is_armed(&editor));
+            unchanged(&editor);
+
+            let _ = draw(&mut editor, vec![raw(egui::Key::Escape, true, plain)]);
+            assert!(ctx.input(|input| input.key_down(egui::Key::Escape)));
+            assert!(
+                !ctx.memory(|memory| memory.has_focus(field)),
+                "Escape must leave the actual filter field"
+            );
+            unchanged(&editor);
+            assert!(
+                move_is_armed(&editor),
+                "leaving the destination text canceled the armed Dispatch B move"
+            );
+
+            // Egui derives repeat from the still-held key, not the raw flag.
+            let _ = draw(&mut editor, vec![raw(egui::Key::Escape, true, plain)]);
+            unchanged(&editor);
+            assert!(
+                move_is_armed(&editor),
+                "held Escape canceled the armed move after the filter lost focus"
+            );
+            let _ = draw(&mut editor, vec![raw(egui::Key::Escape, false, plain)]);
+            assert!(!ctx.input(|input| input.key_down(egui::Key::Escape)));
+            unchanged(&editor);
+            assert!(move_is_armed(&editor));
+
+            let _ = tap(&mut draw, &mut editor, egui::Key::Escape, plain);
+            unchanged(&editor);
+            assert!(
+                editor.pending.is_none(),
+                "a later fresh Escape outside text must cancel the armed move"
+            );
+            return;
+        }
+        if probe_filter_miss {
+            for unavailable in [point, keep_a] {
+                filter(&mut draw, &mut editor, unavailable);
+                let layout = tap(&mut draw, &mut editor, egui::Key::ArrowDown, plain);
+                let still_in_search =
+                    ctx.memory(|m| m.has_focus(egui::Id::new("typed-port-node-filter")));
+                let _ = tap(&mut draw, &mut editor, egui::Key::Enter, plain);
+                assert!(
+                    editor
+                        .pending
+                        .as_ref()
+                        .is_some_and(|(from, gesture)| *from == b && gesture.is_move()),
+                    "destination filter miss replaced the armed Dispatch B move"
+                );
+                assert_eq!(editor.session.encoded(), before);
+                assert!(!editor.session.can_undo());
+                // Enter may dismiss a single-line field. ArrowDown must not focus an output first.
+                assert!(still_in_search);
+                let label =
+                    "絞り込みで空いている接続先が見つかりません。移動中の配線はそのままです。";
+                assert!(
+                    layout
+                        .shapes
+                        .iter()
+                        .any(|shape| find(&shape.shape, label).is_some()),
+                    "filter miss needs a visible explanation"
+                );
+            }
+        }
+        if probe_mouse_output {
+            filter(&mut draw, &mut editor, point);
+            let layout = draw(&mut editor, vec![]);
+            let text = format!("#{point} 出力 Y");
+            let pos = layout
+                .shapes
+                .iter()
+                .find_map(|shape| {
+                    find(&shape.shape, &text).filter(|&p| shape.clip_rect.contains(p))
+                })
+                .expect("Point.Y must be painted at the clicked point");
+            let pointer = |pressed| egui::Event::PointerButton {
+                pos,
+                pressed,
+                button: egui::PointerButton::Primary,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let _ = draw(&mut editor, vec![egui::Event::PointerMoved(pos)]);
+            let _ = draw(&mut editor, vec![pointer(true)]);
+            let _ = draw(&mut editor, vec![pointer(false)]);
+            assert!(
+                editor
+                    .pending
+                    .as_ref()
+                    .is_some_and(|(from, gesture)| *from == b && gesture.is_move()),
+                "a Point output click replaced the armed Dispatch B move"
+            );
+            assert_eq!(editor.session.encoded(), before);
+            assert!(!editor.session.can_undo());
+        }
+        if probe_clear_scroll {
+            let visible = |output: &egui::FullOutput, label: &str| {
+                output.shapes.iter().find_map(|shape| {
+                    find(&shape.shape, label).filter(|&p| shape.clip_rect.contains(p))
+                })
+            };
+            let _ = tap(&mut draw, &mut editor, egui::Key::F, command);
+            let _ = draw(
+                &mut editor,
+                vec![
+                    raw(egui::Key::A, true, command),
+                    egui::Event::Text(SCROLL_FILTER.into()),
+                    raw(egui::Key::A, false, command),
+                ],
+            );
+            assert_eq!(editor.node_filter.applied, SCROLL_FILTER);
+            let first = format!("#{point} 出力 X");
+            let clear = "接続先の絞り込みを解除";
+            let top = draw(&mut editor, vec![]);
+            assert!(
+                visible(&top, &first).is_some(),
+                "first filtered row was never visible"
+            );
+            assert!(visible(&top, clear).is_some());
+            let lease = editor.session.lease();
+            let _ = draw(
+                &mut editor,
+                vec![
+                    egui::Event::PointerMoved(egui::pos2(200., 670.)),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0., -680.),
+                        modifiers: plain,
+                    },
+                ],
+            );
+            for _ in 0..36 {
+                let _ = draw(&mut editor, vec![]);
+            }
+            let scrolled = draw(&mut editor, vec![]);
+            assert!(
+                visible(&scrolled, &first).is_none(),
+                "wheel never hid the initial filtered row"
+            );
+            let pos = visible(&scrolled, clear).expect("clear action outside the scrolled list");
+            let click = |pressed| egui::Event::PointerButton {
+                pos,
+                pressed,
+                button: egui::PointerButton::Primary,
+                modifiers: plain,
+            };
+            let _ = draw(
+                &mut editor,
+                vec![egui::Event::PointerMoved(pos), click(true)],
+            );
+            let _ = draw(&mut editor, vec![click(false)]);
+            let unfiltered = draw(&mut editor, vec![]);
+            assert!(editor.node_filter.draft.is_empty() && editor.node_filter.applied.is_empty());
+            assert!(
+                visible(&unfiltered, &first).is_some(),
+                "clearing the filter kept the old scroll offset"
+            );
+            assert!(
+                editor
+                    .pending
+                    .as_ref()
+                    .is_some_and(|(from, g)| *from == b && g.is_move())
+            );
+            assert!(editor.session.lease_is_current(&lease) && !editor.session.can_undo());
+            assert_eq!(editor.session.encoded(), before);
+        }
+        if let Some(cycle) = cycle {
+            filter(&mut draw, &mut editor, cycle);
+            let layout = tap(&mut draw, &mut editor, egui::Key::ArrowDown, plain);
+            let text = format!("#{cycle} 入力 値");
+            let pos = layout
+                .shapes
+                .iter()
+                .find_map(|shape| {
+                    find(&shape.shape, &text).filter(|&p| shape.clip_rect.contains(p))
+                })
+                .expect("the cyclic destination must actually be visible as an empty input");
+            assert!(
+                ctx.memory(|m| m.focused())
+                    .and_then(|id| ctx.read_response(id))
+                    .is_some_and(|r| r.enabled() && r.interact_rect.contains(pos))
+            );
+            let _ = tap(&mut draw, &mut editor, egui::Key::Enter, plain);
+            assert!(
+                editor.notice.contains("cycle"),
+                "destination must actually reject a cycle: {}",
+                editor.notice
+            );
+            assert_eq!(editor.session.encoded(), before);
+            assert!(!editor.session.can_undo());
+            assert!(
+                editor
+                    .pending
+                    .as_ref()
+                    .is_some_and(|(from, gesture)| *from == b && gesture.is_move()),
+                "the cyclic destination disarmed an otherwise valid named wire move"
+            );
+        }
+        if probe_hidden_activation {
+            let _ = tap(&mut draw, &mut editor, egui::Key::F, command);
+            let _ = draw(
+                &mut editor,
+                vec![
+                    raw(egui::Key::A, true, command),
+                    egui::Event::Text(DESTINATION_FILTER.into()),
+                    raw(egui::Key::A, false, command),
+                ],
+            );
+            assert_eq!(editor.node_filter.applied, DESTINATION_FILTER);
+            assert!(ctx.memory(|m| m.has_focus(egui::Id::new("typed-port-node-filter"))));
+        } else {
+            filter(&mut draw, &mut editor, new);
+        }
+        let layout = tap(&mut draw, &mut editor, egui::Key::ArrowDown, plain);
+        let text = format!("#{new} 入力 値");
+        let pos = layout
+            .shapes
+            .iter()
+            .find_map(|shape| find(&shape.shape, &text).filter(|&p| shape.clip_rect.contains(p)))
+            .expect("destination must be visible with ArrowDown");
+        assert!(
+            ctx.memory(|m| m.focused())
+                .and_then(|id| ctx.read_response(id))
+                .is_some_and(|r| r.enabled() && r.interact_rect.contains(pos)),
+            "ArrowDown must focus the exact empty destination"
+        );
+        if probe_hidden_activation {
+            let focused = ctx.memory(|m| m.focused()).unwrap();
+            let lease = editor.session.lease();
+            let unchanged = |editor: &Editor| {
+                assert_eq!(
+                    editor.session.encoded(),
+                    before,
+                    "hidden destination changed the wire"
+                );
+                assert!(editor.session.lease_is_current(&lease) && !editor.session.can_undo());
+                assert!(
+                    editor
+                        .pending
+                        .as_ref()
+                        .is_some_and(|(from, gesture)| *from == b && gesture.is_move())
+                );
+            };
+            let row_rendered = |output: &egui::FullOutput| {
+                output.shapes.iter().any(|shape| {
+                    find(&shape.shape, &text).is_some_and(|p| shape.clip_rect.contains(p))
+                })
+            };
+            let _ = draw(
+                &mut editor,
+                vec![
+                    egui::Event::PointerMoved(egui::pos2(200., 670.)),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0., -680.),
+                        modifiers: plain,
+                    },
+                ],
+            );
+            for _ in 0..36 {
+                let _ = draw(&mut editor, vec![]);
+            }
+            let hidden = draw(&mut editor, vec![]);
+            assert!(
+                !row_rendered(&hidden),
+                "wheel never hid the focused destination"
+            );
+            assert!(ctx.memory(|m| m.has_focus(focused)));
+            assert!(
+                ctx.read_response(focused).is_some_and(
+                    |response| response.enabled() && !response.interact_rect.is_positive()
+                ),
+                "the exact focused destination must have no interactive area"
+            );
+            unchanged(&editor);
+            let _ = draw(&mut editor, vec![raw(egui::Key::Enter, true, plain)]);
+            unchanged(&editor);
+            let revealed = draw(&mut editor, vec![]);
+            assert!(
+                row_rendered(&revealed),
+                "first Enter did not reveal the exact destination"
+            );
+            assert!(ctx.memory(|m| m.has_focus(focused)));
+            let _ = draw(&mut editor, vec![raw(egui::Key::Enter, true, plain)]);
+            unchanged(&editor);
+            let _ = draw(&mut editor, vec![raw(egui::Key::Enter, false, plain)]);
+        }
+        let _ = tap(&mut draw, &mut editor, egui::Key::Enter, plain);
+        assert!(editor.pending.is_none());
+        let mut expected = doc.wires.clone();
+        expected[0].to = new;
+        assert_eq!(editor.session.document().wires, expected);
+        assert!(editor.session.can_undo());
+        if probe_cycle || probe_mouse_output || probe_clear_scroll || probe_hidden_activation {
+            assert!(editor.session.undo().unwrap());
+            assert_eq!(editor.session.encoded(), before);
+            assert!(!editor.session.can_undo());
+        }
+    }
+
+    fn exercise_real_dispatch_wire_move(width: f32, filter_needed: bool) {
+        use nodes::multi_port::{DISPATCH_A_PORT, DISPATCH_B_PORT, Y_PORT};
+
+        let dir = std::env::temp_dir().join(format!(
+            "nodes-wire-move-window-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&dir).unwrap();
+        struct Guard(PathBuf);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Guard(dir);
+        let origin = dir.0.join("元の配線.morph");
+        let dest = dir.0.join("移動した配線.morph");
+        let mut graph = Graph::default();
+        let dispatch = graph.add(NodeKind::SetDispatch, [0.; 2]).unwrap();
+        let point = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let old_b = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
+        let keep_a = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
+        let keep_y = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
+        let new_b = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
+        let endpoint = |node, port| PortRef { node, port };
+        let b = endpoint(dispatch, DISPATCH_B_PORT);
+        let y = endpoint(point, Y_PORT);
+        assert_eq!(b.port, y.port);
+        let mut initial = PortProject::from_legacy(Project::new("配線の移動", graph)).unwrap();
+        initial.connect(b, old_b, "value").unwrap();
+        initial
+            .connect(endpoint(dispatch, DISPATCH_A_PORT), keep_a, "value")
+            .unwrap();
+        initial.connect(y, keep_y, "value").unwrap();
+        let before = initial.encode().unwrap();
+        fs::write(&origin, &before).unwrap();
+
+        let mut editor = Editor::open(origin.clone()).unwrap();
+        editor.filename = dest.file_name().unwrap().to_str().unwrap().into();
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+        let mut window = eframe::Frame::_new_kittest();
+        let received_repeat = std::cell::Cell::new(None);
+        let mut run = |editor: &mut Editor, events| {
+            ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 830.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |c| {
+                    received_repeat.set(c.input(|i| {
+                        i.events.iter().find_map(|e| match e {
+                            egui::Event::Key {
+                                key: egui::Key::Enter,
+                                pressed: true,
+                                repeat,
+                                ..
+                            } => Some(*repeat),
+                            _ => None,
+                        })
+                    }));
+                    eframe::App::update(editor, c, &mut window);
+                },
+            )
+        };
+        let press = |run: &mut dyn FnMut(&mut Editor, Vec<egui::Event>) -> egui::FullOutput,
+                     editor: &mut Editor,
+                     label: &str,
+                     button: egui::PointerButton| {
+            let layout = run(editor, vec![]);
+            let at = layout
+                .shapes
+                .iter()
+                .find_map(|clipped| {
+                    find(&clipped.shape, label).filter(|&pos| clipped.clip_rect.contains(pos))
+                })
+                .unwrap_or_else(|| panic!("not painted: {label:?}"));
+            let event = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let _ = run(editor, vec![egui::Event::PointerMoved(at), event(true)]);
+            let _ = run(editor, vec![event(false)]);
+        };
+        let caption = format!("← #{dispatch} 出力 B");
+        let left = egui::PointerButton::Primary;
+        let right = egui::PointerButton::Secondary;
+        let search = |run: &mut dyn FnMut(&mut Editor, Vec<egui::Event>) -> egui::FullOutput,
+                      editor: &mut Editor,
+                      id: NodeId| {
+            if !filter_needed {
+                return;
+            }
+            // Ctrl+F focuses the actual search box without needing a placeholder
+            // (a nonempty query no longer paints the placeholder).
+            let cmd = egui::Modifiers {
+                ctrl: true,
+                command: true,
+                ..Default::default()
+            };
+            let key = |key, pressed| egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed,
+                repeat: false,
+                modifiers: cmd,
+            };
+            let _ = run(
+                editor,
+                vec![key(egui::Key::F, true), key(egui::Key::F, false)],
+            );
+            let _ = run(
+                editor,
+                vec![
+                    key(egui::Key::A, true),
+                    egui::Event::Text(format!("#{id}")),
+                    key(egui::Key::A, false),
+                ],
+            );
+            assert_eq!(editor.node_filter.applied, format!("#{id}"));
+        };
+        search(&mut run, &mut editor, old_b);
+        press(&mut run, &mut editor, &caption, right);
+        press(&mut run, &mut editor, "この配線を移動", left);
+        assert!(
+            editor
+                .pending
+                .as_ref()
+                .is_some_and(|(from, gesture)| *from == b && gesture.is_move())
+        );
+        assert_eq!(editor.session.encoded(), before);
+        // Occupied A is visible but disabled while a move is pending.
+        search(&mut run, &mut editor, keep_a);
+        press(&mut run, &mut editor, &format!("#{keep_a} 入力 値"), left);
+        assert_eq!(editor.session.encoded(), before);
+        assert!(editor.pending.is_some());
+        press(&mut run, &mut editor, "選択を取り消す", left);
+        assert!(editor.pending.is_none());
+        assert!(!editor.session.can_undo());
+        // Primary focus alone does not arm an existing wire. A held Enter must
+        // not work either; one fresh focused Enter starts the move.
+        search(&mut run, &mut editor, old_b);
+        let enter = |pressed, repeat| egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: Some(egui::Key::Enter),
+            pressed,
+            repeat,
+            modifiers: egui::Modifiers::NONE,
+        };
+        // A primary release can focus the caption. A coincident fresh
+        // Enter must not arm the newly focused input in the same frame.
+        let caption_frame = run(&mut editor, vec![]);
+        let at = caption_frame
+            .shapes
+            .iter()
+            .find_map(|clipped| {
+                find(&clipped.shape, &caption).filter(|&point| clipped.clip_rect.contains(point))
+            })
+            .expect("caption is painted");
+        let pointer = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: left,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = run(
+            &mut editor,
+            vec![egui::Event::PointerMoved(at), pointer(true)],
+        );
+        let _ = run(&mut editor, vec![pointer(false), enter(true, false)]);
+        assert_eq!(received_repeat.get(), Some(false));
+        assert!(
+            editor.pending.is_none(),
+            "same-frame mouse release and Enter armed a newly focused caption"
+        );
+        let _ = run(&mut editor, vec![enter(false, false)]);
+
+        // Egui computes repeat from its key-down latch, not the input flag.
+        // Prime the latch with no focused action before focusing the caption.
+        ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+        let _ = run(&mut editor, vec![enter(true, false)]);
+        assert_eq!(received_repeat.get(), Some(false));
+        assert!(ctx.input(|i| i.key_down(egui::Key::Enter)));
+        assert!(editor.pending.is_none());
+        press(&mut run, &mut editor, &caption, left);
+        let (id, visible, rect, hit) = ctx
+            .data(|data| {
+                data.get_temp::<(egui::Id, bool, egui::Rect, egui::Rect)>(egui::Id::new((
+                    "typed-move-test-caption",
+                    old_b,
+                    "value",
+                )))
+            })
+            .unwrap();
+        assert!(
+            visible && ctx.memory(|m| m.has_focus(id)),
+            "actual caption must receive focus: widget={id:?}, actual={:?}, visible={visible}, rect={rect:?}, interact={hit:?}",
+            ctx.memory(|m| m.focused())
+        );
+        assert!(ctx.input(|i| i.key_down(egui::Key::Enter)));
+        let _ = run(&mut editor, vec![enter(true, true)]);
+        assert_eq!(received_repeat.get(), Some(true));
+        assert!(editor.pending.is_none());
+        let _ = run(&mut editor, vec![enter(false, false)]);
+        let _ = run(&mut editor, vec![enter(true, false)]);
+        assert!(
+            editor
+                .pending
+                .as_ref()
+                .is_some_and(|(from, gesture)| *from == b && gesture.is_move())
+        );
+        let _ = run(&mut editor, vec![enter(false, false)]);
+        search(&mut run, &mut editor, new_b);
+        assert!(
+            editor
+                .pending
+                .as_ref()
+                .is_some_and(|(from, gesture)| *from == b && gesture.is_move())
+        );
+        press(&mut run, &mut editor, &format!("#{new_b} 入力 値"), left);
+        assert!(editor.pending.is_none());
+        assert!(editor.notice.contains("配線を移動しました"));
+        assert_eq!(editor.input_source(old_b, "value"), None);
+        assert_eq!(editor.input_source(new_b, "value"), Some(b));
+        let mut wanted = initial.wires.clone();
+        wanted[0].to = new_b;
+        assert_eq!(editor.session.document().wires, wanted);
+
+        press(&mut run, &mut editor, "元に戻す", left);
+        assert_eq!(editor.session.encoded(), before);
+        assert!(!editor.session.can_undo());
+        press(&mut run, &mut editor, "やり直す", left);
+        assert_eq!(editor.session.document().wires, wanted);
+        press(&mut run, &mut editor, "試験形式のコピーを保存", left);
+        assert_eq!(editor.last_copy.as_ref(), Some(&dest));
+        assert_eq!(fs::read(&origin).unwrap(), before);
+        let reopened = Editor::open(dest).unwrap();
+        assert_eq!(reopened.session.document().wires, wanted);
+        assert_eq!(reopened.input_source(keep_y, "value"), Some(y));
+        assert!(!reopened.session.can_undo());
     }
 
     #[test]
@@ -3886,6 +4996,15 @@ mod tests {
 
     #[test]
     fn held_enter_cannot_replace_existing_wire_after_tab_moves_focus() {
+        held_activation_cannot_replace_existing_wire_after_tab_moves_focus(egui::Key::Enter);
+    }
+
+    #[test]
+    fn held_space_cannot_replace_existing_wire_after_tab_moves_focus() {
+        held_activation_cannot_replace_existing_wire_after_tab_moves_focus(egui::Key::Space);
+    }
+
+    fn held_activation_cannot_replace_existing_wire_after_tab_moves_focus(activation: egui::Key) {
         let mut graph = Graph::default();
         let source = graph.add(NodeKind::Point, [0.; 2]).unwrap();
         let target = graph.add(NodeKind::Add, [0.; 2]).unwrap();
@@ -3964,7 +5083,7 @@ mod tests {
             };
             tab_to(&mut editor, &format!("#{source} 出力 Y"));
         }
-        let _ = draw(&mut editor, vec![key(egui::Key::Enter, true)], &mut frame);
+        let _ = draw(&mut editor, vec![key(activation, true)], &mut frame);
         assert_eq!(editor.pending.as_ref().map(|p| p.0), Some(y));
         assert_eq!(editor.input_source(target, "a"), Some(x));
         assert!(!editor.session.can_undo());
@@ -3979,29 +5098,29 @@ mod tests {
             }
         }
         assert!(reached, "Tab did not reach the replacement control");
-        assert!(ctx.input(|i| i.key_down(egui::Key::Enter)));
-        let _ = draw(&mut editor, vec![key(egui::Key::Enter, true)], &mut frame);
+        assert!(ctx.input(|i| i.key_down(activation)));
+        let _ = draw(&mut editor, vec![key(activation, true)], &mut frame);
         assert!(ctx.input(|i| i.events.iter().any(|event| matches!(
             event,
             egui::Event::Key {
-                key: egui::Key::Enter,
+                key,
                 pressed: true,
                 repeat: true,
                 ..
-            }
+            } if *key == activation
         ))));
         assert_eq!(
             editor.input_source(target, "a"),
             Some(x),
-            "held Enter replaced an existing wire"
+            "held {activation:?} replaced an existing wire"
         );
         assert_eq!(editor.pending.as_ref().map(|p| p.0), Some(y));
         assert_eq!(editor.session.encoded(), saved);
         assert!(!editor.session.can_undo());
-        let quiet = draw(&mut editor, vec![key(egui::Key::Enter, false)], &mut frame);
+        let quiet = draw(&mut editor, vec![key(activation, false)], &mut frame);
         assert!(focused_on(&quiet, &destination));
-        let _ = draw(&mut editor, vec![key(egui::Key::Enter, true)], &mut frame);
-        let _ = draw(&mut editor, vec![key(egui::Key::Enter, false)], &mut frame);
+        let _ = draw(&mut editor, vec![key(activation, true)], &mut frame);
+        let _ = draw(&mut editor, vec![key(activation, false)], &mut frame);
         assert_eq!(editor.input_source(target, "a"), Some(y));
         assert!(editor.session.can_undo());
         editor.history(true);
@@ -4258,6 +5377,243 @@ mod tests {
         assert_eq!(editor.session.encoded(), before);
         assert!(editor.session.can_redo());
     }
+    #[test]
+    fn pending_move_ignores_destination_press_started_during_japanese_preedit() {
+        use nodes::multi_port::{DISPATCH_A_PORT, DISPATCH_B_PORT, Y_PORT};
+        let mut graph = Graph::default();
+        let dispatch = graph.add(NodeKind::SetDispatch, [0.; 2]).unwrap();
+        let point = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let origin = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
+        let stale = graph.add(NodeKind::Add, [0.; 2]).unwrap();
+        let wanted = graph.add(NodeKind::Add, [0.; 2]).unwrap();
+        let retain_a = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
+        let retain_y = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
+        graph.node_mut(stale).unwrap().name = "入口側".into();
+        graph.node_mut(wanted).unwrap().name = "出口側".into();
+
+        let b = PortRef {
+            node: dispatch,
+            port: DISPATCH_B_PORT,
+        };
+        let y = PortRef {
+            node: point,
+            port: Y_PORT,
+        };
+        assert_eq!(b.port, y.port);
+        assert_ne!(b, y);
+        let mut doc = PortProject::from_legacy(Project::new("変換中の接続先", graph)).unwrap();
+        doc.connect(b, origin, "value").unwrap();
+        doc.connect(
+            PortRef {
+                node: dispatch,
+                port: DISPATCH_A_PORT,
+            },
+            retain_a,
+            "value",
+        )
+        .unwrap();
+        doc.connect(y, retain_y, "value").unwrap();
+        let before = doc.encode().unwrap();
+        let mut editor = Editor {
+            source: PathBuf::from("unchanged-preedit-target.morph"),
+            session: PortSession::open_tagged(&before).unwrap(),
+            pending: None,
+            filename: String::new(),
+            copy_ime: CopyIme::default(),
+            node_filter: NodeFilter::default(),
+            folded_nodes: HashSet::new(),
+            notice: String::new(),
+            last_copy: None,
+            close: CloseState::default(),
+        };
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut paint = |editor: &mut Editor, events| {
+            ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(520., 720.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| eframe::App::update(editor, ctx, &mut frame),
+            )
+        };
+        let visible = |output: &egui::FullOutput, label: &str| {
+            output.shapes.iter().find_map(|shape| {
+                find(&shape.shape, label).filter(|p| shape.clip_rect.contains(*p))
+            })
+        };
+        let key = |key, pressed, modifiers| egui::Event::Key {
+            key,
+            pressed,
+            physical_key: Some(key),
+            repeat: false,
+            modifiers,
+        };
+        let pointer = |pos, button, pressed| egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let command = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        };
+        let filter_id = egui::Id::new("typed-port-node-filter");
+        let apply_filter =
+            |paint: &mut dyn FnMut(&mut Editor, Vec<egui::Event>) -> egui::FullOutput,
+             editor: &mut Editor,
+             query: &str| {
+                let _ = paint(editor, vec![key(egui::Key::F, true, command)]);
+                let _ = paint(editor, vec![key(egui::Key::F, false, command)]);
+                assert!(ctx.memory(|m| m.has_focus(filter_id)));
+                let _ = paint(
+                    editor,
+                    vec![
+                        key(egui::Key::A, true, command),
+                        egui::Event::Text(query.into()),
+                        key(egui::Key::A, false, command),
+                    ],
+                );
+                assert_eq!(editor.node_filter.applied, query);
+            };
+        let left = egui::PointerButton::Primary;
+        let click = |paint: &mut dyn FnMut(&mut Editor, Vec<egui::Event>) -> egui::FullOutput,
+                     editor: &mut Editor,
+                     label: &str,
+                     button: egui::PointerButton| {
+            let pos = visible(&paint(editor, vec![]), label)
+                .unwrap_or_else(|| panic!("actual button or row not painted: {label}"));
+            let _ = paint(
+                editor,
+                vec![egui::Event::PointerMoved(pos), pointer(pos, button, true)],
+            );
+            let _ = paint(editor, vec![pointer(pos, button, false)]);
+        };
+        let arm_is_b = |editor: &Editor| {
+            editor
+                .pending
+                .as_ref()
+                .is_some_and(|(from, gesture)| *from == b && gesture.is_move())
+        };
+        let moved_to = |destination| {
+            let mut expected = doc.wires.clone();
+            let wire = expected
+                .iter_mut()
+                .find(|wire| wire.from == b && wire.to == origin && wire.input == "value")
+                .unwrap();
+            wire.to = destination;
+            wire.input = "a".into();
+            expected
+        };
+
+        let _ = paint(&mut editor, vec![]);
+        apply_filter(&mut paint, &mut editor, &format!("#{origin}"));
+        click(
+            &mut paint,
+            &mut editor,
+            &format!("← #{dispatch} 出力 B"),
+            egui::PointerButton::Secondary,
+        );
+        click(&mut paint, &mut editor, "この配線を移動", left);
+        assert!(arm_is_b(&editor));
+        apply_filter(&mut paint, &mut editor, "入口");
+        let stale_label = format!("#{stale} 入力 A");
+        let wanted_label = format!("#{wanted} 入力 A");
+        let baseline = paint(&mut editor, vec![]);
+        assert!(visible(&baseline, &stale_label).is_some());
+        assert!(visible(&baseline, &wanted_label).is_none());
+        let lease = editor.session.lease();
+
+        let _ = paint(&mut editor, vec![key(egui::Key::A, true, command)]);
+        let _ = paint(&mut editor, vec![key(egui::Key::A, false, command)]);
+        let _ = paint(&mut editor, vec![egui::Event::Ime(egui::ImeEvent::Enabled)]);
+        let composing = paint(
+            &mut editor,
+            vec![egui::Event::Ime(egui::ImeEvent::Preedit("出口".into()))],
+        );
+        assert!(ctx.memory(|m| m.has_focus(filter_id)));
+        assert!(editor.node_filter.composing);
+        assert_eq!(editor.node_filter.draft, "出口");
+        assert_eq!(editor.node_filter.applied, "入口");
+        assert!(visible(&composing, &wanted_label).is_none());
+        let at = visible(&composing, &stale_label)
+            .expect("old destination still painted during preedit");
+
+        let _ = paint(&mut editor, vec![egui::Event::PointerMoved(at)]);
+        assert!(
+            editor.node_filter.composing,
+            "preedit must still be active when the pointer goes down"
+        );
+        assert!(arm_is_b(&editor));
+        let _ = paint(&mut editor, vec![pointer(at, left, true)]);
+        assert!(ctx.input(|input| input.pointer.primary_down()));
+        assert!(editor.session.lease_is_current(&lease));
+        assert_eq!(editor.session.encoded(), before);
+        assert!(arm_is_b(&editor) && !editor.session.can_undo());
+        let _ = paint(
+            &mut editor,
+            vec![
+                egui::Event::Ime(egui::ImeEvent::Disabled),
+                pointer(at, left, false),
+            ],
+        );
+        assert!(!ctx.input(|input| input.pointer.primary_down()));
+        assert!(
+            !editor.node_filter.composing,
+            "the release ends the preedit interaction"
+        );
+        assert_eq!(editor.node_filter.applied, "入口");
+        if editor.session.encoded() != before {
+            assert_eq!(
+                editor.session.document().wires,
+                moved_to(stale),
+                "a different route changed on preedit release"
+            );
+            assert!(!editor.session.lease_is_current(&lease) && editor.session.can_undo());
+            panic!(
+                "a press begun during Japanese preedit moved Dispatch B to the stale destination"
+            );
+        }
+        assert!(arm_is_b(&editor));
+        assert!(editor.session.lease_is_current(&lease) && !editor.session.can_undo());
+
+        let _ = paint(&mut editor, vec![key(egui::Key::F, true, command)]);
+        let _ = paint(&mut editor, vec![key(egui::Key::F, false, command)]);
+        assert!(ctx.memory(|m| m.has_focus(filter_id)));
+        let _ = paint(&mut editor, vec![key(egui::Key::A, true, command)]);
+        let _ = paint(&mut editor, vec![key(egui::Key::A, false, command)]);
+        let _ = paint(&mut editor, vec![egui::Event::Ime(egui::ImeEvent::Enabled)]);
+        let _ = paint(
+            &mut editor,
+            vec![egui::Event::Ime(egui::ImeEvent::Preedit("出口".into()))],
+        );
+        let committed = paint(
+            &mut editor,
+            vec![egui::Event::Ime(egui::ImeEvent::Commit("出口".into()))],
+        );
+        assert_eq!(editor.node_filter.applied, "出口");
+        assert!(
+            visible(&committed, &stale_label).is_none()
+                && visible(&committed, &wanted_label).is_some()
+        );
+        assert_eq!(editor.session.encoded(), before);
+        assert!(arm_is_b(&editor));
+        click(&mut paint, &mut editor, &wanted_label, left);
+        assert_eq!(editor.session.document().wires, moved_to(wanted));
+        assert!(editor.pending.is_none());
+        assert!(editor.session.undo().unwrap());
+        assert_eq!(editor.session.encoded(), before);
+        assert!(!editor.session.can_undo());
+    }
+
     #[test]
     fn japanese_filter_preedit_never_retargets_a_pending_wire_before_commit() {
         let mut g = Graph::default();
@@ -4874,6 +6230,255 @@ mod tests {
         assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 3);
     }
 
+    fn copy_check_closed(
+        editor: &mut Editor,
+        mut frame: impl FnMut(&mut Editor) -> egui::FullOutput,
+    ) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let out = frame(editor);
+            if out
+                .viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .is_some_and(|v| {
+                    v.commands
+                        .iter()
+                        .any(|c| matches!(c, egui::ViewportCommand::Close))
+                })
+            {
+                assert!(editor.close.closing);
+                // The kittest does not destroy this viewport. Clear only its
+                // simulated final close so the next independent event can run.
+                editor.close.closing = false;
+                return true;
+            }
+            if editor.close.confirming {
+                return false;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "copy close verification never returned"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn clean_close_requires_the_saved_tagged_wire_copy_to_remain_present() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let tick = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = Scratch(std::env::temp_dir().join(format!(
+            "nodes-typed-copy-replaced-{}-{tick}",
+            std::process::id()
+        )));
+        fs::create_dir(&dir.0).unwrap();
+        let source = dir.0.join("原本.morph");
+        let mut graph = Graph::default();
+        let point = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let add = graph.add(NodeKind::Add, [200., 0.]).unwrap();
+        let link = PortRef {
+            node: point,
+            port: Z_PORT,
+        };
+        let mut opened = PortProject::from_legacy(Project::new("配線の作品", graph)).unwrap();
+        opened.connect(link, add, "a").unwrap();
+        let original = opened.encode().unwrap();
+        fs::write(&source, &original).unwrap();
+
+        for case in [
+            "replaced",
+            "deleted",
+            "late-worker",
+            "cancelled-ready",
+            "mouse-back-ready",
+        ] {
+            let mut editor = Editor::open(source.clone()).unwrap();
+            let replacement_wire = PortRef {
+                node: point,
+                port: X_PORT,
+            };
+            let lease = editor.session.lease();
+            assert!(
+                editor
+                    .session
+                    .replace_input_wire(&lease, Some(link), Some(replacement_wire), add, "a")
+                    .unwrap()
+            );
+            let edited = editor.session.encoded().to_vec();
+            assert_ne!(original, edited);
+            assert_eq!(
+                original.len(),
+                edited.len(),
+                "replacement must not be caught by length alone"
+            );
+            let filename = match case {
+                "replaced" => "置換対象.morph",
+                "deleted" => "削除対象.morph",
+                "late-worker" => "締切の対象.morph",
+                "mouse-back-ready" => "戻るの対象.morph",
+                _ => "中止の対象.morph",
+            };
+            let destination = dir.0.join(filename);
+            editor.filename = filename.into();
+            editor.save_copy(CopyFormat::Typed);
+            assert_eq!(fs::read(&destination).unwrap(), edited);
+            let reread = PortProject::load_tagged(&destination).unwrap();
+            assert_eq!(reread.wires.len(), 1);
+            assert_eq!(reread.wires[0].from, replacement_wire);
+
+            let ctx = egui::Context::default();
+            crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+            let mut frame = eframe::Frame::_new_kittest();
+            let mut run = |e: &mut Editor, events: Vec<egui::Event>, close: bool| {
+                let mut input = egui::RawInput {
+                    events,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(760., 630.),
+                    )),
+                    ..Default::default()
+                };
+                if close {
+                    input
+                        .viewports
+                        .get_mut(&egui::ViewportId::ROOT)
+                        .unwrap()
+                        .events
+                        .push(egui::ViewportEvent::Close);
+                }
+                ctx.run(input, |c| eframe::App::update(e, c, &mut frame))
+            };
+            let cancelled = |out: egui::FullOutput| {
+                out.viewport_output
+                    .get(&egui::ViewportId::ROOT)
+                    .is_some_and(|v| {
+                        v.commands
+                            .iter()
+                            .any(|c| matches!(c, egui::ViewportCommand::CancelClose))
+                    })
+            };
+
+            if case == "replaced" {
+                editor.filename = "通常のコピー.morph".into();
+                editor.save_copy(CopyFormat::Normal);
+                assert!(dir.0.join("通常のコピー.morph").is_file());
+            }
+            assert!(cancelled(run(&mut editor, vec![], true)));
+            assert!(
+                copy_check_closed(&mut editor, |e| run(e, vec![], false)),
+                "unchanged saved tagged copy permits closing even after a normal copy"
+            );
+            if matches!(case, "cancelled-ready" | "mouse-back-ready") {
+                let (sender, ready) = mpsc::channel();
+                editor.close.verifying = Some(CopyCloseCheck {
+                    ready,
+                    deadline: Instant::now() + Duration::from_secs(30),
+                });
+                let _ = run(&mut editor, vec![], false);
+                let painted = run(&mut editor, vec![], false);
+                let forbid_close = |out: &egui::FullOutput| {
+                    assert!(
+                        out.viewport_output
+                            .get(&egui::ViewportId::ROOT)
+                            .is_none_or(|v| v
+                                .commands
+                                .iter()
+                                .all(|cmd| !matches!(cmd, egui::ViewportCommand::Close))),
+                        "escape or Back must beat a queued saved-copy verification success"
+                    );
+                };
+                if case == "mouse-back-ready" {
+                    let pos = painted
+                        .shapes
+                        .iter()
+                        .find_map(|shape| find(&shape.shape, "確認を中止して編集に戻る"))
+                        .expect("painted Back button");
+                    let pointer = |pressed| egui::Event::PointerButton {
+                        pos,
+                        pressed,
+                        button: egui::PointerButton::Primary,
+                        modifiers: egui::Modifiers::NONE,
+                    };
+                    let _ = run(&mut editor, vec![egui::Event::PointerMoved(pos)], false);
+                    forbid_close(&run(&mut editor, vec![pointer(true)], false));
+                    sender.send(true).unwrap();
+                    forbid_close(&run(&mut editor, vec![], false));
+                    assert!(
+                        editor.close.verifying.is_some(),
+                        "hold Back owns the pending click"
+                    );
+                    forbid_close(&run(&mut editor, vec![pointer(false)], false));
+                } else {
+                    sender.send(true).unwrap();
+                    let press = egui::Event::Key {
+                        key: egui::Key::Escape,
+                        physical_key: Some(egui::Key::Escape),
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    };
+                    forbid_close(&run(&mut editor, vec![press], false));
+                }
+                assert!(!editor.close.closing && !editor.close.confirming);
+                assert!(editor.close.verifying.is_none() && editor.close.tagged_copy.is_some());
+                assert_eq!(editor.session.encoded(), edited.as_slice());
+                assert_eq!(fs::read(&source).unwrap(), original);
+                assert_eq!(fs::read(&destination).unwrap(), edited);
+                assert!(cancelled(run(&mut editor, vec![], true)));
+                assert!(
+                    copy_check_closed(&mut editor, |e| run(e, vec![], false)),
+                    "an explicit second close can still verify the untouched copy"
+                );
+                continue;
+            }
+            match case {
+                "deleted" => {
+                    fs::remove_file(&destination).unwrap();
+                    assert!(cancelled(run(&mut editor, vec![], true)));
+                }
+                "replaced" => {
+                    // A different valid tagged file of the same byte length.
+                    fs::write(&destination, &original).unwrap();
+                    let read = PortProject::load_tagged(&destination).unwrap();
+                    assert_eq!(read.wires.len(), 1);
+                    assert_eq!(read.wires[0].from, link);
+                    assert!(cancelled(run(&mut editor, vec![], true)));
+                }
+                _ => {
+                    // Already finished, but too late to authorize closing.
+                    // Drive the real frame with a ready channel, not a sleep
+                    // or an indefinitely blocked filesystem operation.
+                    let (sender, ready) = mpsc::channel();
+                    editor.close.verifying = Some(CopyCloseCheck {
+                        ready,
+                        deadline: Instant::now() - Duration::from_millis(10),
+                    });
+                    sender.send(true).unwrap();
+                }
+            }
+            assert!(
+                !copy_check_closed(&mut editor, |e| run(e, vec![], false)),
+                "unverified tagged copy must not allow clean close ({case})"
+            );
+            assert!(editor.close.confirming && editor.close.copy_not_verified);
+            assert_eq!(editor.session.encoded(), edited.as_slice());
+            assert_eq!(fs::read(&source).unwrap(), original);
+            match case {
+                "deleted" => assert!(!destination.exists()),
+                "replaced" => assert_eq!(fs::read(&destination).unwrap(), original),
+                _ => assert_eq!(fs::read(&destination).unwrap(), edited),
+            }
+        }
+    }
+
     #[test]
     fn close_keeps_unsaved_wires_until_a_copy_succeeds_or_edit_is_undone() {
         struct Scratch(PathBuf);
@@ -4996,12 +6601,14 @@ mod tests {
         assert_eq!(e.last_copy.as_ref(), Some(&good));
         assert!(PortProject::load_tagged(&good).unwrap().wires.is_empty());
         assert_eq!(fs::read(&origin).unwrap(), original);
-        assert!(!has_cancel(&run(&mut e, vec![], true)));
+        assert!(has_cancel(&run(&mut e, vec![], true)));
+        assert!(copy_check_closed(&mut e, |e| run(e, vec![], false)));
         e.history(true);
         assert_eq!(e.session.encoded(), original);
         assert!(!has_cancel(&run(&mut e, vec![], true)));
         e.history(false);
-        assert!(!has_cancel(&run(&mut e, vec![], true)));
+        assert!(has_cancel(&run(&mut e, vec![], true)));
+        assert!(copy_check_closed(&mut e, |e| run(e, vec![], false)));
 
         let x = PortRef {
             node: sn,
@@ -5079,13 +6686,13 @@ mod tests {
                     .any(|cmd| matches!(cmd, egui::ViewportCommand::Close))
             });
         assert!(!chord_closed);
-        assert!(e.close.confirming && !e.close.discarding);
+        assert!(e.close.confirming && !e.close.closing);
         let _ = run(
             &mut e,
             vec![key(egui::Key::Tab, false), key(egui::Key::Enter, false)],
             false,
         );
-        assert!(e.close.confirming && !e.close.discarding);
+        assert!(e.close.confirming && !e.close.closing);
         assert_eq!(e.session.encoded(), before_chord);
         assert_eq!(fs::read(&origin).unwrap(), original);
         let click = |pressed| egui::Event::PointerButton {
