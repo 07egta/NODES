@@ -48,6 +48,12 @@ impl TempDir {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let stamp = format!(
+            "{stamp}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let path = std::env::temp_dir().join(format!(
             "nodes-cg-cross-format-{}-{stamp}",
             std::process::id()
@@ -169,5 +175,19 @@ fn emit_cg_fixture_for_external_reader() {
         PathBuf::from(std::env::var_os("NODES_CG_FIXTURE_DIR").expect("set NODES_CG_FIXTURE_DIR"));
     fs::create_dir(&dir).expect("fixture directory must not already exist");
     export_and_verify(&dir);
+    let split = write_bodies_colored(
+        OutputFormat::Ply,
+        &dir.join("分割.ply"),
+        &bodies(),
+        true,
+        true,
+    )
+    .unwrap();
+    assert_eq!(split.triangles, 8);
+    assert_eq!(
+        split.files,
+        [dir.join("分割_01.ply"), dir.join("分割_02.ply")]
+    );
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 5);
     println!("CG fixture files: {}", dir.display());
 }
