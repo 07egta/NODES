@@ -342,6 +342,38 @@ enum PendingAction {
     Exit,
 }
 
+#[derive(Clone)]
+enum DraftIntent {
+    Save {
+        save_as: bool,
+        then: Option<PendingAction>,
+    },
+    Departure(PendingAction),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HistoryNavigation {
+    Undo,
+    Redo,
+}
+
+impl HistoryNavigation {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Undo => "元に戻る（Undo）",
+            Self::Redo => "やり直す（Redo）",
+        }
+    }
+}
+
+#[derive(Clone)]
+struct DeleteDraftIntent {
+    /// Node IDs frozen when the delete confirmation opened.
+    targets: BTreeSet<NodeId>,
+    gcode: usize,
+    script: usize,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WorkspaceMode {
     Cad,
@@ -684,6 +716,15 @@ pub struct NodesApp {
     recovery: Vec<PathBuf>,
     recovery_inspection: Option<(PathBuf, String)>,
     recovery_slot: Option<persistence::RecoverySlot>,
+    /// A save/departure waiting on an explicit oversized-draft decision.
+    oversized_pending: Option<DraftIntent>,
+    /// A save/departure waiting on an explicit decision for changed drafts that
+    /// cannot be applied to the current graph (changed base or missing node).
+    changed_drafts_pending: Option<DraftIntent>,
+    /// An undo/redo waiting on an explicit decision for drafts it would retire.
+    history_drafts_pending: Option<HistoryNavigation>,
+    /// A delete waiting on an explicit decision for the targets' changed drafts.
+    delete_drafts_pending: Option<DeleteDraftIntent>,
     /// A recovered document must first be published at a new, unused path.
     recovered_copy: bool,
     ui_scale: f32,
@@ -930,6 +971,10 @@ impl NodesApp {
             recovery,
             recovery_inspection: None,
             recovery_slot: None,
+            oversized_pending: None,
+            changed_drafts_pending: None,
+            history_drafts_pending: None,
+            delete_drafts_pending: None,
             recovered_copy: false,
             ui_scale,
             screenshot,
@@ -1417,7 +1462,143 @@ impl NodesApp {
         }
     }
 
+    fn has_oversized_drafts(&self, ctx: &egui::Context) -> bool {
+        crate::gcode_ui::oversized_script_draft_count(ctx, &self.project.graph) > 0
+            || crate::script_ui::oversized_script_draft_count(ctx, &self.project.graph) > 0
+    }
+
+    fn has_changed_script_drafts(&self, ctx: &egui::Context) -> bool {
+        crate::gcode_ui::changed_script_draft_count(ctx) > 0
+            || crate::script_ui::changed_script_draft_count(ctx) > 0
+    }
+
+    fn peek_history_target(&self, direction: HistoryNavigation) -> Option<Project> {
+        match direction {
+            HistoryNavigation::Undo => self.history.peek_undo(),
+            HistoryNavigation::Redo => self.history.peek_redo(),
+        }
+    }
+
+    /// True when moving to `target` would make a changed Script or G-code
+    /// draft unusable. Only the same node, kind, and saved source may keep it.
+    fn history_retires_script_drafts(&self, ctx: &egui::Context, target: &Project) -> bool {
+        crate::gcode_ui::affected_script_draft_count(ctx, &self.project.graph, &target.graph) > 0
+            || crate::script_ui::affected_script_draft_count(
+                ctx,
+                &self.project.graph,
+                &target.graph,
+            ) > 0
+    }
+
+    /// Modals that own the frame regardless of draft decisions: the unsaved
+    /// confirmation, Save As outcome, recovery prompt and the like.
+    fn base_modal_blocks(&self) -> bool {
+        self.confirm_action.is_some()
+            || self.after_save.is_some()
+            || self.new_project_open
+            || self.project_properties_name.is_some()
+            || !self.recovery.is_empty()
+            || self.file_picker.is_some()
+    }
+
+    fn existing_modal_blocks_history(&self) -> bool {
+        self.base_modal_blocks()
+            || self.oversized_pending.is_some()
+            || self.changed_drafts_pending.is_some()
+    }
+
+    fn delete_blocked_by_modal(&self) -> bool {
+        self.departure_modal_active()
+            || self.new_project_open
+            || self.project_properties_name.is_some()
+            || !self.recovery.is_empty()
+    }
+
+    fn block_history_for_drafts(
+        &mut self,
+        ctx: &egui::Context,
+        direction: HistoryNavigation,
+    ) -> bool {
+        if self.history_drafts_pending.is_some() {
+            return true;
+        }
+        if !self.has_changed_script_drafts(ctx) {
+            return false;
+        }
+        let Some(target) = self.peek_history_target(direction) else {
+            return false;
+        };
+        if !self.history_retires_script_drafts(ctx, &target) {
+            return false;
+        }
+        self.history_drafts_pending = Some(direction);
+        ctx.request_repaint();
+        true
+    }
+
+    fn block_for_oversized_drafts(&mut self, ctx: &egui::Context, intent: DraftIntent) -> bool {
+        if self.oversized_pending.is_some() {
+            return true;
+        }
+        if !self.has_oversized_drafts(ctx) {
+            return false;
+        }
+        self.oversized_pending = Some(intent);
+        // The dialog is painted earlier in this frame; ask for the next paint.
+        ctx.request_repaint();
+        true
+    }
+
+    /// Stop a departure on drafts that survived `apply_departing_script_drafts`:
+    /// a changed base or a missing node makes them unappliable, so replacing or
+    /// closing would silently drop the user's text. Only an explicit discard
+    /// may give them up; returning to the editor keeps them.
+    fn block_for_changed_drafts(&mut self, ctx: &egui::Context, intent: DraftIntent) -> bool {
+        if self.changed_drafts_pending.is_some() {
+            return true;
+        }
+        if !self.has_changed_script_drafts(ctx) {
+            return false;
+        }
+        self.changed_drafts_pending = Some(intent);
+        ctx.request_repaint();
+        true
+    }
+
+    fn save_with_drafts(&mut self, save_as: bool, ctx: &egui::Context) -> bool {
+        self.apply_departing_script_drafts(ctx);
+        if self.block_for_oversized_drafts(
+            ctx,
+            DraftIntent::Save {
+                save_as,
+                then: None,
+            },
+        ) {
+            return false;
+        }
+        self.save(save_as)
+    }
+
     fn save_before_pending_action(&mut self, action: PendingAction, ctx: &egui::Context) {
+        self.apply_departing_script_drafts(ctx);
+        if self.block_for_oversized_drafts(
+            ctx,
+            DraftIntent::Save {
+                save_as: false,
+                then: Some(action.clone()),
+            },
+        ) {
+            return;
+        }
+        if self.block_for_changed_drafts(
+            ctx,
+            DraftIntent::Save {
+                save_as: false,
+                then: Some(action.clone()),
+            },
+        ) {
+            return;
+        }
         if self.save(false) {
             self.perform(action, ctx);
         } else if self.file_picker.is_some() {
@@ -1427,8 +1608,10 @@ impl NodesApp {
         }
     }
 
-    fn apply_departing_gcode_drafts(&mut self, ctx: &egui::Context) {
-        if crate::gcode_ui::apply_valid_script_drafts(ctx, &mut self.project.graph) {
+    fn apply_departing_script_drafts(&mut self, ctx: &egui::Context) {
+        let mut changed = crate::gcode_ui::apply_valid_script_drafts(ctx, &mut self.project.graph);
+        changed |= crate::script_ui::apply_valid_script_drafts(ctx, &mut self.project.graph);
+        if changed {
             self.dirty = true;
             self.queue_compute();
         }
@@ -1440,6 +1623,10 @@ impl NodesApp {
     fn departure_modal_active(&self) -> bool {
         self.confirm_action.is_some()
             || self.after_save.is_some()
+            || self.oversized_pending.is_some()
+            || self.changed_drafts_pending.is_some()
+            || self.history_drafts_pending.is_some()
+            || self.delete_drafts_pending.is_some()
             || self
                 .file_picker
                 .as_ref()
@@ -1451,7 +1638,18 @@ impl NodesApp {
             return;
         }
         self.new_project_open = false;
-        self.apply_departing_gcode_drafts(ctx);
+        self.apply_departing_script_drafts(ctx);
+        if self.has_oversized_drafts(ctx) {
+            self.block_for_oversized_drafts(ctx, DraftIntent::Departure(action));
+            return;
+        }
+        // Gate on the draft predicate first, like the oversized case above, so
+        // `action` is only moved into the modal that keeps it; a clean
+        // departure still owns the action for the confirm/perform below.
+        if self.has_changed_script_drafts(ctx) {
+            self.block_for_changed_drafts(ctx, DraftIntent::Departure(action));
+            return;
+        }
         // Menus, commands and drops can request departure before finish().
         self.refresh_dirty();
         if self.dirty {
@@ -1505,6 +1703,7 @@ impl NodesApp {
         ctx: &egui::Context,
     ) {
         crate::gcode_ui::script_project_changed(ctx);
+        crate::script_ui::script_project_changed(ctx);
         self.replaced_document_this_frame = true;
         self.study_window = Default::default();
         // An unaccepted picker or pending target still references the
@@ -1513,6 +1712,13 @@ impl NodesApp {
         self.file_picker = None;
         self.after_save = None;
         self.confirm_action = None;
+        // Pending draft dialogs belong to the outgoing document. Direct
+        // replacement is not reachable while they are active through the
+        // normal UI, but install must never carry that state to a new document.
+        self.oversized_pending = None;
+        self.changed_drafts_pending = None;
+        self.delete_drafts_pending = None;
+        self.history_drafts_pending = None;
         self.gcode_node = None;
         self.step_export = None;
         self.part_target = None;
@@ -1646,11 +1852,11 @@ impl NodesApp {
                 PickerEvent::Chosen(path) => match task {
                     FileTask::Open => self.request(PendingAction::Open(path), ctx),
                     FileTask::SaveCopy => {
-                        self.apply_departing_gcode_drafts(ctx);
+                        self.apply_departing_script_drafts(ctx);
                         self.save_copy_to(path);
                     }
                     FileTask::ManualBackup => {
-                        self.apply_departing_gcode_drafts(ctx);
+                        self.apply_departing_script_drafts(ctx);
                         self.manual_backup_to(&path);
                     }
                     FileTask::Save => self.finish_save_picker(path, ctx),
@@ -2127,12 +2333,56 @@ impl NodesApp {
             }
         }
     }
-    fn delete_selected(&mut self) {
-        self.delete_nodes(None);
+    fn delete_selected(&mut self, ctx: &egui::Context) {
+        self.delete_nodes(None, ctx);
     }
-    fn delete_nodes(&mut self, clicked: Option<NodeId>) {
-        match Self::apply_canvas_delete(&mut self.project.graph, &mut self.canvas, clicked) {
+    fn delete_nodes(&mut self, clicked: Option<NodeId>, ctx: &egui::Context) {
+        if self.delete_blocked_by_modal() {
+            return;
+        }
+        let targets = if let Some(id) = clicked {
+            BTreeSet::from([id])
+        } else {
+            self.canvas.selected.clone()
+        };
+        if targets.is_empty() {
+            return;
+        }
+        let gcode =
+            crate::gcode_ui::changed_script_draft_ids_for_nodes(ctx, &self.project.graph, &targets);
+        let script = crate::script_ui::changed_script_draft_ids_for_nodes(
+            ctx,
+            &self.project.graph,
+            &targets,
+        );
+        if !gcode.is_empty() || !script.is_empty() {
+            self.delete_drafts_pending = Some(DeleteDraftIntent {
+                targets,
+                gcode: gcode.len(),
+                script: script.len(),
+            });
+            ctx.request_repaint();
+            return;
+        }
+        self.delete_nodes_now(ctx, &targets);
+    }
+    fn delete_nodes_now(&mut self, ctx: &egui::Context, targets: &BTreeSet<NodeId>) {
+        // `nodes_deleted` clears canvas gestures and selection for atomicity.
+        // Keep any unrelated nodes that were selected while a frozen delete
+        // confirmation targeted only other nodes.
+        let surviving_selection: BTreeSet<NodeId> = self
+            .canvas
+            .selected
+            .iter()
+            .copied()
+            .filter(|id| !targets.contains(id))
+            .collect();
+        match Self::apply_canvas_delete_ids(&mut self.project.graph, &mut self.canvas, targets) {
             Ok(true) => {
+                self.canvas.selected = surviving_selection
+                    .into_iter()
+                    .filter(|&id| self.project.graph.node(id).is_some())
+                    .collect();
                 if self
                     .wire_source
                     .is_some_and(|id| self.project.graph.node(id).is_none())
@@ -2156,6 +2406,9 @@ impl NodesApp {
                 // The normal edit tracker still owns history and dirty state.
                 self.in_flight = None;
                 self.queue_compute();
+                // Retire editor state only after the graph deletion committed.
+                crate::gcode_ui::retire_script_drafts_for_nodes(ctx, targets);
+                crate::script_ui::retire_script_drafts_for_nodes(ctx, targets);
             }
             Ok(false) => {}
             Err(error) => self.notify(format!("削除できません。{error}"), true),
@@ -2166,13 +2419,18 @@ impl NodesApp {
         canvas: &mut GraphCanvas,
         clicked: Option<NodeId>,
     ) -> Result<bool, String> {
-        let single;
         let ids = if let Some(id) = clicked {
-            single = BTreeSet::from([id]);
-            &single
+            BTreeSet::from([id])
         } else {
-            &canvas.selected
+            canvas.selected.clone()
         };
+        Self::apply_canvas_delete_ids(graph, canvas, &ids)
+    }
+    fn apply_canvas_delete_ids(
+        graph: &mut Graph,
+        canvas: &mut GraphCanvas,
+        ids: &BTreeSet<NodeId>,
+    ) -> Result<bool, String> {
         let before = graph.nodes.len();
         graph.remove_nodes_checked(ids)?;
         if graph.nodes.len() == before {
@@ -2543,6 +2801,14 @@ impl NodesApp {
         self.suppress_history = true;
     }
     fn undo(&mut self, ctx: &egui::Context) {
+        // Existing confirmation, picker, and draft modals own the frame and
+        // must not be bypassed by a history shortcut.
+        if self.existing_modal_blocks_history()
+            || self.history_drafts_pending.is_some()
+            || self.delete_drafts_pending.is_some()
+        {
+            return;
+        }
         // Seal an in-progress edit as one entry before traversing history.
         // Otherwise Ctrl+Z can skip that edit and restore an older snapshot.
         let mut recalculate = false;
@@ -2553,8 +2819,18 @@ impl NodesApp {
             self.dirty |= edited;
             recalculate = needs_compute;
         }
+        if self.block_history_for_drafts(ctx, HistoryNavigation::Undo) {
+            if recalculate {
+                self.queue_compute();
+            }
+            return;
+        }
+        self.undo_now(ctx, recalculate);
+    }
+    fn undo_now(&mut self, ctx: &egui::Context, recalculate: bool) {
         if let Some(replaced) = self.history.undo_replacing(&mut self.project) {
             crate::gcode_ui::script_graph_restored(ctx, &replaced.graph, &self.project.graph);
+            crate::script_ui::script_graph_restored(ctx, &replaced.graph, &self.project.graph);
             self.layers.graph_restored();
             self.suppress_history = true;
             self.start_history_restore();
@@ -2569,13 +2845,26 @@ impl NodesApp {
         }
     }
     fn redo(&mut self, ctx: &egui::Context) {
+        if self.existing_modal_blocks_history()
+            || self.history_drafts_pending.is_some()
+            || self.delete_drafts_pending.is_some()
+        {
+            return;
+        }
         // A real pending edit forks the history. Do not replay an obsolete
         // redo over it, and let the gesture finish normally as one entry.
         if self.pending_history_edit() {
             return;
         }
+        if self.block_history_for_drafts(ctx, HistoryNavigation::Redo) {
+            return;
+        }
+        self.redo_now(ctx);
+    }
+    fn redo_now(&mut self, ctx: &egui::Context) {
         if let Some(replaced) = self.history.redo_replacing(&mut self.project) {
             crate::gcode_ui::script_graph_restored(ctx, &replaced.graph, &self.project.graph);
+            crate::script_ui::script_graph_restored(ctx, &replaced.graph, &self.project.graph);
             self.layers.graph_restored();
             self.suppress_history = true;
             self.start_history_restore();
@@ -2717,7 +3006,7 @@ impl NodesApp {
                 self.canvas.fit_requested = true;
             }
             if self.keyboard_bindings.take(ctx, A::Delete, false) {
-                self.delete_selected();
+                self.delete_selected(ctx);
             }
             if self.keyboard_bindings.take(ctx, A::SelectAll, false) {
                 self.canvas.select_all(&self.project.graph);
@@ -2931,7 +3220,7 @@ impl NodesApp {
                                 }
                             });
                             if ui.button("保存  Ctrl+S").clicked() {
-                                self.save(false);
+                                self.save_with_drafts(false, ctx);
                                 ui.close();
                             }
                             if ui
@@ -2939,7 +3228,7 @@ impl NodesApp {
                                 .on_hover_text("保存後は新しいファイルを編集します。")
                                 .clicked()
                             {
-                                self.save(true);
+                                self.save_with_drafts(true, ctx);
                                 ui.close();
                             }
                             if ui
@@ -3062,7 +3351,7 @@ impl NodesApp {
                                 .add_enabled(selected, egui::Button::new("削除  Delete"))
                                 .clicked()
                             {
-                                self.delete_selected();
+                                self.delete_selected(ui.ctx());
                                 ui.close();
                             }
                         });
@@ -3266,7 +3555,7 @@ impl NodesApp {
                         )
                         .clicked()
                         {
-                            self.save(false);
+                            self.save_with_drafts(false, ctx);
                         }
                         if melt::tool_button(
                             ui,
@@ -4737,7 +5026,7 @@ impl NodesApp {
                         self.duplicate_selected();
                     }
                     if ui.button("削除").clicked() {
-                        self.delete_selected();
+                        self.delete_selected(ui.ctx());
                     }
                     if ui
                         .button("グループ")
@@ -5081,7 +5370,7 @@ impl NodesApp {
                     self.duplicate_selected();
                 }
                 ViewportContextAction::DeleteSourceNode => {
-                    self.delete_selected();
+                    self.delete_selected(ui.ctx());
                 }
                 ViewportContextAction::ToggleSourcePreview => {
                     self.toggle_preview_selected();
@@ -5380,7 +5669,7 @@ impl NodesApp {
                     self.notify(e, true);
                 }
                 if let Some(id) = outcome.delete {
-                    self.delete_nodes(Some(id));
+                    self.delete_nodes(Some(id), ui.ctx());
                 }
                 if outcome.duplicate {
                     self.duplicate_selected();
@@ -5788,10 +6077,10 @@ impl NodesApp {
             New => self.open_new_project_dialog(),
             Open => self.open_dialog(ctx),
             Save => {
-                self.save(false);
+                self.save_with_drafts(false, ctx);
             }
             SaveAs => {
-                self.save(true);
+                self.save_with_drafts(true, ctx);
             }
             SaveCopy => self.open_save_copy(),
             Export => self.stl_export.open_dialog(),
@@ -5927,10 +6216,10 @@ impl NodesApp {
             NewProject => self.open_new_project_dialog(),
             OpenProject => self.open_dialog(ctx),
             SaveProject => {
-                self.save(false);
+                self.save_with_drafts(false, ctx);
             }
             SaveProjectAs => {
-                self.save(true);
+                self.save_with_drafts(true, ctx);
             }
             SaveProjectCopy => self.open_save_copy(),
             ExportStl => self.stl_export.open_dialog(),
@@ -5940,7 +6229,7 @@ impl NodesApp {
             Undo => self.undo(ctx),
             Redo => self.redo(ctx),
             Duplicate => self.duplicate_selected(),
-            Delete => self.delete_selected(),
+            Delete => self.delete_selected(ctx),
             DirectCad => self.cad_commands.open(),
             FitAll => {
                 self.canvas.fit_requested = true;
@@ -6279,6 +6568,238 @@ impl NodesApp {
             self.perform(action, ctx);
         }
     }
+    fn oversized_drafts_dialog(&mut self, ctx: &egui::Context) {
+        if self.oversized_pending.is_none() {
+            return;
+        }
+        // An existing confirmation, recovery or picker modal owns the frame.
+        // The history and delete dialogs already wait behind this one, so only
+        // the base modals can take precedence here.
+        if self.base_modal_blocks() {
+            return;
+        }
+        let gcode = crate::gcode_ui::oversized_script_draft_count(ctx, &self.project.graph);
+        let script = crate::script_ui::oversized_script_draft_count(ctx, &self.project.graph);
+        let modal = egui::Modal::new(egui::Id::new("oversized_script_drafts")).show(ctx, |ui| {
+            ui.set_width(480.);
+            ui.heading("上限を超えた未適用の下書きがあります");
+            ui.label(format!(
+                "Gコード {gcode} 件 / スクリプト {script} 件が上限（8,192 バイト）を超えています。"
+            ));
+            ui.label(
+                "文字数を上限内に直して「適用」するか、下書きを破棄してから保存・終了してください。保存済みの文章は変更していません。",
+            );
+            ui.add_space(12.);
+            ui.horizontal_wrapped(|ui| {
+                let back = ui.button("編集に戻る（下書きを保持）").clicked();
+                let discard = ui
+                    .button("未適用の下書きを破棄して続行")
+                    .clicked();
+                (back, discard)
+            })
+            .inner
+        });
+        let (back, discard) = modal.inner;
+        let escape = modal.is_top_modal
+            && !modal.any_popup_open
+            && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        if back || escape {
+            self.oversized_pending = None;
+        } else if discard {
+            let Some(intent) = self.oversized_pending.take() else {
+                return;
+            };
+            crate::gcode_ui::discard_oversized_script_drafts(ctx, &self.project.graph);
+            crate::script_ui::discard_oversized_script_drafts(ctx, &self.project.graph);
+            match intent {
+                DraftIntent::Save {
+                    then: Some(action), ..
+                } => self.save_before_pending_action(action, ctx),
+                DraftIntent::Save {
+                    save_as,
+                    then: None,
+                } => {
+                    self.save_with_drafts(save_as, ctx);
+                }
+                DraftIntent::Departure(action) => self.request(action, ctx),
+            }
+        }
+    }
+
+    /// Changed drafts that no longer match the current node cannot be applied,
+    /// so leaving the document would silently drop them. Keep them by default;
+    /// only an explicit discard resumes the interrupted save or departure.
+    fn changed_drafts_dialog(&mut self, ctx: &egui::Context) {
+        if self.changed_drafts_pending.is_none() {
+            return;
+        }
+        // The oversized dialog keeps precedence; the history and delete
+        // dialogs already wait behind both draft dialogs.
+        if self.base_modal_blocks() || self.oversized_pending.is_some() {
+            return;
+        }
+        let gcode = crate::gcode_ui::changed_script_draft_count(ctx);
+        let script = crate::script_ui::changed_script_draft_count(ctx);
+        if gcode + script == 0 {
+            self.changed_drafts_pending = None;
+            return;
+        }
+        let modal = egui::Modal::new(egui::Id::new("unapplied_script_drafts")).show(ctx, |ui| {
+            ui.set_width(500.);
+            ui.heading("未適用の下書きが残っています");
+            ui.label(format!(
+                "Gコード {gcode} 件 / スクリプト {script} 件の未適用の下書きは、現在のノードに適用できません（編集開始時の文章から変わっているか、対象のノードがありません）。"
+            ));
+            ui.label(
+                "保存済みの文章は変更していません。下書きを保持して編集を続けるか、下書きを破棄して続行してください。",
+            );
+            ui.add_space(12.);
+            ui.horizontal_wrapped(|ui| {
+                let back = ui.button("編集に戻る（下書きを保持）").clicked();
+                let discard = ui.button("未適用の下書きを破棄して続行").clicked();
+                (back, discard)
+            })
+            .inner
+        });
+        let (back, discard) = modal.inner;
+        let escape = modal.is_top_modal
+            && !modal.any_popup_open
+            && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        if back || escape {
+            self.changed_drafts_pending = None;
+        } else if discard {
+            let Some(intent) = self.changed_drafts_pending.take() else {
+                return;
+            };
+            crate::gcode_ui::discard_changed_script_drafts(ctx);
+            crate::script_ui::discard_changed_script_drafts(ctx);
+            match intent {
+                DraftIntent::Save {
+                    then: Some(action), ..
+                } => self.save_before_pending_action(action, ctx),
+                DraftIntent::Save {
+                    save_as,
+                    then: None,
+                } => {
+                    self.save_with_drafts(save_as, ctx);
+                }
+                DraftIntent::Departure(action) => self.request(action, ctx),
+            }
+        }
+    }
+
+    fn history_drafts_dialog(&mut self, ctx: &egui::Context) {
+        let Some(direction) = self.history_drafts_pending else {
+            return;
+        };
+        // Existing confirmation, recovery, and oversized-draft modals keep precedence.
+        if self.existing_modal_blocks_history() || self.delete_drafts_pending.is_some() {
+            return;
+        }
+        let Some(target) = self.peek_history_target(direction) else {
+            self.history_drafts_pending = None;
+            return;
+        };
+        let gcode =
+            crate::gcode_ui::affected_script_draft_count(ctx, &self.project.graph, &target.graph);
+        let script =
+            crate::script_ui::affected_script_draft_count(ctx, &self.project.graph, &target.graph);
+        if gcode + script == 0 {
+            self.history_drafts_pending = None;
+            return;
+        }
+        let action = direction.label();
+        let modal = egui::Modal::new(egui::Id::new("history_script_drafts")).show(ctx, |ui| {
+            ui.set_width(500.);
+            ui.heading("履歴を移動すると未適用の下書きが失われます");
+            ui.label(format!(
+                "Gコード {gcode} 件 / スクリプト {script} 件の未適用の下書きが、{action} の移動先では使えません。"
+            ));
+            ui.label(
+                "保存済みの文章は変更していません。対象の下書きだけを破棄して履歴を移動するか、移動を中止して編集を続けてください。",
+            );
+            ui.add_space(12.);
+            ui.horizontal_wrapped(|ui| {
+                let back = ui
+                    .button("履歴移動を中止（下書きを保持）")
+                    .clicked();
+                let discard = ui
+                    .button("対象の下書きを破棄して履歴移動")
+                    .clicked();
+                (back, discard)
+            })
+            .inner
+        });
+        let (back, discard) = modal.inner;
+        let escape = modal.is_top_modal
+            && !modal.any_popup_open
+            && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        if back || escape {
+            self.history_drafts_pending = None;
+        } else if discard {
+            let Some(direction) = self.history_drafts_pending.take() else {
+                return;
+            };
+            let Some(target) = self.peek_history_target(direction) else {
+                return;
+            };
+            crate::gcode_ui::discard_affected_script_drafts(
+                ctx,
+                &self.project.graph,
+                &target.graph,
+            );
+            crate::script_ui::discard_affected_script_drafts(
+                ctx,
+                &self.project.graph,
+                &target.graph,
+            );
+            match direction {
+                HistoryNavigation::Undo => self.undo_now(ctx, false),
+                HistoryNavigation::Redo => self.redo_now(ctx),
+            }
+        }
+    }
+
+    fn delete_drafts_dialog(&mut self, ctx: &egui::Context) {
+        let Some(intent) = self.delete_drafts_pending.as_ref() else {
+            return;
+        };
+        if self.existing_modal_blocks_history() || self.history_drafts_pending.is_some() {
+            return;
+        }
+        let gcode = intent.gcode;
+        let script = intent.script;
+        let modal = egui::Modal::new(egui::Id::new("delete_script_drafts")).show(ctx, |ui| {
+            ui.set_width(500.);
+            ui.heading("削除すると未適用の下書きが失われます");
+            ui.label(format!(
+                "削除対象のノードに、未適用の下書きが Gコード {gcode} 件 / スクリプト {script} 件あります。"
+            ));
+            ui.label(
+                "保存済みの文章は変更していません。対象の下書きだけを破棄してノードを削除するか、削除を中止して編集を続けてください。",
+            );
+            ui.add_space(12.);
+            ui.horizontal_wrapped(|ui| {
+                let back = ui.button("削除を中止（下書きを保持）").clicked();
+                let discard = ui.button("対象の下書きを破棄して削除").clicked();
+                (back, discard)
+            })
+            .inner
+        });
+        let (back, discard) = modal.inner;
+        let escape = modal.is_top_modal
+            && !modal.any_popup_open
+            && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        if back || escape {
+            self.delete_drafts_pending = None;
+        } else if discard {
+            let Some(intent) = self.delete_drafts_pending.take() else {
+                return;
+            };
+            self.delete_nodes_now(ctx, &intent.targets);
+        }
+    }
+
     fn recovery_dialog(&mut self, ctx: &egui::Context) {
         if self.recovery.is_empty() {
             return;
@@ -6562,6 +7083,10 @@ impl eframe::App for NodesApp {
         self.edits
             .begin(&self.project, ctx.input(|i| i.pointer.any_pressed()));
         if self.confirm_action.is_none()
+            && self.oversized_pending.is_none()
+            && self.changed_drafts_pending.is_none()
+            && self.history_drafts_pending.is_none()
+            && self.delete_drafts_pending.is_none()
             && !self.new_project_open
             && self.project_properties_name.is_none()
             && self.recovery.is_empty()
@@ -6811,8 +7336,16 @@ impl eframe::App for NodesApp {
         self.confirm_dialog(ctx);
         let showing_recovery = !self.recovery.is_empty();
         self.recovery_dialog(ctx);
+        self.oversized_drafts_dialog(ctx);
+        self.changed_drafts_dialog(ctx);
+        self.history_drafts_dialog(ctx);
+        self.delete_drafts_dialog(ctx);
         if !showing_recovery
             && self.confirm_action.is_none()
+            && self.oversized_pending.is_none()
+            && self.changed_drafts_pending.is_none()
+            && self.history_drafts_pending.is_none()
+            && self.delete_drafts_pending.is_none()
             && self.file_picker.is_none()
             && let Some(failure) = &self.external_open_failure
             && let Some(action) = failure.show(ctx)
@@ -6822,39 +7355,66 @@ impl eframe::App for NodesApp {
                 self.open_dialog(ctx);
             }
         }
-        // Handle geometry drops on the visible document before a project
-        // replacement can change it. The OS order of a mixed drop should not
-        // decide which project receives the geometry or discard the new node.
-        let mut project_drops = Vec::new();
-        for dropped in ctx.input(|i| i.raw.dropped_files.clone()) {
-            if let Some(path) = dropped.path {
-                if let Some(kind) = FileTask::dropped_import_kind(&path) {
-                    if self.cluster_editor.is_open() {
-                        self.notify(
-                            "部品の中ではファイルをドロップできません。ホームに戻ってください。",
-                            true,
-                        );
-                        continue;
+        // A recovery or departure modal owns this frame. Dismissing the
+        // recovery prompt clears `self.recovery`; restoring it also installs
+        // the recovered document. A departure modal can likewise complete in
+        // this frame. A drop delivered in the same frame must not import into,
+        // or open behind, the document being dismissed or restored, and must
+        // not replace a confirmation or Save As action that is still pending.
+        // Use the frame-start departure state plus the live state for a modal
+        // opened earlier in this frame, not the post-dialog state.
+        let departure_blocked = departure_modal_at_start || self.departure_modal_active();
+        // Priority is modal > native close > OS drops. Even a clean close has
+        // no drop target: do not import geometry or open a project behind it.
+        let close_requested = ctx.input(|input| input.viewport().close_requested());
+        if !showing_recovery && !departure_blocked && !close_requested {
+            // Handle geometry drops on the visible document before a project
+            // replacement can change it. The OS order of a mixed drop should
+            // not decide which project receives the geometry or discard the
+            // new node.
+            let mut project_drops = Vec::new();
+            for dropped in ctx.input(|i| i.raw.dropped_files.clone()) {
+                if let Some(path) = dropped.path {
+                    if let Some(kind) = FileTask::dropped_import_kind(&path) {
+                        if self.cluster_editor.is_open() {
+                            self.notify(
+                                "部品の中ではファイルをドロップできません。ホームに戻ってください。",
+                                true,
+                            );
+                            continue;
+                        }
+                        if self.workspace_mode.is_cad() {
+                            self.notify(
+                                "形状の読み込みは現在、混合モードで行ってください。",
+                                false,
+                            );
+                            continue;
+                        }
+                        // The drop itself carries no position; the last pointer position is used.
+                        let at = ctx
+                            .input(|i| i.pointer.latest_pos())
+                            .and_then(|p| self.canvas.world_at(&self.project, p));
+                        self.set_import_file(&path, kind, None, at);
+                    } else {
+                        project_drops.push(path);
                     }
-                    if self.workspace_mode.is_cad() {
-                        self.notify("形状の読み込みは現在、混合モードで行ってください。", false);
-                        continue;
-                    }
-                    // The drop itself carries no position; the last pointer position is used.
-                    let at = ctx
-                        .input(|i| i.pointer.latest_pos())
-                        .and_then(|p| self.canvas.world_at(&self.project, p));
-                    self.set_import_file(&path, kind, None, at);
-                } else {
-                    project_drops.push(path);
                 }
             }
-        }
-        for path in project_drops {
-            if self.confirm_action.is_some() {
-                break;
+            for path in project_drops {
+                if self.confirm_action.is_some() {
+                    break;
+                }
+                self.request(PendingAction::Open(path), ctx);
             }
-            self.request(PendingAction::Open(path), ctx);
+        } else if ctx.input(|i| i.raw.dropped_files.iter().any(|d| d.path.is_some())) {
+            self.notify(
+                if showing_recovery || departure_blocked {
+                    "確認画面を閉じてから、もう一度ファイルをドロップしてください。"
+                } else {
+                    "アプリを閉じようとしているため、ファイルをドロップできませんでした。"
+                },
+                false,
+            );
         }
         self.file_dialog(ctx);
         self.cad_commands.poll(ctx);
@@ -6948,6 +7508,7 @@ impl eframe::App for NodesApp {
         });
         if save_shortcut.is_some() {
             crate::gcode_ui::apply_valid_script_drafts(ctx, &mut self.project.graph);
+            crate::script_ui::apply_valid_script_drafts(ctx, &mut self.project.graph);
         }
         // The ordinary canvas edits Graph directly. Validate potential CAD
         // refresh dependencies before recording or evaluating the graph edit.
@@ -6975,7 +7536,7 @@ impl eframe::App for NodesApp {
         // Save their edits, not the previous frame. If another action opened
         // a modal or replaced the document, leave that action in control.
         if let Some(save_as) = save_shortcut {
-            self.save(save_as);
+            self.save_with_drafts(save_as, ctx);
             ctx.request_repaint();
         }
         // Include additions from help and other late-frame UI actions before saving.
@@ -7050,14 +7611,23 @@ impl eframe::App for NodesApp {
             // a concurrent native close as permission to abandon the document.
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         } else if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
-            self.apply_departing_gcode_drafts(ctx);
-            self.refresh_dirty();
-            if self.dirty {
+            self.apply_departing_script_drafts(ctx);
+            if self.has_oversized_drafts(ctx) {
+                self.block_for_oversized_drafts(ctx, DraftIntent::Departure(PendingAction::Exit));
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                // Let an existing file picker finish/cancel before presenting
-                // a different modal. A subsequent native close can ask again.
-                if self.file_picker.is_none() {
-                    self.confirm_action = Some(PendingAction::Exit);
+            } else if self
+                .block_for_changed_drafts(ctx, DraftIntent::Departure(PendingAction::Exit))
+            {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            } else {
+                self.refresh_dirty();
+                if self.dirty {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                    // Let an existing file picker finish/cancel before presenting
+                    // a different modal. A subsequent native close can ask again.
+                    if self.file_picker.is_none() {
+                        self.confirm_action = Some(PendingAction::Exit);
+                    }
                 }
             }
         }
@@ -12035,6 +12605,304 @@ mod recovery_prompt_tests {
         assert_eq!(selected, None);
         assert!(!skip);
     }
+
+    struct RecoveryScratch(PathBuf);
+
+    impl RecoveryScratch {
+        fn new(label: &str) -> Self {
+            let nonce = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let path =
+                std::env::temp_dir().join(format!("nodes-{label}-{}-{nonce}", std::process::id()));
+            std::fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+
+        fn path(&self, name: &str) -> PathBuf {
+            self.0.join(name)
+        }
+    }
+
+    impl Drop for RecoveryScratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    struct RecoveryDropSetup {
+        ctx: egui::Context,
+        app: NodesApp,
+        current: PathBuf,
+        dropped: PathBuf,
+        snapshot: Project,
+        current_bytes: Vec<u8>,
+        dropped_bytes: Vec<u8>,
+    }
+
+    fn recovery_drop_setup(label: &str) -> (RecoveryScratch, RecoveryDropSetup) {
+        let scratch = RecoveryScratch::new(label);
+        let current = scratch.path("current.morph");
+        let dropped = scratch.path("dropped.morph");
+        persistence::save(&current, &Project::new("Current", Graph::default())).unwrap();
+        persistence::save(&dropped, &Project::new("Dropped", Graph::default())).unwrap();
+        let current_bytes = std::fs::read(&current).unwrap();
+        let dropped_bytes = std::fs::read(&dropped).unwrap();
+
+        let legacy = scratch.path("recovery.morph");
+        let slot = persistence::RecoverySlot::new(&legacy).unwrap();
+        let snapshot = Project::new("Snapshot", Graph::default());
+        slot.save(&snapshot).unwrap();
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let app = NodesApp::new_with_recovery_path(&cc, Some(current.clone()), None, Some(legacy));
+        assert_eq!(app.project.name, "Current");
+        assert_eq!(app.recovery.len(), 1);
+        (
+            scratch,
+            RecoveryDropSetup {
+                ctx,
+                app,
+                current,
+                dropped,
+                snapshot,
+                current_bytes,
+                dropped_bytes,
+            },
+        )
+    }
+
+    fn run_app_frame(
+        ctx: &egui::Context,
+        app: &mut NodesApp,
+        frame: &mut eframe::Frame,
+        events: Vec<Event>,
+        dropped: Vec<PathBuf>,
+    ) -> FullOutput {
+        ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1800., 900.))),
+                events,
+                dropped_files: dropped
+                    .into_iter()
+                    .map(|path| egui::DroppedFile {
+                        path: Some(path),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+            |ctx| eframe::App::update(app, ctx, frame),
+        )
+    }
+
+    fn text_center(output: &FullOutput, label: &str) -> Pos2 {
+        fn find(shape: &Shape, clip: Rect, label: &str) -> Option<Pos2> {
+            match shape {
+                Shape::Text(text) if text.galley.text() == label => {
+                    let p = text.visual_bounding_rect().center();
+                    clip.contains(p).then_some(p)
+                }
+                Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, clip, label)),
+                _ => None,
+            }
+        }
+        output
+            .shapes
+            .iter()
+            .find_map(|shape| find(&shape.shape, shape.clip_rect, label))
+            .unwrap_or_else(|| panic!("missing recovery prompt text: {label}"))
+    }
+
+    #[test]
+    fn active_recovery_prompt_gates_os_dropped_project() {
+        let (_scratch, mut setup) = recovery_drop_setup("nodes-recovery-drop-gate");
+        let mut frame = eframe::Frame::_new_kittest();
+        run_app_frame(&setup.ctx, &mut setup.app, &mut frame, vec![], vec![]);
+        let dropped = setup.dropped.clone();
+        run_app_frame(
+            &setup.ctx,
+            &mut setup.app,
+            &mut frame,
+            vec![],
+            vec![dropped],
+        );
+
+        assert_eq!(setup.app.recovery.len(), 1, "the prompt must stay open");
+        assert_eq!(setup.app.project.name, "Current");
+        assert_eq!(setup.app.file_path.as_ref(), Some(&setup.current));
+        assert!(setup.app.confirm_action.is_none());
+        assert!(
+            setup.app.toast.active().is_some_and(|toast| toast.message
+                == "確認画面を閉じてから、もう一度ファイルをドロップしてください。"
+                && !toast.error),
+            "a gated drop must tell the user to drop the file again"
+        );
+        assert_eq!(std::fs::read(&setup.current).unwrap(), setup.current_bytes);
+        assert_eq!(std::fs::read(&setup.dropped).unwrap(), setup.dropped_bytes);
+    }
+
+    #[test]
+    fn same_frame_recovery_skip_does_not_open_dropped_project() {
+        let (_scratch, mut setup) = recovery_drop_setup("nodes-recovery-drop-skip");
+        let mut frame = eframe::Frame::_new_kittest();
+        run_app_frame(&setup.ctx, &mut setup.app, &mut frame, vec![], vec![]);
+        let output = run_app_frame(&setup.ctx, &mut setup.app, &mut frame, vec![], vec![]);
+        let skip = text_center(&output, SKIP);
+        run_app_frame(
+            &setup.ctx,
+            &mut setup.app,
+            &mut frame,
+            vec![Event::PointerMoved(skip)],
+            vec![],
+        );
+        run_app_frame(
+            &setup.ctx,
+            &mut setup.app,
+            &mut frame,
+            vec![mouse(skip, true)],
+            vec![],
+        );
+        let dropped = setup.dropped.clone();
+        run_app_frame(
+            &setup.ctx,
+            &mut setup.app,
+            &mut frame,
+            vec![mouse(skip, false)],
+            vec![dropped],
+        );
+
+        assert!(
+            setup.app.recovery.is_empty(),
+            "skip must dismiss the prompt"
+        );
+        assert_eq!(setup.app.project.name, "Current");
+        assert_eq!(setup.app.file_path.as_ref(), Some(&setup.current));
+        assert!(setup.app.confirm_action.is_none());
+        assert!(
+            setup.app.toast.active().is_some_and(|toast| toast.message
+                == "確認画面を閉じてから、もう一度ファイルをドロップしてください。"
+                && !toast.error),
+            "a same-frame gated drop must tell the user to drop the file again"
+        );
+        assert_eq!(std::fs::read(&setup.dropped).unwrap(), setup.dropped_bytes);
+    }
+
+    #[test]
+    fn same_frame_recovery_restore_does_not_open_dropped_project() {
+        let (_scratch, mut setup) = recovery_drop_setup("nodes-recovery-drop-restore");
+        let mut frame = eframe::Frame::_new_kittest();
+        run_app_frame(&setup.ctx, &mut setup.app, &mut frame, vec![], vec![]);
+        let output = run_app_frame(&setup.ctx, &mut setup.app, &mut frame, vec![], vec![]);
+        let open = text_center(&output, OPEN);
+        run_app_frame(
+            &setup.ctx,
+            &mut setup.app,
+            &mut frame,
+            vec![Event::PointerMoved(open)],
+            vec![],
+        );
+        run_app_frame(
+            &setup.ctx,
+            &mut setup.app,
+            &mut frame,
+            vec![mouse(open, true)],
+            vec![],
+        );
+        let dropped = setup.dropped.clone();
+        run_app_frame(
+            &setup.ctx,
+            &mut setup.app,
+            &mut frame,
+            vec![mouse(open, false)],
+            vec![dropped],
+        );
+
+        assert!(
+            setup.app.recovery.is_empty(),
+            "restore must dismiss the prompt"
+        );
+        assert_eq!(setup.app.project, setup.snapshot);
+        assert!(setup.app.dirty && setup.app.recovered_copy);
+        assert!(setup.app.file_path.is_none());
+        assert!(
+            setup.app.confirm_action.is_none(),
+            "the same-frame drop must not queue a project open"
+        );
+        assert_eq!(std::fs::read(&setup.dropped).unwrap(), setup.dropped_bytes);
+    }
+
+    #[test]
+    fn corrupt_latest_keeps_previous_selectable_and_preserves_files() {
+        let scratch = RecoveryScratch::new("nodes-recovery-previous");
+        let opened = scratch.path("opened.morph");
+        persistence::save(&opened, &Project::new("Opened", Graph::default())).unwrap();
+        let opened_bytes = std::fs::read(&opened).unwrap();
+
+        let legacy = scratch.path("recovery.morph");
+        let slot = persistence::RecoverySlot::new(&legacy).unwrap();
+        let older = Project::new("Older", Graph::default());
+        let newer = Project::new("Newer", Graph::default());
+        slot.save(&older).unwrap();
+        slot.save(&newer).unwrap();
+        let latest = slot.path().to_path_buf();
+        let previous = latest.with_file_name("previous.morph");
+        let latest_checksum = latest.with_extension("morph.checksum");
+        let previous_checksum = previous.with_extension("morph.checksum");
+
+        // Corrupt only the latest payload; its checksum sidecar and the
+        // previous generation stay intact.
+        std::fs::write(&latest, b"{broken").unwrap();
+        let latest_bytes = std::fs::read(&latest).unwrap();
+        let previous_bytes = std::fs::read(&previous).unwrap();
+        let latest_checksum_bytes = std::fs::read(&latest_checksum).unwrap();
+        let previous_checksum_bytes = std::fs::read(&previous_checksum).unwrap();
+
+        let candidates = persistence::list_recovery_paths(&legacy).unwrap();
+        assert_eq!(candidates.len(), 2);
+        assert!(candidates.contains(&latest));
+        assert!(candidates.contains(&previous));
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app =
+            NodesApp::new_with_recovery_path(&cc, Some(opened.clone()), None, Some(legacy));
+        assert_eq!(app.recovery.len(), 2);
+        assert!(app.recovery.contains(&latest));
+        assert!(app.recovery.contains(&previous));
+
+        let error = app.restore_recovery(&latest, &ctx).unwrap_err();
+        assert!(error.contains("チェックサム"), "{error}");
+        assert_eq!(app.project.name, "Opened");
+        assert_eq!(app.file_path.as_ref(), Some(&opened));
+        assert_eq!(
+            app.recovery.len(),
+            2,
+            "a failed selection must keep both candidates"
+        );
+
+        app.restore_recovery(&previous, &ctx).unwrap();
+        assert_eq!(app.project, older);
+        assert!(app.dirty && app.recovered_copy);
+        assert!(app.file_path.is_none());
+        assert!(app.recovery.is_empty());
+
+        assert_eq!(std::fs::read(&opened).unwrap(), opened_bytes);
+        assert_eq!(std::fs::read(&latest).unwrap(), latest_bytes);
+        assert_eq!(std::fs::read(&previous).unwrap(), previous_bytes);
+        assert_eq!(
+            std::fs::read(&latest_checksum).unwrap(),
+            latest_checksum_bytes
+        );
+        assert_eq!(
+            std::fs::read(&previous_checksum).unwrap(),
+            previous_checksum_bytes
+        );
+        assert!(!app.save_to(opened));
+        assert!(!app.save_to(previous));
+    }
 }
 
 #[cfg(test)]
@@ -12134,6 +13002,9 @@ mod coordinates_product_ui_tests;
 #[cfg(test)]
 #[path = "evaluation_cancel_recovery_tests.rs"]
 mod evaluation_cancel_recovery_tests;
+#[cfg(test)]
+#[path = "rhai_script_draft_tests.rs"]
+mod rhai_script_draft_tests;
 #[cfg(test)]
 mod save_copy_tests;
 #[cfg(test)]

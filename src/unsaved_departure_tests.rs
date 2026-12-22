@@ -10,7 +10,7 @@ impl Drop for Scratch {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Destination {
     New,
     Open,
@@ -86,6 +86,15 @@ impl Fixture {
         close: bool,
         drop: Option<PathBuf>,
     ) -> egui::FullOutput {
+        self.frame_with_drops(events, close, drop.into_iter().collect())
+    }
+
+    fn frame_with_drops(
+        &mut self,
+        events: Vec<egui::Event>,
+        close: bool,
+        drops: Vec<PathBuf>,
+    ) -> egui::FullOutput {
         // No recovery write into the real user profile during these fixtures.
         self.app.last_autosave = Instant::now();
         let mut input = egui::RawInput {
@@ -95,7 +104,7 @@ impl Fixture {
                 egui::vec2(1800., 1000.),
             )),
             events,
-            dropped_files: drop
+            dropped_files: drops
                 .into_iter()
                 .map(|path| egui::DroppedFile {
                     path: Some(path),
@@ -155,6 +164,10 @@ impl Fixture {
     }
 
     fn click(&mut self, label: &str) -> egui::FullOutput {
+        self.click_with_drop(label, None)
+    }
+
+    fn click_with_drop(&mut self, label: &str, drop: Option<PathBuf>) -> egui::FullOutput {
         // The first modal frame registers its layer; use the following paint
         // output to locate the real localized button, not a fixed coordinate.
         self.frame(vec![], false, None);
@@ -168,7 +181,7 @@ impl Fixture {
             modifiers: egui::Modifiers::NONE,
         };
         self.frame(vec![button(true)], false, None);
-        self.frame(vec![button(false)], false, None)
+        self.frame(vec![button(false)], false, drop)
     }
 
     fn assert_kept(&self, edited: &Graph, path: Option<&Path>) {
@@ -367,4 +380,167 @@ fn deferred_untitled_save_retains_its_destination_through_close_and_drop() {
         }
         assert_eq!(std::fs::read(&f.source).unwrap(), f.original);
     }
+}
+
+#[test]
+fn same_frame_confirmation_completion_drop_keeps_the_chosen_destination() {
+    for destination in [Destination::New, Destination::Open, Destination::Exit] {
+        for label in ["保存して進む", "保存せず進む"] {
+            let mut f = Fixture::new();
+            let edited = f.edit();
+            f.begin(destination);
+            let third = f.root.0.join("third.morph");
+            persistence::save(&third, &Project::new("Third", Graph::default())).unwrap();
+
+            let output = f.click_with_drop(label, Some(third));
+            f.assert_departed(destination, &output);
+            if label == "保存して進む" {
+                assert_eq!(persistence::load(&f.source).unwrap().graph, edited);
+            } else {
+                assert_eq!(std::fs::read(&f.source).unwrap(), f.original);
+            }
+            if destination == Destination::Exit {
+                assert_eq!(f.app.project.graph, edited);
+                assert_eq!(f.app.file_path.as_deref(), Some(f.source.as_path()));
+            }
+        }
+    }
+}
+
+#[test]
+fn geometry_drop_does_not_edit_behind_a_confirmation_or_save_as() {
+    let stl = b"solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid t\n";
+
+    let mut f = Fixture::new();
+    let edited = f.edit();
+    f.begin(Destination::Open);
+    let confirmation = f.root.0.join("part.stl");
+    std::fs::write(&confirmation, stl).unwrap();
+    f.frame(vec![], false, Some(confirmation));
+    assert_eq!(f.app.project.graph, edited);
+    assert!(f.app.dirty);
+    assert!(matches!(
+        &f.app.confirm_action,
+        Some(PendingAction::Open(path)) if path == &f.other
+    ));
+
+    let mut f = Fixture::new();
+    f.request_new();
+    f.frame(vec![], false, None);
+    let edited = f.edit();
+    f.begin(Destination::Open);
+    f.click("保存して進む");
+    assert!(matches!(
+        &f.app.after_save,
+        Some(PendingAction::Open(path)) if path == &f.other
+    ));
+    assert!(
+        f.app
+            .file_picker
+            .as_ref()
+            .is_some_and(|picker| picker.task == FileTask::Save)
+    );
+    let save_as = f.root.0.join("save-as.stl");
+    std::fs::write(&save_as, stl).unwrap();
+    f.frame(vec![], false, Some(save_as));
+    assert_eq!(f.app.project.graph, edited);
+    assert!(f.app.dirty);
+    assert!(matches!(
+        &f.app.after_save,
+        Some(PendingAction::Open(path)) if path == &f.other
+    ));
+    assert!(
+        f.app
+            .file_picker
+            .as_ref()
+            .is_some_and(|picker| picker.task == FileTask::Save)
+    );
+}
+
+#[test]
+fn close_request_without_modal_blocks_project_drop_on_clean_document() {
+    let mut f = Fixture::new();
+    let before = f.app.project.graph.clone();
+    let other = f.other.clone();
+    let output = f.frame_with_drops(vec![], true, vec![other]);
+    assert_eq!(f.app.project.graph, before);
+    assert_eq!(f.app.file_path.as_ref(), Some(&f.source));
+    assert!(f.app.confirm_action.is_none());
+    assert!(!f.app.dirty);
+    assert!(!has_command(&output, true));
+    assert_eq!(std::fs::read(&f.other).unwrap(), f.other_bytes);
+}
+
+#[test]
+fn close_request_without_modal_blocks_project_drop_and_asks_exit_when_dirty() {
+    let mut f = Fixture::new();
+    let edited = f.edit();
+    let other = f.other.clone();
+    let output = f.frame_with_drops(vec![], true, vec![other]);
+    assert!(has_command(&output, true));
+    assert!(matches!(f.app.confirm_action, Some(PendingAction::Exit)));
+    assert!(!matches!(
+        f.app.confirm_action,
+        Some(PendingAction::Open(_))
+    ));
+    assert_eq!(f.app.project.graph, edited);
+    assert_eq!(f.app.file_path.as_ref(), Some(&f.source));
+    assert!(f.app.dirty);
+    assert_eq!(std::fs::read(&f.other).unwrap(), f.other_bytes);
+}
+
+#[test]
+fn close_request_blocks_mixed_geometry_and_project_drops_in_both_orders() {
+    let stl = b"solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid t\n";
+    for order in 0..2 {
+        let mut f = Fixture::new();
+        let edited = f.edit();
+        let mesh = f.root.0.join(format!("close-drop-{order}.stl"));
+        std::fs::write(&mesh, stl).unwrap();
+        let mesh_bytes = std::fs::read(&mesh).unwrap();
+        let drops = if order == 0 {
+            vec![mesh.clone(), f.other.clone()]
+        } else {
+            vec![f.other.clone(), mesh.clone()]
+        };
+
+        let output = f.frame_with_drops(vec![], true, drops);
+
+        assert!(has_command(&output, true));
+        assert!(matches!(f.app.confirm_action, Some(PendingAction::Exit)));
+        assert!(!matches!(
+            f.app.confirm_action,
+            Some(PendingAction::Open(_))
+        ));
+        assert_eq!(f.app.project.graph, edited);
+        assert_eq!(f.app.file_path.as_ref(), Some(&f.source));
+        assert!(f.app.dirty);
+        assert_eq!(std::fs::read(&f.other).unwrap(), f.other_bytes);
+        assert_eq!(std::fs::read(&mesh).unwrap(), mesh_bytes);
+    }
+}
+
+#[test]
+fn failed_save_with_same_frame_drop_keeps_the_pending_destination() {
+    let mut f = Fixture::new();
+    let edited = f.edit();
+    f.begin(Destination::Open);
+    let parent = f.source.parent().unwrap().to_path_buf();
+    let moved = f.root.0.join("moved");
+    std::fs::rename(&parent, &moved).unwrap();
+    let third = f.root.0.join("third.morph");
+    persistence::save(&third, &Project::new("Third", Graph::default())).unwrap();
+
+    let output = f.click_with_drop("保存して進む", Some(third));
+    f.assert_kept(&edited, Some(&f.source));
+    assert!(matches!(
+        &f.app.confirm_action,
+        Some(PendingAction::Open(path)) if path == &f.other
+    ));
+    assert!(f.app.after_save.is_none());
+    assert!(!has_command(&output, false));
+    assert!(f.app.toast.active().is_some_and(|toast| toast.error));
+
+    std::fs::rename(&moved, &parent).unwrap();
+    assert_eq!(std::fs::read(&f.source).unwrap(), f.original);
 }
