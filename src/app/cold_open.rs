@@ -1,7 +1,7 @@
 //! A cold-open failure must not disappear while an Explorer launch is still loading.
 use eframe::egui;
 use nodes::persistence::{self, Project};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
 pub(super) struct Failure {
@@ -16,18 +16,27 @@ pub(super) enum Action {
     Retry,
 }
 
-/// Read the requested file without changing it or assigning it to a fallback project.
-pub(super) fn load(path: PathBuf) -> Result<(Project, PathBuf, Vec<u8>), Failure> {
-    match persistence::load_with_bytes(&path) {
-        Ok((project, bytes)) => Ok((project, path, bytes)),
-        Err(reason) => Err(Failure {
+impl Failure {
+    fn new(path: &Path, reason: String) -> Self {
+        Self {
             basename: path
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "ファイル名不明".into()),
             reason,
             details_open: std::cell::Cell::new(false),
-        }),
+        }
+    }
+}
+
+/// Validate and read the requested file without changing it or assigning it to a fallback project.
+pub(super) fn load(path: PathBuf) -> Result<(Project, PathBuf, Vec<u8>), Failure> {
+    if let Some(reason) = crate::file_picker::path_validation_error(&path) {
+        return Err(Failure::new(&path, reason.to_owned()));
+    }
+    match persistence::load_with_bytes(&path) {
+        Ok((project, bytes)) => Ok((project, path, bytes)),
+        Err(reason) => Err(Failure::new(&path, reason)),
     }
 }
 
@@ -250,6 +259,22 @@ mod tests {
         assert_eq!(source.as_slice(), &bytes[..]);
         assert!(!project.graph.nodes.is_empty());
         assert_eq!(fs::read(path).unwrap(), bytes);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_invalid_requested_paths_fail_validation_before_loading() {
+        let folder = Temp::new();
+        for (name, expected) in [
+            ("base:secret.morph", "コロン"),
+            ("bad?.morph", "禁止文字"),
+            ("bad\u{0001}.morph", "制御文字"),
+            ("CON.morph", "予約"),
+        ] {
+            let path = folder.0.join(name);
+            let failure = load(path).unwrap_err();
+            assert!(failure.reason.contains(expected), "{}", failure.reason);
+        }
     }
 
     fn label(shape: &egui::Shape, text: &str) -> Option<egui::Pos2> {
