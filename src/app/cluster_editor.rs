@@ -77,7 +77,7 @@ fn commit_inner(root: &mut Graph, path: &[Step], mut candidate: Graph) -> Result
     // Legacy graphs can contain slots beyond a definition's declared inputs.
     // Do not silently create new wires to such slots in this editor.
     for node in &candidate.nodes {
-        if node.kind != NodeKind::Cluster {
+        if !cluster::is_definition_node(node.kind) {
             continue;
         }
         let count = cluster::real_input_count(root, node);
@@ -325,7 +325,9 @@ impl ClusterEditor {
                                         {
                                             continue;
                                         }
-                                        if let Some(default) = input.default {
+                                        if let Some(default) =
+                                            cluster::input_default(root, &node, index, input)
+                                        {
                                             let control = super::inspector_numeric_spec(&view.graph, &node, input);
                                             let spec = control.as_ref().unwrap_or(input);
                                             let label = cluster::input_label(root, &node, index, input);

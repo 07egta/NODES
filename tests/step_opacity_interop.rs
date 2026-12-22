@@ -106,3 +106,73 @@ fn open_sheet_keeps_optional_single_face_appearance() {
         }
     }
 }
+
+#[test]
+fn translated_style_covers_every_piece_of_a_split_periodic_face() {
+    use nodes::kernel_bridge as kb;
+    use solidcraft_kernel::FaceSource;
+
+    let go = || false;
+    let input = include_str!("fixtures/step/foreign-full-cylinder.step");
+    assert_eq!(input.matches("#17 = ADVANCED_FACE").count(), 1);
+    assert!(!input.contains("#9001"));
+    let plain = kb::step_import_document(input, &go).unwrap();
+    assert_eq!(plain.bodies.len(), 1);
+    assert!(plain.bodies[0].body.paint().is_none());
+
+    // One external authored style on the original periodic STEP face, not
+    // independent styles hand-attached to pieces after conversion.
+    let styles = "
+#9001 = COLOUR_RGB('',0.125,0.5,0.75);
+#9002 = FILL_AREA_STYLE_COLOUR('',#9001);
+#9003 = FILL_AREA_STYLE('',(#9002));
+#9004 = SURFACE_STYLE_FILL_AREA(#9003);
+#9005 = SURFACE_STYLE_TRANSPARENT(0.25);
+#9006 = SURFACE_STYLE_RENDERING_WITH_PROPERTIES(.CONSTANT_SHADING.,#9001,(#9005));
+#9007 = SURFACE_SIDE_STYLE('',(#9004,#9006));
+#9008 = SURFACE_STYLE_USAGE(.BOTH.,#9007);
+#9009 = PRESENTATION_STYLE_ASSIGNMENT((#9008));
+#9010 = STYLED_ITEM('face opacity',(#9009),#17);
+#9011 = MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',(#9010),#81);
+";
+    let at = input.rfind("ENDSEC;").unwrap();
+    let file = format!("{}{styles}{}", &input[..at], &input[at..]);
+    let check = |raw: &str, expect_one_authored_face: bool| {
+        let doc = kb::step_import_document(raw, &go).unwrap();
+        let [sheet] = doc.bodies.as_slice() else {
+            panic!("one intentional native open sheet")
+        };
+        let count = sheet.body.face_count();
+        assert!(!sheet.closed && !sheet.body.is_mesh() && count > 1);
+        if expect_one_authored_face {
+            assert_eq!(sheet.file_faces, 1);
+            assert_eq!(sheet.face_origin, vec![17; count]);
+            let sources = sheet.body.face_sources().unwrap();
+            assert_eq!(sources.len(), count);
+            assert!(
+                sources
+                    .iter()
+                    .all(|source| matches!(source, Some(FaceSource::Imported { face: 17, .. })))
+            );
+        }
+        let paint = sheet.body.paint().expect("retained native face paint");
+        assert_eq!(paint.faces.len(), count);
+        let mut indices = Vec::new();
+        for styled in &paint.faces {
+            indices.push(styled.face);
+            assert_eq!(styled.color, [0.125, 0.5, 0.75]);
+            assert_eq!(styled.opacity, 0.75);
+        }
+        indices.sort_unstable();
+        assert_eq!(indices, (0..count).collect::<Vec<_>>());
+        let m = solidcraft_kernel::measure(&sheet.body).unwrap();
+        assert!((m.area - 24. * std::f64::consts::PI).abs() < 0.01);
+    };
+    check(&file, true);
+    let parts = kb::step_import(&file, &go).unwrap();
+    let [sheet] = parts.as_slice() else {
+        panic!("one sheet to re-export")
+    };
+    let again = kb::step_export(&[sheet], &go).unwrap();
+    check(&again, false);
+}
