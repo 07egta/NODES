@@ -1623,11 +1623,29 @@ pub fn boolean(a: &BrepValue, b: &BrepValue, op: Bool, stop: Stop) -> R<BrepValu
                 // The kernel may produce a valid B-rep whose trimmed faces leave gaps in
                 // the mesh, for example at the tangencies of two equal crossing cylinders.
                 // Keep the original body for STEP, measurement and subsequent operations.
-                let preview =
-                    faceted_boolean_preview(a.body(), b.body(), result.body(), kop, stop)?;
-                result.preview = Arc::new(preview);
-                result.closed = true;
-                result.recovered_boolean_preview = true;
+                let chord = tol::body_chord(result.body());
+                match faceted_boolean_preview(a.body(), b.body(), result.body(), kop, stop) {
+                    Ok(preview) => {
+                        result.preview = Arc::new(preview);
+                        result.closed = true;
+                        result.recovered_boolean_preview = true;
+                    }
+                    Err(error) if error == STOPPED => return Err(error),
+                    Err(error) => {
+                        // An input imported from STEP can have a cracked reference display mesh
+                        // on some platforms (see finish_exchange_import), which the faceted
+                        // Boolean refuses. The exact result can still get a checked display mesh.
+                        match planned_native_boolean_preview(result.body(), chord, stop) {
+                            Ok(Some(preview)) => {
+                                result.preview = Arc::new(preview);
+                                result.closed = true;
+                            }
+                            Ok(None) => return Err(error),
+                            Err(fallback) if fallback == STOPPED => return Err(fallback),
+                            Err(_) => return Err(error),
+                        }
+                    }
+                }
             }
             require_closed_preview(what, &result, stop)?;
             Ok(result)
