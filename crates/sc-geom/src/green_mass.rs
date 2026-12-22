@@ -767,13 +767,11 @@ fn face_at_level(
     let sign = if z == 0 { 1.0 } else { -1.0 };
     let mut total = [0.0; N];
     let mut reduce = chart.period[z].is_some() || traced.loops.is_empty();
-    for (k, ((pieces, limits), turn)) in traced.loops.iter().zip(&traced.ends).zip(&traced.turns).enumerate() {
+    for ((pieces, limits), turn) in traced.loops.iter().zip(&traced.ends).zip(&traced.turns) {
         reduce |= chart.period[p].is_some_and(|period| turn[p].abs() > 0.5 * period);
-        let before_loop = total[0];
         for (piece, cuts) in pieces {
             // The traversal direction of the curve parameter.
             let direction = if piece.t[1] > piece.t[0] { 1.0 } else { -1.0 };
-            let before = total;
             for pair in cuts.windows(2) {
                 let [a, b] = pair else { continue };
                 if (work.stop)() {
@@ -857,7 +855,7 @@ pub fn integrate(faces: &[Face<'_>], reference: P3, size: f64, options: Options,
     let mut error: f64 = 0.0;
     let mut deviation: f64 = 0.0;
     let mut edges = 0;
-    for (index, face) in faces.iter().enumerate() {
+    for face in faces.iter() {
         if stop() {
             return Err(CANCELLED);
         }
