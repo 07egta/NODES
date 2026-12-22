@@ -1459,13 +1459,13 @@ fn far_origin_cylinder_round_trips_with_local_tolerance() {
     let second_model = &second_decoded.ir().model;
     assert_eq!(second_model.faces.len(), 4);
     assert_source_sides_preserved(&source, second_model);
-    assert_source_sides_preserved(&imported[0], second_model);
+    assert_source_sides_preserved(&first, second_model);
     assert_side_nurbs_contract(&source, second_model);
     assert_rim_nurbs_contract(second_model, 8, 2);
     assert_cylinder_ir_geometry(second_model, center, direction, 2.5, 7.0, tolerance);
     assert_seams_follow_vertices(
         second_model,
-        source_seam_vertices_match_poles(&imported[0]),
+        source_seam_vertices_match_poles(&first),
         tolerance,
     );
     let mut second_import =
