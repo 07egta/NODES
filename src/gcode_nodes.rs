@@ -4273,7 +4273,7 @@ mod tests {
         let job = GcodeJob::new(printer);
         let mesh = hollow_box(0.0, 20.0, 5.0, 15.0);
         let tree = Tree::single(Value::Mesh(Arc::new(mesh.clone())));
-        let slices = slice_mesh(&tree, &mesh, &job, 1.0, false, &never).unwrap();
+        let (slices, _) = slice_mesh(&tree, &mesh, &job, 1.0, false, &never).unwrap();
         let mut job = job;
         job.slices = slices;
         job.profile.layer_h = 1.0;
