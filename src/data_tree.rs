@@ -1,7 +1,7 @@
 //! Bounded, deterministic data-tree operations independent of geometry.
 //! GH1-inspired matching; see docs/DATA_TREE_ENGINE.md for deliberate differences.
 use crate::model::{MAX_ITEMS, MAX_TOTAL_WEIGHT, Tree, Value};
-use std::collections::{BTreeMap, btree_map};
+use std::collections::{BTreeMap, BTreeSet, btree_map};
 use std::fmt::Write as _;
 
 pub type Path = Vec<u32>;
@@ -663,6 +663,48 @@ impl<'a> Iterator for BranchMatches<'a> {
     fn size_hint(&self) -> (usize, Option<usize>) {
         (self.remaining, Some(self.remaining))
     }
+}
+
+/// Legacy exact-path matching. Preserve a non-root single input path and
+/// broadcast single branches only when there is no value at the same path.
+/// Unlike ordinal matching, two mismatched multi-branch inputs do not repeat
+/// or align by ordinal position. The caller retains the evaluation budgets.
+pub(crate) fn legacy_branch_matches<'a, T: AsRef<Tree> + 'a>(
+    inputs: &'a [T],
+) -> impl Iterator<Item = BranchMatch<'a>> + 'a {
+    let mut paths = BTreeSet::new();
+    for tree in inputs
+        .iter()
+        .map(AsRef::as_ref)
+        .filter(|tree| tree.branches.len() > 1 || tree.branches.keys().any(|p| p.as_slice() != [0]))
+    {
+        paths.extend(tree.branches.keys().cloned());
+    }
+    if paths.is_empty() {
+        for tree in inputs.iter().map(AsRef::as_ref) {
+            paths.extend(tree.branches.keys().cloned());
+        }
+    }
+    paths.into_iter().map(move |path| {
+        let lists = inputs
+            .iter()
+            .map(AsRef::as_ref)
+            .map(|tree| {
+                tree.branches
+                    .get(&path)
+                    .or_else(|| {
+                        if tree.branches.len() == 1 {
+                            tree.branches.values().next()
+                        } else {
+                            None
+                        }
+                    })
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[])
+            })
+            .collect();
+        BranchMatch { path, lists }
+    })
 }
 
 /// Lazily match borrowed input trees without cloning their branch maps or values.
@@ -1970,5 +2012,68 @@ mod branch_storage_tests {
         }
         assert!(branch(&tree, &[1000, 0]).is_none());
         assert!(validate_topology(&tree).is_err());
+    }
+}
+
+#[cfg(test)]
+mod legacy_exact_path_tests {
+    use super::*;
+    use std::borrow::Cow;
+
+    #[test]
+    fn mismatched_multi_branch_inputs_keep_exact_paths_and_missing_values() {
+        let source = Tree {
+            branches: BTreeMap::from([
+                (vec![2, 7], vec![Value::Number(20.)]),
+                (vec![9], vec![Value::Number(50.)]),
+            ]),
+        };
+        let indices = Tree {
+            branches: BTreeMap::from([
+                (vec![2, 7], vec![Value::Number(1.)]),
+                (vec![10], vec![Value::Number(2.)]),
+            ]),
+        };
+        let wrap = Tree::single(Value::Number(0.));
+        let inputs = [
+            Cow::Borrowed(&source),
+            Cow::Borrowed(&indices),
+            Cow::Borrowed(&wrap),
+        ];
+        let mut matched = legacy_branch_matches(&inputs);
+        let first = matched.next().unwrap();
+        assert_eq!(first.path, vec![2, 7]);
+        assert_eq!(
+            first.lists,
+            vec![
+                &[Value::Number(20.)][..],
+                &[Value::Number(1.)][..],
+                &[Value::Number(0.)][..],
+            ]
+        );
+        let missing_index = matched.next().unwrap();
+        assert_eq!(missing_index.path, vec![9]);
+        assert_eq!(missing_index.lists[0], &[Value::Number(50.)]);
+        assert!(missing_index.lists[1].is_empty());
+        assert_eq!(missing_index.lists[2], &[Value::Number(0.)]);
+        let missing_list = matched.next().unwrap();
+        assert_eq!(missing_list.path, vec![10]);
+        assert!(missing_list.lists[0].is_empty());
+        assert_eq!(missing_list.lists[1], &[Value::Number(2.)]);
+        assert!(matched.next().is_none());
+    }
+
+    #[test]
+    fn single_non_root_branch_broadcasts_root_scalar_without_creating_root() {
+        let lone = Tree {
+            branches: BTreeMap::from([(vec![9], vec![])]),
+        };
+        let scalar = Tree::single(Value::Number(2.));
+        let input = [Cow::Borrowed(&lone), Cow::Borrowed(&scalar)];
+        let matched: Vec<_> = legacy_branch_matches(&input).collect();
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0].path, vec![9]);
+        assert!(matched[0].lists[0].is_empty());
+        assert_eq!(matched[0].lists[1], &[Value::Number(2.)]);
     }
 }

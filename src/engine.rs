@@ -1109,73 +1109,82 @@ pub(crate) fn node_inputs<'a>(
         } else {
             return Err(format!("「{}」を接続してください。", spec.label));
         };
-        let tree = if let Some(&mode) = node.params.get(&format!("{}{}", dt::PORT_PREFIX, spec.key))
-        {
-            let mode = dt::PortTransform::from_number(mode)?;
-            if mode == dt::PortTransform::None {
-                dt::validate_topology(&tree)?;
-                tree
-            } else {
-                Cow::Owned(dt::apply_transform(&tree, mode)?)
-            }
-        } else {
+        inputs.push(prepare_input_tree(node, spec, tree, cancel)?);
+    }
+    Ok(inputs)
+}
+
+// Shared input transforms and value bounds for legacy and native port graphs.
+pub(crate) fn prepare_input_tree<'a>(
+    node: &Node,
+    spec: &crate::model::InputSpec,
+    tree: Cow<'a, Tree>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Cow<'a, Tree>, String> {
+    let tree = if let Some(&mode) = node.params.get(&format!("{}{}", dt::PORT_PREFIX, spec.key)) {
+        let mode = dt::PortTransform::from_number(mode)?;
+        if mode == dt::PortTransform::None {
+            dt::validate_topology(&tree)?;
             tree
-        };
-        let tree = if node.params.get(&format!(
-            "{}{}",
-            crate::data_tree_nodes::INVERT_PREFIX,
-            spec.key
-        )) == Some(&1.)
-        {
-            if !crate::data_tree_nodes::supports_invert(node.kind, spec.key) {
-                return Err("入力反転のポートが無効です。".into());
-            }
-            let mut tree = tree.into_owned();
-            for value in tree.branches.values_mut().flatten() {
-                cancelled(cancel)?;
-                *value = Value::Number(if value.number()? == 0. { 1. } else { 0. });
-            }
-            Cow::Owned(tree)
         } else {
-            tree
-        };
-        for (path, values) in &tree.branches {
-            for (index, value) in values.iter().enumerate() {
-                cancelled(cancel)?;
-                let site = || format!("{}[{}]", dt::path_text(path), index);
-                if !spec.kind.accepts(value.kind()) {
+            Cow::Owned(dt::apply_transform(&tree, mode)?)
+        }
+    } else {
+        tree
+    };
+    let tree = if node.params.get(&format!(
+        "{}{}",
+        crate::data_tree_nodes::INVERT_PREFIX,
+        spec.key
+    )) == Some(&1.)
+    {
+        if !crate::data_tree_nodes::supports_invert(node.kind, spec.key) {
+            return Err("入力反転のポートが無効です。".into());
+        }
+        let mut tree = tree.into_owned();
+        for value in tree.branches.values_mut().flatten() {
+            cancelled(cancel)?;
+            *value = Value::Number(if value.number()? == 0. { 1. } else { 0. });
+        }
+        Cow::Owned(tree)
+    } else {
+        tree
+    };
+    for (path, values) in &tree.branches {
+        for (index, value) in values.iter().enumerate() {
+            cancelled(cancel)?;
+            let site = || format!("{}[{}]", dt::path_text(path), index);
+            if !spec.kind.accepts(value.kind()) {
+                return Err(format!(
+                    "「{}」{} には {} が必要です（現在: {}）。",
+                    spec.label,
+                    site(),
+                    spec.kind.label(),
+                    value.kind().label()
+                ));
+            }
+            if spec.default.is_some() {
+                let n = value.number()?;
+                if n < spec.min || n > spec.max {
                     return Err(format!(
-                        "「{}」{} には {} が必要です（現在: {}）。",
+                        "「{}」{} は {} 〜 {} の範囲にしてください。",
                         spec.label,
                         site(),
-                        spec.kind.label(),
-                        value.kind().label()
+                        spec.min,
+                        spec.max
                     ));
                 }
-                if spec.default.is_some() {
-                    let n = value.number()?;
-                    if n < spec.min || n > spec.max {
-                        return Err(format!(
-                            "「{}」{} は {} 〜 {} の範囲にしてください。",
-                            spec.label,
-                            site(),
-                            spec.min,
-                            spec.max
-                        ));
-                    }
-                    if spec.integer && n.fract() != 0.0 && !node.kind.rounds_wired_numbers() {
-                        return Err(format!(
-                            "「{}」{} は整数にしてください。",
-                            spec.label,
-                            site()
-                        ));
-                    }
+                if spec.integer && n.fract() != 0.0 && !node.kind.rounds_wired_numbers() {
+                    return Err(format!(
+                        "「{}」{} は整数にしてください。",
+                        spec.label,
+                        site()
+                    ));
                 }
             }
         }
-        inputs.push(tree);
     }
-    Ok(inputs)
+    Ok(tree)
 }
 
 pub(crate) fn evaluate_node(
@@ -1349,37 +1358,7 @@ pub(crate) fn evaluate_node(
         ordinal = dt::branch_matches(&borrowed)?;
         &mut ordinal
     } else {
-        let mut paths = BTreeSet::new();
-        for tree in inputs
-            .iter()
-            .filter(|t| t.branches.len() > 1 || t.branches.keys().any(|p| p.as_slice() != [0]))
-        {
-            paths.extend(tree.branches.keys().cloned());
-        }
-        if paths.is_empty() {
-            for tree in &inputs {
-                paths.extend(tree.branches.keys().cloned());
-            }
-        }
-        legacy = paths.into_iter().map(|path| {
-            let lists: Vec<&[Value]> = inputs
-                .iter()
-                .map(|t| {
-                    t.branches
-                        .get(&path)
-                        .or_else(|| {
-                            if t.branches.len() == 1 {
-                                t.branches.values().next()
-                            } else {
-                                None
-                            }
-                        })
-                        .map(Vec::as_slice)
-                        .unwrap_or(&[])
-                })
-                .collect();
-            dt::BranchMatch { path, lists }
-        });
+        legacy = dt::legacy_branch_matches(&inputs);
         &mut legacy
     };
     // Both matchers yield unique paths in ascending order (master keys then
