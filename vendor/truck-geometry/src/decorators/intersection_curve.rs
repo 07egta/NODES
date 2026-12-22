@@ -393,14 +393,13 @@ where
     // that search ran for every point and made dividing an intersection edge on a large B-spline
     // surface take seconds. A point the hinted projection misses is searched for as before.
     fn parameter_division(&self, range: (f64, f64), tol: f64) -> (Vec<f64>, Vec<Point3>) {
-        // SolidCraft: a tolerance finer than the one the points are projected to within (or not a
-        // number) divides at that one instead of panicking: the points are only found to within
-        // it anyway, so dividing finer would only recurse without end. truck asserted the
-        // tolerance, and a join whose caller asked for less failed on the panic (#4623). That
-        // tolerance is truck's `TOLERANCE` for the shape as it is first made, and finer on a part
-        // small enough for the kernel to keep it in proportion (see `evaluation_tolerance`).
-        let floor = self.evaluation_tolerance();
-        let tol = if tol >= floor { tol } else { floor };
+        // SolidCraft: a tolerance finer than truck's (or not a number) divides at truck's
+        // instead of panicking: truck asserted the tolerance, and a join whose caller asked for
+        // less failed on the panic (#4623). A small part's curve is projected to within its finer
+        // `evaluation_tolerance`, but that is only the projection's distance: the division floor
+        // stays truck's `TOLERANCE` (#4623's contract, held by
+        // `crates/sc-kernel/src/issue_1038_tests.rs`).
+        let tol = if tol >= TOLERANCE { tol } else { TOLERANCE };
         let start = self.hinted_triple(range.0, None);
         let end = self.hinted_triple(range.1, None);
         hinted_sub_division(self, range, (start, end), tol, 100)

@@ -157,9 +157,12 @@ Changes:
   area by 2.8e-7 of itself for the fixed 1e-6 mm. `double_projection` and `nearest::project`
   keep their signature and still hold points to `TOLERANCE`; `double_projection_within` and
   `nearest::project_within` take the distance, and a curve whose meeting cannot settle at its
-  own share (nearly tangent surfaces) keeps truck's `TOLERANCE`. The retries' floors in the
-  kernel's boolean (`ops::least_tolerance`) follow the operands' size too, where they were
-  fixed 1e-6 and 1e-5 mm (a 0.01 mm part was retried no finer than 1e-3 of itself).
+  own share (nearly tangent surfaces) keeps truck's `TOLERANCE`. The relative tolerance governs
+  the projection of the curve's points only: `parameter_division` still clamps a tolerance below
+  truck's `TOLERANCE` (or not a number) to `TOLERANCE`, as the change above documents (#4623).
+  The retries' floors in the kernel's boolean (`ops::least_tolerance`) follow the operands' size
+  too, where they were fixed 1e-6 and 1e-5 mm (a 0.01 mm part was retried no finer than 1e-3 of
+  itself).
   `crates/sc-kernel/tests/boolean_scale_invariance.rs` holds booleans to the same volume, area,
   faces, edges and shells from parts 0.01 mm to 4 km across, across the millimetre boundary of
   the up-scaling, at a thousandfold pair outside the frame, and with a Ø0.1 mm bore in a 20 mm
