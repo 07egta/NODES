@@ -503,6 +503,55 @@ fn circle3(a: V3, b: V3, c: V3) -> Option<(V3, f64, V3)> {
     Some((center, norm(sub(a, center)), unit(n)?))
 }
 
+// A full circle imported from a toroidal surface is four rational quadratic
+// quarter arcs. Verify its entire control polygon rather than identifying a
+// closed profile from a few coincident or symmetric samples.
+fn full_circle_quarters(poles: &[mt::Vector4], knots: &[f64]) -> Option<(V3, f64, V3)> {
+    if poles.len() != 9 || knots.len() != 12 || knots.iter().any(|x| !x.is_finite()) {
+        return None;
+    }
+    if !(knots[0] == knots[2]
+        && knots[3] == knots[4]
+        && knots[5] == knots[6]
+        && knots[7] == knots[8]
+        && knots[9] == knots[11]
+        && knots.windows(2).all(|pair| pair[0] <= pair[1])
+        && [2, 4, 6, 8].into_iter().all(|i| knots[i] < knots[i + 1]))
+    {
+        return None;
+    }
+    let weight = poles[0].w;
+    if !(weight > 0. && weight.is_finite()) {
+        return None;
+    }
+    let mut points = [[0.; 3]; 9];
+    for (i, (point, p)) in points.iter_mut().zip(poles).enumerate() {
+        let expected = if i % 2 == 0 { 1. } else { std::f64::consts::FRAC_1_SQRT_2 };
+        if !(p.w > 0. && (p.w / weight - expected).abs() <= 1e-12) {
+            return None;
+        }
+        *point = [p.x / p.w, p.y / p.w, p.z / p.w];
+        if point.iter().any(|v| !v.is_finite()) {
+            return None;
+        }
+    }
+    let (c, r, n) = circle3(points[0], points[2], points[4])?;
+    let (x, y) = (sub(points[0], c), sub(points[2], c));
+    let tolerance = 1e-10 * (1. + r);
+    if !r.is_finite() || (dot(x, y) / r).abs() > tolerance {
+        return None;
+    }
+    let corners = [x, y, mul(x, -1.), mul(y, -1.), x];
+    for i in 0..4 {
+        if norm(sub(sub(points[2 * i], c), corners[i])) > tolerance
+            || norm(sub(sub(points[2 * i + 1], c), add(corners[i], corners[i + 1]))) > tolerance
+        {
+            return None;
+        }
+    }
+    (norm(sub(sub(points[8], c), x)) <= tolerance).then_some((c, r, n))
+}
+
 /// The analytic surface a surface of revolution is, if its profile is a line or a circular arc
 /// in a plane through the axis.
 fn analytic_revolution(ex: &p21::Exchange, e: &p21::Entity) -> Option<Analytic> {
@@ -578,7 +627,20 @@ fn analytic_revolution(ex: &p21::Exchange, e: &p21::Entity) -> Option<Analytic> 
             }
         }
         _ => {
-            let (c, r, nc) = circle3(eval(0.0), eval(0.5), eval(1.0))?;
+            let first = eval(0.);
+            let middle = eval(0.5);
+            let last = eval(1.);
+            let closed = norm(sub(first, last)) <= 1e-10 * (1. + norm(sub(first, middle)));
+            let (c, r, nc) = if closed {
+                let CurveGeo::Nurbs(curve) = &g else { return None };
+                let spline = curve.non_rationalized();
+                if spline.degree() != 2 {
+                    return None;
+                }
+                full_circle_quarters(spline.control_points(), spline.knot_vec())?
+            } else {
+                circle3(first, middle, last)?
+            };
             // Every sample on the circle, the circle's plane through the axis.
             if (0..=8).any(|i| (norm(sub(eval(i as f64 / 8.0), c)) - r).abs() > 1e-7 * (1.0 + r)) {
                 return None;
@@ -587,6 +649,11 @@ fn analytic_revolution(ex: &p21::Exchange, e: &p21::Entity) -> Option<Analytic> 
                 return None;
             }
             let big = norm(radial(c));
+            // The closed-profile recovery is only for ring tori. Full circles
+            // on or across the axis keep the existing revolution fallback.
+            if closed && big <= r + 1e-6 * (1. + r) {
+                return None;
+            }
             if big < 1e-9 * (1.0 + r) {
                 (AnalyticKind::Sphere { o: c, z: a, x: eq, r }, sub(q, c))
             } else {
@@ -2454,6 +2521,47 @@ mod tests {
                 file.sync_all().unwrap();
             }
         }
+    }
+
+    #[test]
+    fn imported_closed_torus_recovers_analytic_iges_carrier() {
+        let torus = crate::torus(Vec3::ZERO, 20., 4.).unwrap();
+        let text = crate::step_export(&[&torus], "source").unwrap();
+        let imported = crate::step_import(&text).unwrap();
+        assert_eq!(imported.bodies.len(), 1);
+        let body = &imported.bodies[0].body;
+        let returned = crate::step_export(&[body], "returned").unwrap();
+        assert!(returned.matches("TOROIDAL_SURFACE(").count() >= 1, "{returned}");
+        let iges = crate::iges_export_bodies(&[ExportBody { name: "returned".into(), body, color: None }], &StepHeader::default()).unwrap();
+        assert!(iges.lines().any(|l| l.as_bytes().get(72) == Some(&b'D') && l.get(..8).and_then(|s| s.trim().parse::<u16>().ok()) == Some(198)));
+    }
+
+    #[test]
+    fn full_circle_quarters_rejects_perturbed_control_hull() {
+        let c = [20., -30., 5.];
+        let x = [4., 0., 0.];
+        let y = [0., 0., 4.];
+        let corners = [x, y, mul(x, -1.), mul(y, -1.), x];
+        let mut poles = Vec::new();
+        let put = |p: V3, w: f64| {
+            let [x, y, z] = mul(add(c, p), w);
+            mt::Vector4::new(x, y, z, w)
+        };
+        for i in 0..4 {
+            poles.push(put(corners[i], 1.));
+            poles.push(put(add(corners[i], corners[i + 1]), std::f64::consts::FRAC_1_SQRT_2));
+        }
+        poles.push(put(x, 1.));
+        let knots = [0., 0., 0., 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1., 1., 1.];
+        let (center, radius, _) = full_circle_quarters(&poles, &knots).unwrap();
+        assert_eq!(center, c);
+        assert_eq!(radius, 4.);
+        // Stretch a full exact circle without changing weights, closure, or
+        // knot structure. An ellipse is still not a circular generatrix.
+        let elliptical: Vec<_> = poles.iter().map(|p| mt::Vector4::new(p.x, p.y, c[2] * p.w + (p.z - c[2] * p.w) * 1.25, p.w)).collect();
+        assert!(full_circle_quarters(&elliptical, &knots).is_none());
+        poles[3].y += 1e-4;
+        assert!(full_circle_quarters(&poles, &knots).is_none());
     }
 
     #[test]
