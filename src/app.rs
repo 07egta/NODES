@@ -1638,6 +1638,9 @@ impl NodesApp {
                 PickerEvent::Cancelled if task == FileTask::SaveCopy => {}
                 PickerEvent::Cancelled if task == FileTask::ManualBackup => {}
                 PickerEvent::Cancelled => {
+                    if task == FileTask::ExportGcode {
+                        self.gcode_node = None;
+                    }
                     self.after_save = None;
                     self.import_target = None;
                     self.step_export = None;
@@ -6217,6 +6220,8 @@ impl NodesApp {
         }
         let trees = self.result_trees();
         if self.gcode.show(ctx, &trees) {
+            // The vase export owns this picker, never a prior node request.
+            self.gcode_node = None;
             self.file_picker = Some(FilePicker::new(
                 FileTask::ExportGcode,
                 self.start_directory(),
@@ -12142,3 +12147,6 @@ mod undo_operation_boundary_tests;
 #[cfg(test)]
 #[path = "wire_palette_ui_tests.rs"]
 mod wire_palette_ui_tests;
+
+#[cfg(test)]
+mod gcode_export_picker_owner_tests;
