@@ -171,6 +171,7 @@ pub(super) struct ObjectListState {
     kind: Option<DataType>,
     visibility: VisibilityFilter,
     selected: Option<ObjectId>,
+    reveal_keyboard_row: Option<(ObjectId, f32)>,
 }
 
 impl ObjectListState {
@@ -301,6 +302,61 @@ fn edit_object(
     Ok(())
 }
 
+fn object_keyboard_row(ui: &egui::Ui, index: usize, count: usize) -> Option<usize> {
+    let mut next = index;
+    let cancel_default_vertical_move = ui.input_mut(|input| {
+        let competing_navigation = input.raw.events.iter().any(|event| {
+            let egui::Event::Key {
+                key,
+                modifiers,
+                pressed: true,
+                ..
+            } = event
+            else {
+                return false;
+            };
+            matches!(
+                key,
+                egui::Key::Tab | egui::Key::Escape | egui::Key::ArrowLeft | egui::Key::ArrowRight
+            ) || (matches!(key, egui::Key::ArrowUp | egui::Key::ArrowDown)
+                && *modifiers != egui::Modifiers::NONE)
+        });
+        let mut consumed_vertical = false;
+        input.events.retain(|event| {
+            let egui::Event::Key {
+                key,
+                modifiers: egui::Modifiers::NONE,
+                pressed: true,
+                ..
+            } = event
+            else {
+                return true;
+            };
+            next = match key {
+                egui::Key::ArrowUp => {
+                    consumed_vertical = true;
+                    next.saturating_sub(1)
+                }
+                egui::Key::ArrowDown => {
+                    consumed_vertical = true;
+                    (next + 1).min(count - 1)
+                }
+                egui::Key::Home => 0,
+                egui::Key::End => count - 1,
+                _ => return true,
+            };
+            false
+        });
+        consumed_vertical && !competing_navigation
+    });
+    if cancel_default_vertical_move {
+        // Egui may have already queued a focus move before this newly
+        // focused row registered its lock, even when selection cannot advance.
+        ui.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
+    }
+    (next != index).then_some(next)
+}
+
 fn show_object_list(
     ui: &mut egui::Ui,
     project: &mut Project,
@@ -342,36 +398,80 @@ fn show_object_list(
     let rows = filtered_rows(&project.cad_scene, state);
     let total = project.cad_scene.objects().len();
     ui.label(format!("{} / {} 件", rows.len(), total));
+    let reveal = state.reveal_keyboard_row.take().filter(|(id, _)| {
+        !ui.input(|input| input.pointer.any_pressed()) && rows.iter().any(|row| row.id == *id)
+    });
     if total == 0 {
         ui.label("CAD オブジェクトがありません。");
     } else if rows.is_empty() {
         ui.label("条件に一致するオブジェクトがありません。");
     } else {
         let height = ui.spacing().interact_size.y;
-        egui::ScrollArea::vertical()
+        let stride = height + ui.spacing().item_spacing.y;
+        let mut area = egui::ScrollArea::vertical()
             .id_salt("filtered_cad_objects")
-            .max_height(360.0)
-            .show_rows(ui, height, rows.len(), |ui, range| {
-                for row in &rows[range] {
-                    let Some(object) = project.cad_scene.get(row.id) else {
-                        continue;
-                    };
-                    let label = object_label(row, &object.metadata().name);
-                    ui.push_id(row.id.0, |ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(label.as_str())
-                                    .selected(state.selected == Some(row.id))
-                                    .wrap_mode(egui::TextWrapMode::Truncate),
-                            )
-                            .on_hover_text(label.as_str())
-                            .clicked()
-                        {
-                            state.selected = Some(row.id);
-                        }
+            .max_height(360.0);
+        if let Some((_, offset)) = reveal {
+            area = area.vertical_scroll_offset(offset);
+        }
+        let mut keyboard_row = None;
+        let list = area.show_rows(ui, height, rows.len(), |ui, range| {
+            let start = range.start;
+            for (index, row) in rows[range].iter().enumerate() {
+                let Some(object) = project.cad_scene.get(row.id) else {
+                    continue;
+                };
+                let label = object_label(row, &object.metadata().name);
+                ui.push_id(row.id.0, |ui| {
+                    let response = ui
+                        .add(
+                            egui::Button::new(label.as_str())
+                                .selected(state.selected == Some(row.id))
+                                .wrap_mode(egui::TextWrapMode::Truncate),
+                        )
+                        .on_hover_text(label.as_str());
+                    #[cfg(test)]
+                    ui.ctx().data_mut(|data| {
+                        data.insert_temp(
+                            egui::Id::new(("test_cad_row_response", row.id.0)),
+                            response.id,
+                        )
                     });
-                }
-            });
+                    let restoring = reveal.is_some_and(|(id, _)| id == row.id);
+                    if restoring {
+                        response.request_focus();
+                    }
+                    if response.clicked() {
+                        state.selected = Some(row.id);
+                    }
+                    if response.has_focus() && (reveal.is_none() || restoring) {
+                        ui.memory_mut(|memory| {
+                            memory.set_focus_lock_filter(
+                                response.id,
+                                egui::EventFilter {
+                                    vertical_arrows: true,
+                                    ..Default::default()
+                                },
+                            );
+                        });
+                        keyboard_row = object_keyboard_row(ui, start + index, rows.len());
+                    }
+                });
+            }
+        });
+        if let Some(index) = keyboard_row {
+            let id = rows[index].id;
+            let current = list.state.offset.y;
+            let top = index as f32 * stride;
+            let offset = if top < current {
+                top
+            } else {
+                (top + height - list.inner_rect.height()).clamp(current, top)
+            };
+            state.selected = Some(id);
+            state.reveal_keyboard_row = Some((id, offset));
+            ui.ctx().request_repaint();
+        }
     }
     let mut error = None;
     if let Some(id) = state.selected {
@@ -696,6 +796,7 @@ mod tests {
             kind: Some(DataType::Mesh),
             visibility: VisibilityFilter::Hidden,
             selected: Some(b),
+            ..Default::default()
         };
         let before = project.clone();
         assert_eq!(ids(&filtered_rows(&project.cad_scene, &state)), vec![b, c]);
@@ -806,6 +907,279 @@ mod tests {
     }
 
     #[test]
+    fn cad_object_list_keyboard_reaches_virtual_rows_without_editing_the_scene() {
+        fn visible_text(output: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
+            fn find(shape: &egui::Shape, clip: egui::Rect, label: &str) -> Option<egui::Pos2> {
+                match shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => {
+                        let center = t.visual_bounding_rect().center();
+                        clip.contains(center).then_some(center)
+                    }
+                    egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| find(s, clip, label)),
+                    _ => None,
+                }
+            }
+            output
+                .shapes
+                .iter()
+                .find_map(|s| find(&s.shape, s.clip_rect, label))
+        }
+
+        let ctx = egui::Context::default();
+        let mut project = Project::new("キーボード一覧", Graph::default());
+        let ids: Vec<_> = (0..36)
+            .map(|i| {
+                insert(
+                    &mut project,
+                    &format!("部品{i:02}"),
+                    &Value::Point([f64::from(i), 0., 0.]),
+                    "A",
+                )
+            })
+            .collect();
+        let before = persistence::encode_normal_copy(&project).unwrap();
+        let mut state = ObjectListState::default();
+        let label = |i: usize| format!("{}: 部品{i:02} · 点 · 表示", ids[i].0);
+        let mut frame = |events| list_frame(&ctx, &mut project, &mut state, events);
+        let initial = frame(vec![]);
+        assert!(visible_text(&initial, &label(35)).is_none());
+        let pos = visible_text(&initial, &label(0)).expect("real visible first object row");
+        frame(vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            frame(vec![egui::Event::PointerButton {
+                pos,
+                pressed,
+                button: egui::PointerButton::Primary,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+        // A pointer click selects the row, but need not give it keyboard focus.
+        // Reach the actual row through normal Tab traversal after the click.
+        assert_eq!(state.selected, Some(ids[0]));
+        let key = |key, pressed| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            modifiers: egui::Modifiers::NONE,
+            pressed,
+            repeat: false,
+        };
+        let first_id = ctx
+            .data(|data| {
+                data.get_temp::<egui::Id>(egui::Id::new(("test_cad_row_response", ids[0].0)))
+            })
+            .expect("actual first row response was registered");
+        for _ in 0..16 {
+            if ctx.memory(|memory| memory.focused()) == Some(first_id) {
+                break;
+            }
+            for pressed in [true, false] {
+                list_frame(
+                    &ctx,
+                    &mut project,
+                    &mut state,
+                    vec![key(egui::Key::Tab, pressed)],
+                );
+            }
+        }
+        assert_eq!(
+            ctx.memory(|memory| memory.focused()),
+            Some(first_id),
+            "normal Tab traversal must focus the actual first row"
+        );
+        list_frame(
+            &ctx,
+            &mut project,
+            &mut state,
+            vec![key(egui::Key::End, true)],
+        );
+        list_frame(
+            &ctx,
+            &mut project,
+            &mut state,
+            vec![key(egui::Key::End, false)],
+        );
+        let end = list_frame(&ctx, &mut project, &mut state, vec![]);
+        if state.selected == Some(ids[0]) && visible_text(&end, &label(35)).is_none() {
+            assert_eq!(before, persistence::encode_normal_copy(&project).unwrap());
+            panic!("focused CAD object list cannot reach its off-screen last object by keyboard");
+        }
+        assert_eq!(state.selected, Some(ids[35]));
+        assert!(visible_text(&end, &label(35)).is_some());
+
+        list_frame(
+            &ctx,
+            &mut project,
+            &mut state,
+            vec![key(egui::Key::ArrowUp, true)],
+        );
+        list_frame(
+            &ctx,
+            &mut project,
+            &mut state,
+            vec![key(egui::Key::ArrowUp, false)],
+        );
+        let up = list_frame(&ctx, &mut project, &mut state, vec![]);
+        assert_eq!(state.selected, Some(ids[34]));
+        assert!(visible_text(&up, &label(34)).is_some());
+
+        list_frame(
+            &ctx,
+            &mut project,
+            &mut state,
+            vec![key(egui::Key::Home, true)],
+        );
+        list_frame(
+            &ctx,
+            &mut project,
+            &mut state,
+            vec![key(egui::Key::Home, false)],
+        );
+        let home = list_frame(&ctx, &mut project, &mut state, vec![]);
+        assert_eq!(state.selected, Some(ids[0]));
+        assert!(visible_text(&home, &label(0)).is_some());
+        assert_eq!(before, persistence::encode_normal_copy(&project).unwrap());
+    }
+
+    #[test]
+    fn cad_object_list_held_down_keeps_keyboard_focus_at_the_last_row() {
+        fn key(key: egui::Key, pressed: bool, repeat: bool) -> egui::Event {
+            egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                modifiers: egui::Modifiers::NONE,
+                pressed,
+                repeat,
+            }
+        }
+
+        let ctx = egui::Context::default();
+        let mut project = Project::new("連続キー・CAD一覧", Graph::default());
+        let ids: Vec<_> = (0..36)
+            .map(|i| {
+                insert(
+                    &mut project,
+                    &format!("部品{i:02}"),
+                    &Value::Point([f64::from(i), 0., 0.]),
+                    "A",
+                )
+            })
+            .collect();
+        let original = persistence::encode_normal_copy(&project).unwrap();
+        let mut state = ObjectListState::default();
+        let focused = || ctx.memory(|memory| memory.focused());
+        let row_id = |index: usize| {
+            ctx.data(|data| {
+                data.get_temp::<egui::Id>(egui::Id::new(("test_cad_row_response", ids[index].0)))
+            })
+            .unwrap_or_else(|| panic!("row {index} must have been rendered"))
+        };
+        list_frame(&ctx, &mut project, &mut state, vec![]);
+        let first = row_id(0);
+        for _ in 0..16 {
+            if focused() == Some(first) {
+                break;
+            }
+            for pressed in [true, false] {
+                list_frame(
+                    &ctx,
+                    &mut project,
+                    &mut state,
+                    vec![key(egui::Key::Tab, pressed, false)],
+                );
+            }
+        }
+        assert_eq!(
+            focused(),
+            Some(first),
+            "Tab must focus the actual first row"
+        );
+
+        for (key_code, index) in [(egui::Key::End, 35), (egui::Key::ArrowUp, 34)] {
+            for pressed in [true, false] {
+                list_frame(
+                    &ctx,
+                    &mut project,
+                    &mut state,
+                    vec![key(key_code, pressed, false)],
+                );
+            }
+            list_frame(&ctx, &mut project, &mut state, vec![]);
+            assert_eq!(state.selected, Some(ids[index]));
+            assert_eq!(focused(), Some(row_id(index)), "fresh navigation setup");
+        }
+
+        // A single handheld Down press crosses from the penultimate row to
+        // the last. The next raw batches are consecutive repeats, not fresh
+        // presses; there is no empty or release frame between these calls.
+        list_frame(
+            &ctx,
+            &mut project,
+            &mut state,
+            vec![key(egui::Key::ArrowDown, true, false)],
+        );
+        assert_eq!(state.selected, Some(ids[35]), "press must select last row");
+        list_frame(
+            &ctx,
+            &mut project,
+            &mut state,
+            vec![key(egui::Key::ArrowDown, true, true)],
+        );
+        let last = row_id(35);
+        assert_eq!(
+            focused(),
+            Some(last),
+            "first repeat must complete focus transfer to the actual last row"
+        );
+        list_frame(
+            &ctx,
+            &mut project,
+            &mut state,
+            vec![key(egui::Key::ArrowDown, true, true)],
+        );
+        assert_eq!(state.selected, Some(ids[35]));
+        assert_eq!(original, persistence::encode_normal_copy(&project).unwrap());
+        let after_repeat = focused().expect("repeat must keep a real keyboard focus target");
+        if after_repeat != last {
+            assert!(
+                ctx.read_response(after_repeat)
+                    .is_some_and(|response| response.rect.is_positive()),
+                "repeat moved to a live widget, not a vanished response"
+            );
+            panic!("held Down moved keyboard focus away from the last CAD object row");
+        }
+
+        list_frame(
+            &ctx,
+            &mut project,
+            &mut state,
+            vec![key(egui::Key::ArrowDown, false, false)],
+        );
+        for pressed in [true, false] {
+            list_frame(
+                &ctx,
+                &mut project,
+                &mut state,
+                vec![key(egui::Key::ArrowUp, pressed, false)],
+            );
+        }
+        assert_eq!(state.selected, Some(ids[34]));
+        assert_eq!(focused(), Some(row_id(34)));
+        for pressed in [true, false] {
+            list_frame(
+                &ctx,
+                &mut project,
+                &mut state,
+                vec![key(egui::Key::Tab, pressed, false)],
+            );
+        }
+        assert!(
+            focused().is_some_and(|id| id != row_id(34)),
+            "ordinary Tab must retain egui focus traversal"
+        );
+        assert_eq!(original, persistence::encode_normal_copy(&project).unwrap());
+    }
+
+    #[test]
     fn cad_object_filter_max_scene_perf() {
         // Construct a capacity fixture from an actual inserted point and
         // validate once. Transactional insertion time is not filter time.
@@ -833,6 +1207,7 @@ mod tests {
             kind: Some(DataType::Point),
             visibility: VisibilityFilter::Visible,
             selected: None,
+            ..Default::default()
         };
         let start = std::time::Instant::now();
         let passes = 100;
