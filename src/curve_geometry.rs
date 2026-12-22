@@ -814,12 +814,16 @@ impl CurveGeometry {
         let center = checked(add(a, scale(local, scale_by)))?;
         let x = sub(a, center);
         let y = cross(z, x);
-        let angle = |pt: Point3| {
-            let d = sub(pt, center);
-            dot(d, y).atan2(dot(d, x)).rem_euclid(TAU)
+        // Angles from `a`, in the same normalised frame: products of world
+        // coordinates overflow (or vanish) long before the arc itself does.
+        let angle = |px: f64, py: f64| {
+            let (dx, dy) = (px - ox, py - oy);
+            (oy * dx - ox * dy)
+                .atan2(-(ox * dx + oy * dy))
+                .rem_euclid(TAU)
         };
-        let end = angle(c);
-        let middle = angle(b);
+        let end = angle(cx, cy);
+        let middle = angle(bx, 0.);
         let sweep = if closed {
             TAU
         } else if middle < end {
