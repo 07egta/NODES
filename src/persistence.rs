@@ -80,12 +80,20 @@ impl Project {
 
     /// Mark or unmark a node. Duplicate entries are collapsed first.
     pub fn toggle_control(&mut self, id: NodeId) {
+        self.try_toggle_control(id);
+    }
+
+    /// Mark or unmark a node, returning false if doing so would exceed the persisted limit.
+    pub fn try_toggle_control(&mut self, id: NodeId) -> bool {
         self.dedupe_controls();
         if let Some(index) = self.controls.iter().position(|&control| control == id) {
             self.controls.remove(index);
-        } else {
+        } else if self.controls.len() < MAX_CONTROLS {
             self.controls.push(id);
+        } else {
+            return false;
         }
+        true
     }
 
     /// Move a marked node by `offset` positions, clamped to the visible list.
