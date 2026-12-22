@@ -267,7 +267,13 @@ fn spanning_one(knots: Vec<f64>) -> Vec<f64> {
         return knots;
     }
     let scale = MIN_KNOT_RANGE / range;
-    let mut out: Vec<f64> = knots.iter().map(|k| first + (k - first) * scale).collect();
+    let mut out: Vec<f64> = if scale.is_finite() {
+        knots.iter().map(|k| first + (k - first) * scale).collect()
+    } else {
+        // A finite subnormal range can overflow its reciprocal even though
+        // every normalized offset is within 0..=1. Divide before scaling.
+        knots.iter().map(|k| first + ((k - first) / range) * MIN_KNOT_RANGE).collect()
+    };
     // The last knot exactly at the end of the range (the product can miss it by a rounding).
     if let Some(k) = out.last_mut() {
         *k = first + MIN_KNOT_RANGE;

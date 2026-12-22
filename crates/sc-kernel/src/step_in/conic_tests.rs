@@ -63,6 +63,104 @@ fn extruded_ellipse_seam_uses_profile_angles_for_oblique_sweeps() {
 }
 
 #[test]
+fn finite_subnormal_step_knots_keep_the_rational_quarter_circle() {
+    use mt::MetricSpace;
+
+    let read = |range: f64| {
+        // A radius-two rational quadratic split at its midpoint in homogeneous
+        // coordinates. Cartesian controls and weights have ordinary magnitudes.
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let side = (2.0 * w) / (1.0 + w);
+        let middle = std::f64::consts::SQRT_2;
+        let half_weight = (1.0 + w) * 0.5;
+        let half = range * 0.5;
+        let text = format!(
+            "{HEAD}
+#1=CARTESIAN_POINT('',(2.,0.,0.));
+#2=CARTESIAN_POINT('',(2.,{side:.17E},0.));
+#3=CARTESIAN_POINT('',({middle:.17E},{middle:.17E},0.));
+#4=CARTESIAN_POINT('',({side:.17E},2.,0.));
+#5=CARTESIAN_POINT('',(0.,2.,0.));
+#6=(BOUNDED_CURVE()B_SPLINE_CURVE(2,(#1,#2,#3,#4,#5),.CIRCULAR_ARC.,.F.,.F.)B_SPLINE_CURVE_WITH_KNOTS((3,2,3),(0.,{half:.17E},{range:.17E}),.UNSPECIFIED.)CURVE()GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE((1.,{half_weight:.17E},{half_weight:.17E},{half_weight:.17E},1.))REPRESENTATION_ITEM(''));
+{TAIL}"
+        );
+        let ex = p21::parse(&text).unwrap();
+        let knots = ex.get(6).unwrap().record("B_SPLINE_CURVE_WITH_KNOTS").unwrap()[1].as_list().unwrap();
+        assert_eq!(knots[1].as_f64().unwrap().to_bits(), half.to_bits(), "lexical witness changed the interior knot");
+        assert_eq!(knots[2].as_f64().unwrap().to_bits(), range.to_bits(), "lexical witness changed the upper knot");
+        let cx = Ctx { ex: &ex, len: 1.0, ang: 1.0, tol: 1e-6, snap: 1e-6 };
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| geom::curve(&cx, 6, 0)));
+        let Ok(Ok(geom::CurveGeo::Nurbs(curve))) = result else {
+            panic!("finite STEP knot gauge did not yield a rational curve: {range:.17E}");
+        };
+        curve
+    };
+    let ordinary = read(1.0);
+    let reduced = read(0.00390625);
+    let range = f64::from_bits(1 << 50);
+    assert!(range.is_subnormal() && (1.0 / range).is_infinite());
+    let tiny = read(range);
+    let anchor = [mt::Point3::new(2., 0., 0.), mt::Point3::new(std::f64::consts::SQRT_2, std::f64::consts::SQRT_2, 0.), mt::Point3::new(0., 2., 0.)];
+    for c in [&ordinary, &reduced, &tiny] {
+        assert_eq!(c.range_tuple(), (0., 1.), "finite STEP knot gauge was not normalized");
+        for (t, p) in [0.0, 0.5, 1.0].into_iter().zip(anchor) {
+            assert!(c.subs(t).distance(p) < 1e-12, "finite STEP knot gauge moved a physical anchor");
+        }
+        for t in [0.125, 0.375, 0.5, 0.625, 0.875] {
+            let p = c.subs(t);
+            let d = c.der(t);
+            assert!((p.x.hypot(p.y) - 2.).abs() < 1e-12 && p.z == 0.);
+            assert!(d.x < 0. && d.y > 0. && (p.x * d.x + p.y * d.y).abs() < 1e-11);
+            assert!(p.distance(ordinary.subs(t)) < 1e-12 && (d - ordinary.der(t)).magnitude() < 1e-11);
+        }
+    }
+}
+
+#[test]
+fn finite_subnormal_step_u_knots_keep_the_rational_quarter_cylinder() {
+    use mt::MetricSpace;
+
+    let read = |range: f64| {
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let side = 2.0 * w / (1.0 + w);
+        let mid = std::f64::consts::SQRT_2;
+        let weight = (1.0 + w) * 0.5;
+        let format_poles =
+            |id, x, y| format!("#{id}=CARTESIAN_POINT('',({x:.17E},{y:.17E},0.));\n#{}=CARTESIAN_POINT('',({x:.17E},{y:.17E},3.));\n", id + 1);
+        let mut text = HEAD.to_owned();
+        for (i, (x, y)) in [(2., 0.), (2., side), (mid, mid), (side, 2.), (0., 2.)].into_iter().enumerate() {
+            text += &format_poles(2 * i + 1, x, y);
+        }
+        let half = range * 0.5;
+        text += &format!(
+            "#11=(BOUNDED_SURFACE()B_SPLINE_SURFACE(2,1,((#1,#2),(#3,#4),(#5,#6),(#7,#8),(#9,#10)),.UNSPECIFIED.,.F.,.F.,.F.)B_SPLINE_SURFACE_WITH_KNOTS((3,2,3),(2,2),(0.,{half:.17E},{range:.17E}),(0.,1.),.UNSPECIFIED.)GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_SURFACE(((1.,1.),({weight:.17E},{weight:.17E}),({weight:.17E},{weight:.17E}),({weight:.17E},{weight:.17E}),(1.,1.)))REPRESENTATION_ITEM('')SURFACE());\n"
+        );
+        text += TAIL;
+        let ex = p21::parse(&text).unwrap();
+        let cx = Ctx { ex: &ex, len: 1., ang: 1., tol: 1e-6, snap: 1e-6 };
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| geom::bspline_surface(&cx, ex.get(11).unwrap())));
+        let Ok(Ok(mt::Surface::NurbsSurface(surface))) = result else {
+            panic!("finite STEP U knot gauge did not yield a rational surface: {range:.17E}");
+        };
+        surface
+    };
+    let ordinary = read(1.0);
+    let reduced = read(f64::from_bits(1 << 50));
+    for u in [0.125, 0.375, 0.5, 0.625, 0.875] {
+        for v in [0.0, 0.25, 0.5, 1.0] {
+            let p = reduced.subs(u, v);
+            let du = reduced.uder(u, v);
+            let dv = reduced.vder(u, v);
+            assert!((p.x.hypot(p.y) - 2.).abs() < 1e-12 && (p.z - 3. * v).abs() < 1e-12);
+            assert!(p.distance(ordinary.subs(u, v)) < 1e-12);
+            assert!((du - ordinary.uder(u, v)).magnitude() < 1e-11);
+            assert!((dv - mt::Vector3::new(0., 0., 3.)).magnitude() < 1e-11);
+            assert!(du.cross(dv).normalize().dot(mt::Vector3::new(p.x, p.y, 0.).normalize()) > 1. - 1e-12);
+        }
+    }
+}
+
+#[test]
 fn linear_extrusion_profile_encloses_narrow_knot_span() {
     use mt::{MetricSpace, ParametricSurface};
 
@@ -2302,4 +2400,69 @@ fn reflected_tiny_nonuniform_open_trim_keeps_visible_side_after_step_roundtrip()
     assert_eq!(saved, bytes);
     let result = open(&saved);
     sample(&result.bodies[0].body, true);
+}
+
+#[test]
+fn finite_subnormal_uv_knots_keep_trimmed_quadratic_step_roundtrip() {
+    use solidcraft_geom::Vec3;
+    use std::io::Write;
+    let raw = include_str!("fixtures/quadratic_subnormal_knots_ordinary.step");
+    let normal_knot_record = "B_SPLINE_SURFACE_WITH_KNOTS((3,3),(3,3),(0.,1.),(0.,1.),.UNSPECIFIED.)";
+    assert_eq!(raw.matches(normal_knot_record).count(), 1);
+    let overflowing = f64::from_bits(1 << 50);
+    let finite = f64::from_bits(1 << 51);
+    assert!(overflowing.is_subnormal() && finite.is_subnormal());
+    assert!((1. / overflowing).is_infinite() && (1. / finite).is_finite());
+
+    struct TempDir(std::path::PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let ticks = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let tmp = TempDir(std::env::temp_dir().join(format!("nodes-subnormal-rim-{}-{ticks}", std::process::id())));
+    std::fs::create_dir(&tmp.0).unwrap();
+    let receipt = std::env::var_os("NODES_SUBNORMAL_TRIM_RECEIPT_DIR").map(std::path::PathBuf::from);
+    let output = receipt.as_deref().unwrap_or(&tmp.0);
+    let height = |x: f64, y: f64| x * x / 4. + y * y / 12. + x * y / 12.;
+    let verify = |text: &str, name: &str| {
+        let doc = step_import(text).unwrap_or_else(|err| panic!("quadratic rim could not be read at {name}: {err}"));
+        assert!(doc.warnings.is_empty(), "{name}: {:?}", doc.warnings);
+        assert_eq!(doc.bodies.len(), 1, "{name}");
+        let model = &doc.bodies[0];
+        assert!(!model.closed && !model.body.is_mesh(), "{name}");
+        let plan = model.body.display_plan_without_fills(0.001).unwrap();
+        assert_eq!((plan.faces.len(), plan.edges.len()), (1, 4), "{name}");
+        let mesh = plan.evaluate();
+        assert!((mesh.measure().area - 1.232_510_916_236).abs() < 0.02, "trim area at {name}");
+        for (x, y) in [(0.75, 1.25), (1., 1.5), (1.25, 1.75)] {
+            let (d, index) = mesh.raycast(Vec3::new(x, y, height(x, y) + 1.), -Vec3::Z).expect("world-space interior");
+            assert!((d - 1.).abs() < 0.005, "trimmed height at {name} ({x},{y})");
+            let [a, b, c] = mesh.triangles[index].map(|i| mesh.positions[i as usize]);
+            let expected = Vec3::new(-x / 2. - y / 12., -y / 6. - x / 12., 1.).normalized().unwrap();
+            assert!((b - a).cross(c - a).normalized().unwrap().dot(expected) > 0.99, "outward face orientation at {name}");
+        }
+        for (x, y) in [(0.25, 1.5), (1.75, 1.5), (1., 0.75), (1., 2.25)] {
+            assert!(mesh.raycast(Vec3::new(x, y, height(x, y) + 1.), -Vec3::Z).is_none(), "outside material {name}");
+        }
+        doc
+    };
+    for (name, u, v) in [("ordinary", 1., 1.), ("u_overflow", overflowing, finite), ("v_overflow", finite, overflowing)] {
+        let format_knots = format!("B_SPLINE_SURFACE_WITH_KNOTS((3,3),(3,3),(0.,{u:.17E}),(0.,{v:.17E}),.UNSPECIFIED.)");
+        let authored = raw.replacen(normal_knot_record, &format_knots, 1);
+        let p = p21::parse(&authored).unwrap();
+        let record = p.get(10).unwrap().record("B_SPLINE_SURFACE_WITH_KNOTS").unwrap();
+        assert_eq!(record[2].as_list().unwrap()[1].as_f64().unwrap().to_bits(), u.to_bits(), "{name} U parse");
+        assert_eq!(record[3].as_list().unwrap()[1].as_f64().unwrap().to_bits(), v.to_bits(), "{name} V parse");
+        let doc = verify(&authored, name);
+        let exported = step_export(&[&doc.bodies[0].body], "Quadratic rim with normalized knots").unwrap();
+        let path = output.join(format!("{name}.step"));
+        let mut file = std::fs::File::create_new(&path).unwrap();
+        file.write_all(exported.as_bytes()).unwrap();
+        drop(file);
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(written, exported);
+        let _ = verify(&written, name);
+    }
 }
