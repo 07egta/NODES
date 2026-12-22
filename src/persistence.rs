@@ -996,11 +996,41 @@ pub fn load_recovery(path: &Path) -> Result<Project, String> {
     decode_project(&read_verified_recovery_bytes(path)?)
 }
 
+/// The visible inspection is bound to the exact bytes that produced it.
+/// Only one bounded recovery preview is retained by the dialog.
+pub struct RecoveryComparison {
+    pub label: String,
+    bytes: Vec<u8>,
+}
+
+impl RecoveryComparison {
+    /// Read and verify the current checkpoint once. Do not open a different
+    /// generation just because it now occupies the same path.
+    pub fn open_if_current(&self, path: &Path) -> Result<Project, String> {
+        let current = read_verified_recovery_bytes(path)?;
+        if current != self.bytes {
+            return Err(
+                "復旧ファイルが確認後に更新されました。内容を確認し直してください。".into(),
+            );
+        }
+        decode_project(&current)
+    }
+}
+
 /// Inspect a candidate only on request. Comparison is with another checkpoint
 /// of the same session, never a guessed original document.
-pub fn recovery_comparison_label(path: &Path) -> Result<String, String> {
+pub fn inspect_recovery(path: &Path) -> Result<RecoveryComparison, String> {
     let bytes = read_verified_recovery_bytes(path)?;
-    let project = decode_project(&bytes)?;
+    let label = recovery_comparison_for_bytes(path, &bytes)?;
+    Ok(RecoveryComparison { label, bytes })
+}
+
+pub fn recovery_comparison_label(path: &Path) -> Result<String, String> {
+    inspect_recovery(path).map(|inspected| inspected.label)
+}
+
+fn recovery_comparison_for_bytes(path: &Path, bytes: &[u8]) -> Result<String, String> {
+    let project = decode_project(bytes)?;
     let integrity = if requires_recovery_checksum(path) {
         "チェックサム確認済み"
     } else {
@@ -1059,7 +1089,7 @@ pub fn recovery_comparison_label(path: &Path) -> Result<String, String> {
         }
     }
     let removed = old_nodes.len() - (project.graph.nodes.len() - added);
-    let status = if baseline_bytes == bytes {
+    let status = if baseline_bytes.as_slice() == bytes {
         "一致"
     } else {
         "差あり"
