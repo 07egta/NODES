@@ -239,7 +239,8 @@ pub fn inspect_package(package: &Package) -> Result<PackageContract, String> {
             key: format!("in{slot}"),
             kind,
             target_access: access.into(),
-            default_bits: cluster::port_default(def, port).map(|v| format!("{:016x}", v.to_bits())),
+            default_bits: cluster::port_default(&part.clusters, def, port)
+                .map(|v| format!("{:016x}", v.to_bits())),
         });
     }
     let info = package.info();
