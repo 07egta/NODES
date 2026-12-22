@@ -727,6 +727,58 @@ pub struct NodesApp {
     tutorial: crate::tutorial::Tutorial,
 }
 
+fn existing_regular_file_error(path: &Path, missing: &str, not_regular: &str) -> Option<String> {
+    match std::fs::metadata(path) {
+        Ok(metadata) if metadata.is_file() => None,
+        Ok(_) => Some(not_regular.to_owned()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(missing.to_owned()),
+        Err(error) => Some(format!("ファイルを確認できませんでした: {error}")),
+    }
+}
+
+/// Validate an open/save-as destination before it can become a pending departure.
+fn project_open_path_error(path: &Path) -> Option<String> {
+    if let Some(error) = crate::file_picker::path_validation_error(path) {
+        return Some(error.to_owned());
+    }
+    if !FileTask::Open.accepts(path) {
+        return Some(format!(
+            "対応する拡張子は {} です。ファイル名を確認してください。",
+            FileTask::Open.filter_hint()
+        ));
+    }
+    existing_regular_file_error(
+        path,
+        "この作品ファイルが見つかりません。名前と場所を確認してください。",
+        "この作品ファイルには通常のファイルを指定してください（フォルダーは開けません）。",
+    )
+}
+
+fn import_path_error(path: &Path, kind: NodeKind) -> Option<String> {
+    if let Some(error) = crate::file_picker::path_validation_error(path) {
+        return Some(error.to_owned());
+    }
+    let task = match kind {
+        NodeKind::ImportMesh => Some(FileTask::ImportMesh),
+        NodeKind::ExactStepImport => Some(FileTask::ImportStep),
+        NodeKind::Exact3dmImport => Some(FileTask::Import3dmBrep),
+        _ => None,
+    };
+    if let Some(task) = task
+        && !task.accepts(path)
+    {
+        return Some(format!(
+            "対応する拡張子は {} です。ファイル名を確認してください。",
+            task.filter_hint()
+        ));
+    }
+    existing_regular_file_error(
+        path,
+        "読み込むファイルが見つかりません。名前と場所を確認してください。",
+        "読み込むファイルには通常のファイルを指定してください（フォルダーは読み込めません）。",
+    )
+}
+
 impl NodesApp {
     pub fn new(
         cc: &eframe::CreationContext<'_>,
@@ -1437,6 +1489,12 @@ impl NodesApp {
         if self.departure_modal_active() {
             return;
         }
+        if let PendingAction::Open(path) = &action
+            && let Some(error) = project_open_path_error(path)
+        {
+            self.notify(error, true);
+            return;
+        }
         self.new_project_open = false;
         self.apply_departing_gcode_drafts(ctx);
         // Menus, commands and drops can request departure before finish().
@@ -1836,6 +1894,10 @@ impl NodesApp {
         target: Option<NodeId>,
         at: Option<[f32; 2]>,
     ) {
+        if let Some(error) = import_path_error(path, kind) {
+            self.notify(error, true);
+            return;
+        }
         let Some(text) = path.to_str().map(str::to_owned) else {
             self.notify(
                 "ファイル名を文字として読めませんでした。英数字の名前に変えてから選び直してください。",
@@ -6868,6 +6930,16 @@ impl eframe::App for NodesApp {
         for dropped in ctx.input(|i| i.raw.dropped_files.clone()) {
             if let Some(path) = dropped.path {
                 if let Some(kind) = FileTask::dropped_import_kind(&path) {
+                    // A Save As or departure confirmation owns input, even
+                    // if it was dismissed earlier in this same input batch.
+                    // Keyboard Save As opens after drop handling in this update,
+                    // so reserve the drop before that picker exists.
+                    if departure_modal_at_start
+                        || self.departure_modal_active()
+                        || save_shortcut == Some(true)
+                    {
+                        continue;
+                    }
                     if self.cluster_editor.is_open() {
                         self.notify(
                             "部品の中ではファイルをドロップできません。ホームに戻ってください。",
@@ -6885,6 +6957,23 @@ impl eframe::App for NodesApp {
                         .and_then(|p| self.canvas.world_at(&self.project, p));
                     self.set_import_file(&path, kind, None, at);
                 } else {
+                    // Import-named paths excluded by `dropped_import_kind`
+                    // (missing, non-regular, or invalid) must keep reporting
+                    // the import error instead of falling through as projects.
+                    if let Some(kind) = FileTask::import_kind_for_path(&path) {
+                        match import_path_error(&path, kind) {
+                            Some(error) => self.notify(error, true),
+                            None => self.notify(
+                                "読み込むファイルの状態が変わりました。もう一度ドロップしてください。",
+                                true,
+                            ),
+                        }
+                        continue;
+                    }
+                    if let Some(error) = project_open_path_error(&path) {
+                        self.notify(error, true);
+                        continue;
+                    }
                     project_drops.push(path);
                 }
             }
@@ -8430,15 +8519,303 @@ mod import_relink_target_tests {
         let ctx = egui::Context::default();
         let (mut app, id) = fixture(&scratch.0, &ctx);
         let replacement = scratch.0.join("replacement.step");
+        // Pass file prevalidation so the stale target check itself is exercised.
+        std::fs::write(&replacement, b"ISO-10303-21;\nEND-ISO-10303-21;\n").unwrap();
+        while app.toast.active().is_some() {
+            app.toast.dismiss(Instant::now());
+        }
         let before = app.project.graph.clone();
         let before_dirty = app.dirty;
         app.set_import_file(&replacement, NodeKind::ExactStepImport, Some(id), None);
         assert_eq!(app.project.graph, before);
         assert_eq!(app.dirty, before_dirty);
+        let toast = app.toast.active().expect("stale target must be reported");
+        assert!(toast.error);
+        assert!(
+            toast.message.contains("再指定するノードが見つかりません"),
+            "{}",
+            toast.message
+        );
+        while app.toast.active().is_some() {
+            app.toast.dismiss(Instant::now());
+        }
         app.project.graph = Graph::default();
         app.set_import_file(&replacement, NodeKind::ExactStepImport, Some(id), None);
         assert!(app.project.graph.nodes.is_empty());
         assert_eq!(app.dirty, before_dirty);
+        let toast = app.toast.active().expect("missing target must be reported");
+        assert!(toast.error);
+        assert!(
+            toast.message.contains("再指定するノードが見つかりません"),
+            "{}",
+            toast.message
+        );
+    }
+}
+
+#[cfg(test)]
+mod file_path_prevalidation_tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(label: &str) -> Self {
+            let nonce = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let root = Self(
+                std::env::temp_dir().join(format!("nodes-{label}-{}-{nonce}", std::process::id())),
+            );
+            std::fs::create_dir(&root.0).unwrap();
+            root
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn app_with_current(root: &Path) -> (egui::Context, NodesApp, PathBuf, Vec<u8>) {
+        let current = root.join("current.morph");
+        let mut graph = Graph::default();
+        graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        persistence::save(&current, &Project::new("Current", graph)).unwrap();
+        let bytes = std::fs::read(&current).unwrap();
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, Some(current.clone()), Some(root.join("unused.png")));
+        app.recovery.clear();
+        app.last_autosave = Instant::now();
+        while app.toast.active().is_some() {
+            app.toast.dismiss(Instant::now());
+        }
+        (ctx, app, current, bytes)
+    }
+
+    fn drop_frame(ctx: &egui::Context, app: &mut NodesApp, paths: Vec<PathBuf>) {
+        let mut viewport = eframe::Frame::_new_kittest();
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1800., 900.),
+                )),
+                dropped_files: paths
+                    .into_iter()
+                    .map(|path| egui::DroppedFile {
+                        path: Some(path),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+            |ctx| eframe::App::update(app, ctx, &mut viewport),
+        );
+    }
+
+    fn assert_error_toast(app: &NodesApp, expected: &str) {
+        let toast = app.toast.active().expect("expected an error toast");
+        assert!(toast.error, "{}", toast.message);
+        assert!(toast.message.contains(expected), "{}", toast.message);
+    }
+
+    fn assert_drop_rejected(label: &str, setup: impl FnOnce(&Path) -> PathBuf, expected: &str) {
+        let scratch = Scratch::new(label);
+        let (ctx, mut app, current, original_bytes) = app_with_current(&scratch.0);
+        app.project.graph.add(NodeKind::Add, [80., 80.]).unwrap();
+        app.dirty = true;
+        let before = app.project.clone();
+        drop_frame(&ctx, &mut app, vec![setup(&scratch.0)]);
+        // The first frame fits the view, so compare the contents, not pan and zoom.
+        assert_eq!(app.project.graph, before.graph);
+        assert_eq!(app.project.cad_scene, before.cad_scene);
+        assert_eq!(app.project.name, before.name);
+        assert_eq!(app.file_path.as_ref(), Some(&current));
+        assert!(app.dirty && app.confirm_action.is_none());
+        assert!(app.project_open_failure.is_none());
+        assert!(app.file_picker.is_none());
+        assert_eq!(std::fs::read(&current).unwrap(), original_bytes);
+        assert_error_toast(&app, expected);
+    }
+
+    #[test]
+    fn dropped_project_and_cad_folders_are_rejected_before_confirmation_or_nodes() {
+        assert_drop_rejected(
+            "drop-dir-morph",
+            |root| {
+                let path = root.join("folder.morph");
+                std::fs::create_dir(&path).unwrap();
+                path
+            },
+            "通常のファイル",
+        );
+        assert_drop_rejected(
+            "drop-dir-stl",
+            |root| {
+                let path = root.join("folder.stl");
+                std::fs::create_dir(&path).unwrap();
+                path
+            },
+            "通常のファイル",
+        );
+        assert_drop_rejected(
+            "drop-missing-morph",
+            |root| root.join("missing.morph"),
+            "見つかりません",
+        );
+        assert_drop_rejected(
+            "drop-missing-stl",
+            |root| root.join("missing.stl"),
+            "見つかりません",
+        );
+        assert_drop_rejected(
+            "drop-unsupported",
+            |root| {
+                let path = root.join("notes.txt");
+                std::fs::write(&path, b"not a project").unwrap();
+                path
+            },
+            "対応する拡張子",
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_invalid_dropped_paths_are_rejected_before_metadata_or_dialogs() {
+        assert_drop_rejected(
+            "drop-ads",
+            |root| root.join("base:secret.morph"),
+            "代替データストリーム",
+        );
+        assert_drop_rejected(
+            "drop-reserved",
+            |root| root.join("CON.morph"),
+            "予約された名前",
+        );
+        assert_drop_rejected("drop-forbidden", |root| root.join("bad?.morph"), "禁止文字");
+        assert_drop_rejected(
+            "drop-control",
+            |root| root.join("bad\u{0001}.morph"),
+            "制御文字",
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cold_open_rejects_windows_invalid_startup_paths() {
+        let scratch = Scratch::new("cold-open-invalid");
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx);
+        let invalid = scratch.0.join("base:secret.morph");
+        let app = NodesApp::new(&cc, Some(invalid), Some(scratch.0.join("unused.png")));
+        assert_eq!(app.file_path, None);
+        let failure = app
+            .external_open_failure
+            .as_ref()
+            .expect("invalid cold-open path must surface a failure");
+        let details = format!("{failure:?}");
+        assert!(details.contains("コロン"), "{details}");
+    }
+
+    #[test]
+    fn invalid_import_paths_do_not_create_nodes_or_change_dirty() {
+        for (label, kind, setup, expected) in [
+            (
+                "import-dir-stl",
+                NodeKind::ImportMesh,
+                (|root: &Path| {
+                    let path = root.join("folder.stl");
+                    std::fs::create_dir(&path).unwrap();
+                    path
+                }) as fn(&Path) -> PathBuf,
+                "通常のファイル",
+            ),
+            (
+                "import-dir-3dm",
+                NodeKind::Exact3dmImport,
+                (|root: &Path| {
+                    let path = root.join("folder.3dm");
+                    std::fs::create_dir(&path).unwrap();
+                    path
+                }) as fn(&Path) -> PathBuf,
+                "通常のファイル",
+            ),
+            (
+                "import-missing-step",
+                NodeKind::ExactStepImport,
+                (|root: &Path| root.join("missing.step")) as fn(&Path) -> PathBuf,
+                "見つかりません",
+            ),
+            (
+                "import-unsupported",
+                NodeKind::ImportMesh,
+                (|root: &Path| {
+                    let path = root.join("notes.txt");
+                    std::fs::write(&path, b"not a mesh").unwrap();
+                    path
+                }) as fn(&Path) -> PathBuf,
+                "対応する拡張子",
+            ),
+        ] {
+            let scratch = Scratch::new(label);
+            let (_ctx, mut app, current, original_bytes) = app_with_current(&scratch.0);
+            let before = app.project.graph.clone();
+            let path = setup(&scratch.0);
+            app.set_import_file(&path, kind, None, Some([20., 20.]));
+            assert_eq!(app.project.graph, before, "{label}");
+            assert!(!app.dirty, "{label}");
+            assert_eq!(std::fs::read(&current).unwrap(), original_bytes);
+            assert_error_toast(&app, expected);
+        }
+    }
+
+    #[test]
+    fn request_rejects_invalid_picked_open_before_dirty_confirmation() {
+        let scratch = Scratch::new("request-invalid");
+        let (ctx, mut app, current, original_bytes) = app_with_current(&scratch.0);
+        app.project.graph.add(NodeKind::Add, [80., 80.]).unwrap();
+        app.dirty = true;
+        let before = app.project.clone();
+        let target = scratch.0.join("folder.morph");
+        std::fs::create_dir(&target).unwrap();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            app.request(PendingAction::Open(target.clone()), ctx);
+        });
+        assert_eq!(app.project, before);
+        assert_eq!(app.file_path.as_ref(), Some(&current));
+        assert!(app.dirty && app.confirm_action.is_none());
+        assert!(app.project_open_failure.is_none());
+        assert_eq!(std::fs::read(&current).unwrap(), original_bytes);
+        assert_error_toast(&app, "通常のファイル");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn non_utf8_recent_project_record_does_not_show_an_error_toast() {
+        use std::os::windows::ffi::OsStringExt;
+
+        let scratch = Scratch::new("recent-raw");
+        let (_ctx, mut app, _current, _original_bytes) = app_with_current(&scratch.0);
+        let mut name: Vec<u16> = "生データ".encode_utf16().collect();
+        name.push(0xD800);
+        name.extend(".morph".encode_utf16());
+        let path = scratch.0.join(std::ffi::OsString::from_wide(&name));
+        std::fs::write(&path, b"fixture").unwrap();
+        assert!(path.to_str().is_none());
+        while app.toast.active().is_some() {
+            app.toast.dismiss(Instant::now());
+        }
+        app.record_recent_project(&path);
+        assert!(
+            app.toast.active().is_none(),
+            "unexpected toast: {:?}",
+            app.toast.active().map(|t| (&t.message, t.error))
+        );
     }
 }
 
@@ -12181,3 +12558,6 @@ mod undo_operation_boundary_tests;
 #[cfg(test)]
 #[path = "wire_palette_ui_tests.rs"]
 mod wire_palette_ui_tests;
+
+#[cfg(test)]
+mod save_as_geometry_drop_tests;
