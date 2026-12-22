@@ -109,7 +109,7 @@ static PIPE: NodeSpec = NodeSpec {
 static SWEEP: NodeSpec = NodeSpec {
     label: "スイープ",
     category: "立体",
-    description: "閉じた断面を、パスの曲線に沿って動かした面を作ります。断面は XY 平面の形を使い、パスの各点で向きを引き継ぎます。両端は開いたままです。",
+    description: "閉じた断面を、パスの曲線に沿って動かした面を作ります。断面は XY 平面の形を使い、パスの各点で向きを引き継ぎます。開いたパスの両端は開いたまま、閉じたパスはループとして閉じます。",
     keywords: "sweep profile along path extrude along curve 断面 沿って スイープ パス 掃引",
     inputs: &[
         g("profile", "断面（閉じた曲線）", DataType::Curve),
@@ -628,10 +628,13 @@ pub fn run_item(
                 return Err("周の分割は 3 以上にしてください。".into());
             }
             let path = clean_path(&c.points, c.closed);
+            if c.closed && path.len() < 3 {
+                return Err("閉じたパイプのパスには、重複を除いて 3 点以上が必要です。".into());
+            }
             if path.len() < 2 {
                 return Err("パイプのパスには 2 点以上が必要です。".into());
             }
-            let closed = c.closed && path.len() >= 3;
+            let closed = c.closed;
             let profile: Vec<[f64; 2]> = (0..sides)
                 .map(|j| {
                     let t = TAU * j as f64 / sides as f64;
@@ -653,10 +656,13 @@ pub fn run_item(
             }
             let section = profile_xy(&profile.points)?;
             let path_points = clean_path(&path.points, path.closed);
+            if path.closed && path_points.len() < 3 {
+                return Err("閉じたスイープのパスには、重複を除いて 3 点以上が必要です。".into());
+            }
             if path_points.len() < 2 {
                 return Err("パスには 2 点以上が必要です。".into());
             }
-            let closed = path.closed && path_points.len() >= 3;
+            let closed = path.closed;
             as_mesh(tube(&path_points, closed, &section, false, cancel)?, cancel)
         }
         SmoothMesh => {
