@@ -811,7 +811,43 @@ mod tests {
         assert!(error.err().is_some_and(|text| text.contains("APIキー")));
 
         let busy = DryRun::replying(409, "");
-        let start = send(&busy, PrinterKind::OctoPrint, &t, None, b"G28\n", "a", true);
+        let upload = send(
+            &busy,
+            PrinterKind::OctoPrint,
+            &t,
+            None,
+            b"G28\n",
+            "a",
+            false,
+        );
+        assert!(
+            upload
+                .err()
+                .is_some_and(|text| text.contains("ファイルの送信に失敗"))
+        );
+
+        struct BusyOnStart;
+        impl Transport for BusyOnStart {
+            fn execute(&self, request: &Request) -> Result<Reply, TransportError> {
+                Ok(Reply {
+                    status: if request.step == Step::StartPrint {
+                        409
+                    } else {
+                        201
+                    },
+                    body: String::new(),
+                })
+            }
+        }
+        let start = send(
+            &BusyOnStart,
+            PrinterKind::OctoPrint,
+            &t,
+            None,
+            b"G28\n",
+            "a",
+            true,
+        );
         assert!(
             start
                 .err()
