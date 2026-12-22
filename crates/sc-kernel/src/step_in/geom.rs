@@ -1130,7 +1130,7 @@ pub(crate) fn bspline_surface(cx: &Ctx, e: &Entity) -> R<mt::Surface> {
     let bsp = mt::BSplineSurface::try_new((ku, kv), ctrl).map_err(|e| format!("B-spline surface: {e}"))?;
     match e.record("RATIONAL_B_SPLINE_SURFACE") {
         Some(r) => {
-            let w: Vec<Vec<f64>> = r
+            let mut w: Vec<Vec<f64>> = r
                 .first()
                 .and_then(Param::as_list)
                 .ok_or("rational surface without weights")?
@@ -1139,6 +1139,28 @@ pub(crate) fn bspline_surface(cx: &Ctx, e: &Entity) -> R<mt::Surface> {
                 .collect::<R<_>>()?;
             if w.len() != nu || w.iter().any(|r| r.len() != nv) {
                 return Err("weights do not match the control net".into());
+            }
+            // Uniform positive weights carry no relative information. Avoid
+            // underflow in w²/w³ in the native rational derivative formulas
+            // for the tiny common scale, without changing any nonuniform
+            // control net or the ordinary authored weight range.
+            if let Some(first) = w.iter().flatten().next().copied()
+                && first < 1e-100
+                && w.iter().flatten().all(|v| *v == first)
+            {
+                for row in &mut w {
+                    row.fill(1.0);
+                }
+            }
+            // Nonuniform weights may have the same tiny common gauge.
+            // Scale only comparable positive-normal grids and only by an
+            // exact power of two, preserving each stored weight ratio.
+            let (lo, hi) = w.iter().flatten().fold((f64::INFINITY, 0.0_f64), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+            if lo < hi && hi < 1e-100 && lo.is_normal() && lo >= hi / 64.0 {
+                let power = f64::from_bits(hi.to_bits() & 0x7ff0_0000_0000_0000);
+                for weight in w.iter_mut().flatten() {
+                    *weight /= power;
+                }
             }
             let n = mt::NurbsSurface::<mt::Vector4>::try_from_bspline_and_weights(bsp, w).map_err(|e| format!("rational surface: {e}"))?;
             Ok(mt::Surface::NurbsSurface(mt::NurbsSurface::new(clamped_surface(n.into_non_rationalized()))))
