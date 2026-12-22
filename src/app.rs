@@ -1453,12 +1453,17 @@ impl NodesApp {
             _ => None,
         };
         let new = match action {
-            PendingAction::New | PendingAction::NewInWorkspace(_) => {
-                Some((Project::new("新しい作品", Graph::default()), None, None))
+            PendingAction::New | PendingAction::NewInWorkspace(_) => Some((
+                Project::new("新しい作品", Graph::default()),
+                None,
+                None,
+                Vec::new(),
+            )),
+            PendingAction::Template(index) => {
+                Some((templates::create(index), None, None, Vec::new()))
             }
-            PendingAction::Template(index) => Some((templates::create(index), None, None)),
-            PendingAction::Open(path) => match persistence::load_with_bytes(&path) {
-                Ok((p, bytes)) => Some((p, Some(path), Some(bytes))),
+            PendingAction::Open(path) => match persistence::load_with_bytes_and_notices(&path) {
+                Ok((p, bytes, notices)) => Some((p, Some(path), Some(bytes), notices)),
                 Err(e) => {
                     self.project_open_failure = Some(project_open_error::Failure::new(&path, &e));
                     None
@@ -1470,9 +1475,15 @@ impl NodesApp {
                 None
             }
         };
-        if let Some((project, path, source)) = new {
+        if let Some((project, path, source, notices)) = new {
             self.install_document(project, path, false, ctx);
             self.file_source_bytes = source;
+            if !notices.is_empty() {
+                // A display-only recovered preview failed validation and was
+                // dropped; the exact geometry is intact, so keep the document
+                // open and tell the user what was left out.
+                self.notify(notices.join("\n"), false);
+            }
             if let Some(mode) = start_mode {
                 self.focus_mode = false;
                 self.switch_workspace(mode);
@@ -6294,8 +6305,11 @@ impl NodesApp {
     fn restore_recovery(&mut self, path: &Path, ctx: &egui::Context) -> Result<(), String> {
         // Validate (including the recovery checksum) before mutating the
         // active document or any UI state.
-        let recovery = persistence::load_recovery(path)?;
+        let (recovery, notices) = persistence::load_recovery_with_notices(path)?;
         self.install_document(recovery, None, true, ctx);
+        if !notices.is_empty() {
+            self.notify(notices.join("\n"), false);
+        }
         self.recovery_inspection = None;
         Ok(())
     }

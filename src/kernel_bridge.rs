@@ -201,6 +201,78 @@ impl BrepValue {
     pub fn preview(&self) -> &Arc<Mesh> {
         &self.preview
     }
+    /// Whether display uses a separately checked Boolean fallback preview.
+    pub fn uses_recovered_preview(&self) -> bool {
+        self.recovered_boolean_preview
+    }
+    /// The checked Boolean fallback preview that must accompany this body when it
+    /// is persisted as a Bake or CAD value. Exact bodies have no fallback.
+    pub fn recovered_preview(&self) -> Option<&Arc<Mesh>> {
+        (self.recovered_boolean_preview && self.closed && self.native_closed)
+            .then_some(&self.preview)
+    }
+    /// Restore a persisted Boolean fallback preview onto an exact body imported
+    /// from STEP. Reject a preview that no longer matches the body (closed,
+    /// watertight, positive volume and bbox within the Boolean preview policy).
+    pub fn restore_recovered_preview(&mut self, preview: Mesh, stop: Stop) -> R<()> {
+        stopped(stop)?;
+        if !self.native_closed {
+            return Err("回復した表示メッシュには閉じた B-rep が必要です。".into());
+        }
+        if preview.vertices.len() > crate::model::MAX_VERTICES
+            || preview.triangles.len() > crate::model::MAX_TRIANGLES
+        {
+            return Err("メッシュが上限を超えています。分割数を減らしてください。".into());
+        }
+        for chunk in preview.vertices.chunks(512) {
+            stopped(stop)?;
+            if chunk.iter().any(|p| {
+                p.iter()
+                    .any(|v| !v.is_finite() || v.abs() > limits::MAX_COORDINATE)
+            }) {
+                return Err("回復した表示メッシュに無効な座標が含まれています。".into());
+            }
+        }
+        // The Boolean preview accepts degenerate slivers that a Mesh node
+        // refuses. Check the properties generation guarantees (indices,
+        // finiteness, watertightness, volume and bounds) so every fallback that
+        // could be stored also reloads unchanged.
+        if !is_watertight(&preview) {
+            return Err("回復した表示メッシュが閉じていません。".into());
+        }
+        let volume = crate::mesh_fabrication::signed_volume(&preview, stop)?;
+        let exact = kernel("体積", stop, || sk::measure_mass(&self.body))?;
+        if !exact.volume.is_finite()
+            || exact.volume <= 0.0
+            || !volume.is_finite()
+            || volume <= 0.0
+            || (volume - exact.volume).abs() > exact.volume * tol::BOOLEAN_PREVIEW_VOLUME_ERROR
+        {
+            return Err("回復した表示メッシュが B-rep の体積と一致しません。".into());
+        }
+        let bounds: solidcraft_geom::Aabb3 = preview
+            .triangles
+            .iter()
+            .flatten()
+            .map(|&id| {
+                let [x, y, z] = preview.vertices[id as usize];
+                Vec3::new(x, y, z)
+            })
+            .collect();
+        if bounds
+            .min
+            .dist(exact.bbox.min)
+            .max(bounds.max.dist(exact.bbox.max))
+            > tol::body_chord(&self.body) * 4.0
+        {
+            return Err("回復した表示メッシュが B-rep の範囲と一致しません。".into());
+        }
+        stopped(stop)?;
+        self.preview = Arc::new(preview);
+        self.closed = true;
+        self.recovered_boolean_preview = true;
+        Ok(())
+    }
     /// Whether the display mesh is watertight and, for a native body, its shells are closed.
     pub fn is_closed(&self) -> bool {
         self.closed
@@ -2015,7 +2087,7 @@ pub fn translate(b: &BrepValue, d: P3, stop: Stop) -> R<BrepValue> {
     // Prefer the fresh native tessellation. If it has gaps, reuse only a
     // previously checked Boolean fallback, under exact rigid translation.
     // The new native body, its topology, and its analytic data stay intact.
-    if b.recovered_boolean_preview
+    if b.recovered_preview().is_some()
         && b.is_closed()
         && b.native_is_closed()
         && moved.native_is_closed()
