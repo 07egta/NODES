@@ -320,7 +320,20 @@ pub fn cluster_panel(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) -> Option
     ui.label(RichText::new("部品（まとめノード）").strong());
     ui.horizontal(|ui| {
         ui.label("部品名");
-        ui.text_edit_singleline(&mut def.name);
+        // Separate native preedit state by the inspected Part, not the row
+        // position or its (possibly identical) committed name.
+        let field = ui.make_persistent_id(("part_definition_name", id, def_id));
+        let (_response, committed) = crate::app::edit_part_name(ui, field, &def.name);
+        if let Some(text) = committed {
+            def.name = text;
+        }
+        #[cfg(test)]
+        ui.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::new("part-name-ime-test-response"),
+                (def_id, _response.id, _response.interact_rect),
+            );
+        });
     });
     if def.name.len() > 200 {
         def.name = def.name.chars().take(60).collect();
@@ -394,6 +407,218 @@ pub fn library_parts(ui: &mut egui::Ui, graph: &Graph) -> Option<PartAction> {
 mod tests {
     use super::*;
     use nodes::model::NodeKind;
+
+    #[test]
+    fn part_name_preedit_is_not_exported_or_inherited_by_same_name_definition() {
+        use egui::{Event, ImeEvent, Key, Modifiers, PointerButton, Shape};
+
+        fn visible_text(frame: &egui::FullOutput, bounds: egui::Rect, needle: &str) -> bool {
+            fn paint(shape: &Shape, clip: egui::Rect, bounds: egui::Rect, needle: &str) -> bool {
+                match shape {
+                    Shape::Text(text) => {
+                        text.galley.text().contains(needle)
+                            && bounds
+                                .intersect(clip)
+                                .intersect(text.visual_bounding_rect())
+                                .is_positive()
+                    }
+                    Shape::Vec(shapes) => shapes.iter().any(|s| paint(s, clip, bounds, needle)),
+                    _ => false,
+                }
+            }
+            frame
+                .shapes
+                .iter()
+                .any(|s| paint(&s.shape, s.clip_rect, bounds, needle))
+        }
+        fn actual_export_name(graph: &Graph, def: u64) -> String {
+            let bytes = cluster::export_part(graph, def).expect("actual .morphpart exporter");
+            let file = cluster::parse_part(bytes.as_bytes()).expect("actual .morphpart reader");
+            assert_eq!(file.root, def);
+            file.clusters
+                .into_iter()
+                .find(|part| part.id == def)
+                .expect("root definition in real export")
+                .name
+        }
+        let name = "部品原稿";
+        let abandoned = "みかくてい";
+        let mut graph = Graph::default();
+        let a_seed = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let a = cluster::group_nodes(&mut graph, &[a_seed], name).unwrap();
+        let b_seed = graph.add(NodeKind::Number, [420., 0.]).unwrap();
+        let b = cluster::group_nodes(&mut graph, &[b_seed], name).unwrap();
+        let a_def = graph.node(a).unwrap().cluster.unwrap();
+        let b_def = graph.node(b).unwrap().cluster.unwrap();
+        assert_ne!(a, b);
+        assert_ne!(a_def, b_def);
+        let before = graph.clone();
+        assert_eq!(actual_export_name(&graph, a_def), name);
+        assert_eq!(actual_export_name(&graph, b_def), name);
+
+        let ctx = egui::Context::default();
+        theme::configure(&ctx, theme::Mode::Melt);
+        let frame = |graph: &mut Graph, active: &mut NodeId, events| {
+            let mut b_button = None;
+            let out = ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800., 450.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.horizontal(|ui| {
+                            if ui.button("A を選択").clicked() {
+                                *active = a;
+                            }
+                            let choose_b = ui.button("B を選択");
+                            b_button = Some((choose_b.rect, choose_b.interact_rect));
+                            if choose_b.clicked() {
+                                *active = b;
+                            }
+                        });
+                        assert!(cluster_panel(ui, graph, *active).is_none());
+                    });
+                },
+            );
+            (out, b_button.expect("test harness Part selector rendered"))
+        };
+        let field = || {
+            ctx.data(|d| {
+                d.get_temp::<(u64, egui::Id, egui::Rect)>(egui::Id::new(
+                    "part-name-ime-test-response",
+                ))
+            })
+            .expect("actual Part name response")
+        };
+        let key = |key, pressed| Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let focus_real_title = |graph: &mut Graph, active: &mut NodeId, def| {
+            let (seen, id, clip) = field();
+            assert_eq!(seen, def);
+            assert!(clip.is_positive());
+            for _ in 0..20 {
+                if ctx.memory(|m| m.has_focus(id)) {
+                    break;
+                }
+                frame(graph, active, vec![key(Key::Tab, true)]);
+                frame(graph, active, vec![key(Key::Tab, false)]);
+            }
+            assert!(
+                ctx.memory(|m| m.has_focus(id)),
+                "unqualified fixture: physical Tab did not focus the real Part name"
+            );
+            frame(graph, active, vec![key(Key::End, true)]);
+            frame(graph, active, vec![key(Key::End, false)]);
+            id
+        };
+
+        let mut active = a;
+        frame(&mut graph, &mut active, vec![]);
+        let (ready, _) = frame(&mut graph, &mut active, vec![]);
+        assert!(visible_text(&ready, egui::Rect::EVERYTHING, "部品名"));
+        let a_id = focus_real_title(&mut graph, &mut active, a_def);
+        let (draft, (b_rect, b_clip)) = frame(
+            &mut graph,
+            &mut active,
+            vec![
+                Event::Ime(ImeEvent::Enabled),
+                Event::Ime(ImeEvent::Preedit(abandoned.into())),
+            ],
+        );
+        let (draft_def, draft_id, draft_clip) = field();
+        assert_eq!((draft_def, draft_id), (a_def, a_id));
+        assert!(ctx.memory(|m| m.has_focus(a_id)));
+        assert!(
+            visible_text(&draft, draft_clip, abandoned),
+            "unqualified fixture: actual Part name field did not paint short Japanese preedit"
+        );
+        let exported = actual_export_name(&graph, a_def);
+        assert_eq!(
+            exported, name,
+            "unconfirmed Japanese preedit reached exported Part definition name"
+        );
+        assert_eq!(graph, before);
+        assert_eq!(actual_export_name(&graph, b_def), name);
+
+        // Physically switch to a distinct definition whose committed name is identical.
+        // No synthetic Disabled/Commit is sent for A.
+        let select_b_at = b_rect.center();
+        assert!(b_clip.contains(select_b_at));
+        frame(
+            &mut graph,
+            &mut active,
+            vec![Event::PointerMoved(select_b_at)],
+        );
+        for pressed in [true, false] {
+            frame(
+                &mut graph,
+                &mut active,
+                vec![Event::PointerButton {
+                    pos: select_b_at,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                }],
+            );
+        }
+        let (switched, _) = frame(&mut graph, &mut active, vec![]);
+        assert_eq!(
+            active, b,
+            "unqualified fixture: actual B selector did not switch"
+        );
+        let (selected_def, _, selected_clip) = field();
+        assert_eq!(selected_def, b_def);
+        assert!(!visible_text(&switched, selected_clip, abandoned));
+        assert_eq!(graph, before);
+        assert_eq!(actual_export_name(&graph, a_def), name);
+
+        let b_id = focus_real_title(&mut graph, &mut active, b_def);
+        let (b_draft, _) = frame(
+            &mut graph,
+            &mut active,
+            vec![
+                Event::Ime(ImeEvent::Enabled),
+                Event::Ime(ImeEvent::Preedit("かくてい".into())),
+            ],
+        );
+        let (new_def, new_id, new_clip) = field();
+        assert_eq!((new_def, new_id), (b_def, b_id));
+        assert!(ctx.memory(|m| m.has_focus(b_id)));
+        assert!(visible_text(&b_draft, new_clip, "かくてい"));
+        assert!(!visible_text(&b_draft, new_clip, abandoned));
+        assert_eq!(actual_export_name(&graph, b_def), name);
+        frame(
+            &mut graph,
+            &mut active,
+            vec![Event::Ime(ImeEvent::Commit("確定".into()))],
+        );
+        frame(
+            &mut graph,
+            &mut active,
+            vec![Event::Ime(ImeEvent::Disabled)],
+        );
+        let mut expected = before;
+        expected
+            .clusters
+            .iter_mut()
+            .find(|p| p.id == b_def)
+            .unwrap()
+            .name = "部品原稿確定".into();
+        assert_eq!(graph, expected);
+        assert_eq!(actual_export_name(&graph, a_def), name);
+        assert_eq!(actual_export_name(&graph, b_def), "部品原稿確定");
+    }
 
     fn part_library_click(width: f32, name: &str, action_text: &str) {
         let mut graph = Graph::default();

@@ -46,6 +46,17 @@ mod cold_open;
 mod evolution_ui;
 mod gui_ipc;
 mod ime_input;
+
+// Shared by the app inspector and the separate script/Part editor module.
+pub(crate) fn edit_part_name(
+    ui: &mut egui::Ui,
+    field: egui::Id,
+    value: &str,
+) -> (egui::Response, Option<String>) {
+    ime_input::singleline(ui, field, value, |ui, text, id| {
+        ui.add(egui::TextEdit::singleline(text).id(id))
+    })
+}
 mod keyboard_bindings;
 mod new_project;
 mod node_name_edit;
