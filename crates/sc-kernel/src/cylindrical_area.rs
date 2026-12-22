@@ -138,7 +138,7 @@ pub fn certified_area(body: &Body, stop: &dyn Fn() -> bool) -> Option<f64> {
                     let Some(chart) = recognize(&patch, size) else {
                         return Ok(None);
                     };
-                    let Some(area) = face_area(face, &chart, size, &mut work, &mut edges, &mut loops, &mut segments, stop) else {
+                    let Some(area) = face_area(face, &chart, size, &mut work, &mut edges, &mut loops, &mut segments, stop, None) else {
                         return Ok(None);
                     };
                     total += area;
@@ -499,6 +499,32 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_corner_notch_inside_trim_snap_is_not_a_rectangle_for_the_centroid() {
+        let chart = recognize(&quarter(Vec2::new(10.0, 10.0), std::f64::consts::FRAC_1_SQRT_2), 40.0).unwrap();
+        let outline = |points: &[(f64, f64)]| Loop2::polygon(&points.iter().map(|&(x, y)| Vec2::new(x, y)).collect::<Vec<_>>());
+        // Split both adjacent sides, including the run straddling the seam in the loop list.
+        let rectangle = outline(&[(5.0, 1.0), (11.0, 1.0), (11.0, 3.0), (11.0, 6.0), (1.0, 6.0), (1.0, 1.0)]);
+        assert!(rectangular_strip_centroid(&chart, &rectangle, 0.029, &|| false).is_some());
+        let notch = outline(&[(1.0, 1.0), (11.0, 1.0), (11.0, 5.99), (10.99, 5.99), (10.99, 6.0), (1.0, 6.0)]);
+        // The ordinary area path supports this simple stepped outline. Its first
+        // moment cannot use the rectangular shortcut, even though the notch fits snap.
+        let mut work = AREA_WORK;
+        let area = crate::body::certified_loop_area(&[notch.clone()], &[notch.signed_area()], 0.00002, &mut work, &|| false)
+            .expect("simple notch retains exact scalar area");
+        assert!((area - 49.9999).abs() < 1e-9);
+        assert!(rectangular_strip_centroid(&chart, &notch, 0.029, &|| false).is_none());
+        let gapped = Loop2 {
+            segs: vec![
+                Seg2::Line { a: Vec2::new(1., 1.), b: Vec2::new(10.99, 1.) },
+                Seg2::Line { a: Vec2::new(11., 1.01), b: Vec2::new(11., 6.) },
+                Seg2::Line { a: Vec2::new(11., 6.), b: Vec2::new(1., 6.) },
+                Seg2::Line { a: Vec2::new(1., 6.), b: Vec2::new(1., 1.) },
+            ],
+        };
+        assert!(rectangular_strip_centroid(&chart, &gapped, 0.029, &|| false).is_none());
+    }
+
     /// Rhino's full-turn cylinder patch: 9 poles, 12 knots, weights `1, c, 1, c, ...`.
     fn rhino_turn() -> mt::NurbsSurface<mt::Vector4> {
         let c = std::f64::consts::FRAC_1_SQRT_2;
@@ -538,6 +564,7 @@ mod tests {
         let body = crate::surfaces::surface_body(shell.face_iter().cloned().collect());
         let area = body.certified_area(&|| false).expect("a full turn sheet");
         assert!((area - TAU * 100.0).abs() < 1e-7, "{area}");
+        assert!(body.certified_cylindrical_strip_area_centroid(&|| false).is_none());
     }
 
     /// Diagnostic for #407: this measures the native trimmed wall, not the caps,
@@ -681,7 +708,105 @@ mod tests {
         let body = crate::surfaces::surface_body(vec![face]);
         let area = body.certified_area(&|| false).expect("a seamless full turn");
         assert!((area - TAU * 100.0).abs() < 1e-7, "{area}");
+        assert!(body.certified_cylindrical_strip_area_centroid(&|| false).is_none());
     }
+}
+
+/// Centroid of one proven rectilinearly trimmed strip in the unrolled chart.
+fn rectangular_strip_centroid(chart: &Chart, loop_: &Loop2, close: f64, stop: &dyn Fn() -> bool) -> Option<Vec3> {
+    let (mut min, mut max) = (Vec2::new(f64::INFINITY, f64::INFINITY), Vec2::new(f64::NEG_INFINITY, f64::NEG_INFINITY));
+    for segment in &loop_.segs {
+        let Seg2::Line { a, b } = segment else { return None };
+        if stop() || ![a.x, a.y, b.x, b.y].into_iter().all(f64::is_finite) {
+            return None;
+        }
+        min = Vec2::new(min.x.min(a.x).min(b.x), min.y.min(a.y).min(b.y));
+        max = Vec2::new(max.x.max(a.x).max(b.x), max.y.max(a.y).max(b.y));
+    }
+    let span = max - min;
+    if span.x <= 2.0 * close || span.y <= 2.0 * close {
+        return None;
+    }
+    // Trim snap scales with the world position. A first moment requires the
+    // segment endpoints to join at chart precision, not merely at that larger
+    // recognition tolerance. Refuse ambiguous gaps instead of inventing fill.
+    let scale = [min.x, min.y, max.x, max.y, chart.radius].into_iter().map(f64::abs).fold(0.0_f64, f64::max);
+    let join = close.min(2048.0 * f64::EPSILON * scale);
+    let mut ends = None;
+    for segment in &loop_.segs {
+        let Seg2::Line { a, b } = segment else { return None };
+        let (_, last) = ends.get_or_insert((*a, *a));
+        if stop() || (last.x - a.x).abs() > join || (last.y - a.y).abs() > join {
+            return None;
+        }
+        *last = *b;
+    }
+    let (begin, end) = ends?;
+    if (end.x - begin.x).abs() > join || (end.y - begin.y).abs() > join {
+        return None;
+    }
+    let mut sides = 0u8;
+    let mut direction = None;
+    let mut fixed = [None; 4];
+    let mut lengths = [0.0; 4];
+    let (mut first, mut previous, mut transitions) = (None, None, 0);
+    for segment in &loop_.segs {
+        let Seg2::Line { a, b } = segment else { return None };
+        if stop() {
+            return None;
+        }
+        // The unroller produces axis-aligned pieces. Require a simple certified
+        // outline, consistent traversal, and full coverage of each rectangle side.
+        let (side, along) = if a.y == b.y && a.x != b.x && (a.y - min.y).abs() <= close {
+            (0, b.x - a.x)
+        } else if a.y == b.y && a.x != b.x && (a.y - max.y).abs() <= close {
+            (1, a.x - b.x)
+        } else if a.x == b.x && a.y != b.y && (a.x - min.x).abs() <= close {
+            (2, a.y - b.y)
+        } else if a.x == b.x && a.y != b.y && (a.x - max.x).abs() <= close {
+            (3, b.y - a.y)
+        } else {
+            return None;
+        };
+        let forward = along > 0.0;
+        if *direction.get_or_insert(forward) != forward {
+            return None;
+        }
+        let fixed_coordinate = if side < 2 { a.y } else { a.x };
+        if *fixed[side].get_or_insert(fixed_coordinate) != fixed_coordinate {
+            return None;
+        }
+        first.get_or_insert(side);
+        if let Some(last) = previous
+            && last != side
+        {
+            transitions += 1;
+        }
+        previous = Some(side);
+        lengths[side] += along.abs();
+        sides |= 1 << side;
+    }
+    // A small step can sit within the world-space recognition tolerance of
+    // two sides. Require exactly four runs, including the wrap at the start.
+    transitions += usize::from(previous != first);
+    if sides != 15
+        || transitions != 4
+        || !lengths.into_iter().zip([span.x, span.x, span.y, span.y]).all(|(actual, expected)| (actual - expected).abs() <= 2.0 * close)
+    {
+        return None;
+    }
+    let half_turn = 0.5 * (span.x / chart.radius);
+    // Complete periodic bands have different trim topology. Leave that case unsupported.
+    if !(half_turn > 0.0 && half_turn < std::f64::consts::PI - close / chart.radius) {
+        return None;
+    }
+    let middle = chart.theta + chart.dir * (min.x / chart.radius + half_turn);
+    let (sin, cos) = middle.sin_cos();
+    // Integrate radius·cos/sin over the angular interval, using its midpoint
+    // and sinc of the half-width rather than subtracting nearly equal endpoints.
+    let radial = chart.radius * (half_turn.sin() / half_turn);
+    let point = chart.center + chart.axis * (min.y + 0.5 * span.y) + (chart.e1 * cos + chart.e2 * sin) * radial;
+    [point.x, point.y, point.z].into_iter().all(f64::is_finite).then_some(point)
 }
 
 /// Area of one proven cylinder patch, from its live boundary read in the unrolled domain.
@@ -695,6 +820,7 @@ fn face_area(
     loops: &mut usize,
     segments: &mut usize,
     stop: &dyn Fn() -> bool,
+    centroid: Option<&mut Option<Vec3>>,
 ) -> Option<f64> {
     let tol = ((size + chart.center.len() + chart.radius) * f64::EPSILON * 8192.0).max(1e-12);
     let close = tol * 16.0;
@@ -774,7 +900,11 @@ fn face_area(
         // The same validated-outline machinery the planar certificate uses: one outermost loop,
         // disjoint holes, no self-intersections or folds.
         let validation = (size * 1e-7).max(1e-9) * 10.0;
-        return crate::body::certified_loop_area(&unrolled, &areas, validation, work, stop);
+        let area = crate::body::certified_loop_area(&unrolled, &areas, validation, work, stop)?;
+        if let (Some(centroid), [outline]) = (centroid, unrolled.as_slice()) {
+            *centroid = rectangular_strip_centroid(chart, outline, close, stop);
+        }
+        return Some(area);
     }
 
     // An unbroken full turn has no seam edges: its two boundary circles each unroll to one
@@ -883,6 +1013,32 @@ fn unroll_edge(edge: &mt::Edge, chart: &Chart, tol: f64, close: f64, work: &mut 
 impl Body {
     pub fn certified_area(&self, stop: &dyn Fn() -> bool) -> Option<f64> {
         certified_area(self, stop)
+    }
+
+    /// Exact area and surface centroid of one certified rectangular partial cylinder wall.
+    ///
+    /// No centroid is produced for a periodic band, holes, multi-face body, unsupported
+    /// carrier or trim. The ordinary scalar area certificate remains available separately.
+    pub fn certified_cylindrical_strip_area_centroid(&self, stop: &dyn Fn() -> bool) -> Option<(f64, Vec3)> {
+        if self.is_mesh() || stop() {
+            return None;
+        }
+        guard("certified cylinder strip area centroid", || {
+            let size = self.size();
+            let mut faces = self.solid.face_iter();
+            let Some(face) = faces.next() else { return Ok(None) };
+            if faces.next().is_some() || !(size.is_finite() && size > 0.0) || stop() {
+                return Ok(None);
+            }
+            let mt::Surface::NurbsSurface(patch) = face.surface() else { return Ok(None) };
+            let Some(chart) = recognize(&patch, size) else { return Ok(None) };
+            let (mut work, mut edges, mut loops, mut segments) = (AREA_WORK, 0, 0, 0);
+            let mut centroid = None;
+            let area = face_area(face, &chart, size, &mut work, &mut edges, &mut loops, &mut segments, stop, Some(&mut centroid));
+            Ok(if stop() { None } else { area.zip(centroid) })
+        })
+        .ok()
+        .flatten()
     }
 }
 
