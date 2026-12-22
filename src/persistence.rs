@@ -326,6 +326,11 @@ pub fn save_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     atomic_write(path, |file| file.write_all(bytes))
 }
 
+/// Publish encoded bytes to a new destination without replacing any existing entry.
+pub(crate) fn publish_new_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    ports::publish_new_after_staging(path, bytes, || Ok(()))
+}
+
 /// Manual saves retain the previous validated document, byte for byte, in a
 /// per-filename backup directory. The v1 file itself is unchanged. A broken,
 /// unsupported, or read-only destination is never replaced by this operation.

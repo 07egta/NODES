@@ -209,6 +209,7 @@ impl egui::Plugin for ReturnFocus {
 pub enum PickerEvent {
     Cancelled,
     Chosen(PathBuf),
+    Confirmed3dmReplace(PathBuf),
 }
 
 struct Entry {
@@ -839,12 +840,18 @@ impl FilePicker {
 
     fn confirm_overwrite(&mut self) -> Option<PickerEvent> {
         let path = self.overwrite.take()?;
-        if self.task.is_geometry_export()
-            && let Err(error) = export_destination_exists(&path)
-        {
-            self.error = Some(error);
-            self.focus_filename = true;
-            return None;
+        if self.task.is_geometry_export() {
+            match export_destination_exists(&path) {
+                Ok(true) if self.task == FileTask::Export3dm => {
+                    return Some(PickerEvent::Confirmed3dmReplace(path));
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    self.error = Some(error);
+                    self.focus_filename = true;
+                    return None;
+                }
+            }
         }
         Some(PickerEvent::Chosen(path))
     }
@@ -1852,6 +1859,23 @@ mod directory_listing_tests {
         // The picker only hands off a path; even approval does not write.
         assert_eq!(fs::read(&path).unwrap(), b"original");
         assert!(picker.confirm_overwrite().is_none());
+    }
+
+    #[test]
+    fn three_dm_picker_distinguishes_fresh_and_approved_existing_paths() {
+        let directory = temp_directory("3dm-publication-intent");
+        let path = directory.0.join("モデル.3dm");
+        let mut picker = FilePicker::new(FileTask::Export3dm, directory.0.clone(), "モデル".into());
+        assert!(matches!(picker.choose(), Some(PickerEvent::Chosen(p)) if p == path));
+        fs::write(&path, b"keep").unwrap();
+        assert!(picker.choose().is_none());
+        assert!(
+            matches!(picker.confirm_overwrite(), Some(PickerEvent::Confirmed3dmReplace(p)) if p == path)
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"keep");
+        assert!(picker.choose().is_none());
+        fs::remove_file(&path).unwrap();
+        assert!(matches!(picker.confirm_overwrite(), Some(PickerEvent::Chosen(p)) if p == path));
     }
 
     #[test]
