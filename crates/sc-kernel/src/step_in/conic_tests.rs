@@ -1368,3 +1368,199 @@ fn oblique_extruded_line_import_keeps_remote_open_trim() {
         assert!(m.bbox.max.dist(solidcraft_geom::Vec3::new(f64::from(x + 2 + run), 101., 0.)) < 1e-8);
     }
 }
+
+fn tilted_orthogonal_annulus_step() -> (String, [mt::Point3; 4], mt::Vector3) {
+    let x = mt::Vector3::new(34., -11., -5.).normalize();
+    let y = mt::Vector3::new(1., 4., -2.).normalize();
+    let z = mt::Vector3::new(2., 3., 7.).normalize();
+    let project = |a: f64, b: f64, c: f64| {
+        let v = a * x + b * y + c * z;
+        mt::Point3::new(v.x, v.y, v.z)
+    };
+    let points = [(4, 5., 0.), (9, 0., 0.), (10, 10., 0.), (11, 12., 0.), (12, 0., 12.), (13, 0., 10.)];
+    let mut text = planar_offset_annulus_step();
+    for (id, a, b) in points {
+        let start = text.find(&format!("#{id}=CARTESIAN_POINT")).unwrap();
+        let end = start + text[start..].find(';').unwrap();
+        let p = project(a, b, 3.);
+        text.replace_range(start..end, &format!("#{id}=CARTESIAN_POINT('',({:.17},{:.17},{:.17}))", p.x, p.y, p.z));
+    }
+    text = text
+        .replace("#2=DIRECTION('',(0.,0.,1.));", "#2=DIRECTION('',(2,3,7));")
+        .replace("#5=DIRECTION('',(0.,1.,0.));", "#5=DIRECTION('',(1,4,-2));")
+        .replace("#30=DIRECTION('',(1.,0.,0.));", "#30=DIRECTION('',(34.,-11.,-5.));");
+    (text, [project(10., 0., 3.), project(12., 0., 3.), project(0., 12., 3.), project(0., 10., 3.)], z)
+}
+
+#[test]
+fn tilted_authored_orthogonal_profile_spans_offset_planar_annulus() {
+    use mt::ParametricSurface;
+    let (raw, extent, z) = tilted_orthogonal_annulus_step();
+    let ex = p21::parse(&raw).unwrap();
+    let cx = Ctx { ex: &ex, len: 1., ang: 1., tol: 1e-7, snap: 1e-7 };
+    let surface = geom::surface(&cx, 8, &extent, &[], false, 0).unwrap();
+    assert!(matches!(surface, mt::Surface::Plane(_)));
+    for (u, v) in [(0., 0.), (1., 0.), (0., 1.), (7., 9.)] {
+        let p = surface.subs(u, v) - mt::Point3::new(0., 0., 0.);
+        assert!((p.dot(z) - 3.).abs() < 1e-10);
+    }
+    let opened = step_import(&raw).unwrap();
+    assert!(opened.warnings.is_empty());
+    let [part] = opened.bodies.as_slice() else { panic!("one tilted open annulus face") };
+    assert!(!part.closed && !part.body.is_mesh());
+    let mesh = part.body.display_plan_without_fills(0.02).unwrap().evaluate();
+    assert!((mesh.measure().area - 11. * PI).abs() < 0.08);
+}
+
+#[test]
+fn orthogonality_certificate_does_not_round_a_real_tilt_away() {
+    let (raw, _, _) = tilted_orthogonal_annulus_step();
+    for (data, expected) in [
+        (raw.clone(), true),
+        (raw.replace("(1,4,-2)", "(1,4,-2,0)"), false),
+        (raw.replace("(1,4,-2)", "(1.,4.,-1.9999999999997726)"), false),
+        (raw.replace("(1,4,-2)", "(1,4,-1)"), false),
+    ] {
+        let ex = p21::parse(&data).unwrap();
+        let cx = Ctx { ex: &ex, len: 1., ang: 1., tol: 1e-7, snap: 1e-7 };
+        assert_eq!(geom::authored_line_is_orthogonal(&cx, 7, 3), expected);
+    }
+}
+
+#[test]
+fn saved_tilted_offset_annulus_keeps_both_radii_in_its_authored_plane() {
+    use solidcraft_geom::Vec3;
+    let (raw, _, normal) = tilted_orthogonal_annulus_step();
+    let x = Vec3::new(34., -11., -5.) / 1302.0_f64.sqrt();
+    let y = Vec3::new(1., 4., -2.) / 21.0_f64.sqrt();
+    let z = Vec3::new(normal.x, normal.y, normal.z);
+    let imported = step_import(&raw).unwrap();
+    assert!(imported.warnings.is_empty());
+    let [one] = imported.bodies.as_slice() else { panic!("source must be one oblique open sheet") };
+    let emitted = step_export(&[&one.body], "NODES exactly orthogonal tilted annulus").unwrap();
+    if let Some(path) = std::env::var_os("NODES_TILTED_ANNULUS_STEP") {
+        use std::io::Write;
+        std::fs::File::create_new(&path).unwrap().write_all(emitted.as_bytes()).unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), emitted);
+    }
+    assert!(emitted.contains("=PLANE(") && !emitted.contains("=SURFACE_OF_REVOLUTION("));
+    let doc = step_import(&emitted).unwrap();
+    assert!(doc.warnings.is_empty());
+    let [opened] = doc.bodies.as_slice() else { panic!("reopen must produce one oblique open sheet") };
+    assert!(!opened.closed && !opened.body.is_mesh());
+    assert_eq!(opened.body.face_count(), 1);
+    let strict = opened.body.display_plan_without_fills(0.01).unwrap().evaluate();
+    let area = strict.measure().area;
+    assert!((area - 11. * PI).abs() < 0.06, "reopened area {area}");
+    for (radius, want) in [(9., false), (11., true), (13., false)] {
+        let p = (x + y) * (radius / 2.0_f64.sqrt()) + z * 2.;
+        assert_eq!(strict.raycast(p, z).is_some(), want, "reopened radius {radius}");
+    }
+    for t in &strict.triangles {
+        let [p, q, r] = t.map(|i| strict.positions[i as usize]);
+        assert!((q - p).cross(r - p).dot(z) > 0.);
+        assert!([p, q, r].iter().all(|p| (p.dot(z) - 3.).abs() < 1e-8));
+    }
+}
+
+#[test]
+fn tilted_planar_carrier_does_not_move_with_the_infinite_line_anchor() {
+    use mt::ParametricSurface;
+    let x = mt::Vector3::new(34., -11., -5.).normalize();
+    let y = mt::Vector3::new(1., 4., -2.).normalize();
+    let axis = mt::Vector3::new(2., 3., 7.);
+    let expected_height = 186. / 62.0_f64.sqrt();
+    for translation in [[0, 0, 0], [262144, -131072, 65536]] {
+        let origin = mt::Point3::new(translation[0] as f64, translation[1] as f64, translation[2] as f64);
+        let center = origin + axis * 3.;
+        let extent = [center + 40. * x, center + 42. * x, center + 42. * y, center + 40. * y];
+        for shift in [0i64, 1 << 27] {
+            let (mut raw, _, _) = tilted_orthogonal_annulus_step();
+            let mut edit = |id, xyz: String| {
+                let start = raw.find(&format!("#{id}=CARTESIAN_POINT")).unwrap();
+                let end = start + raw[start..].find(';').unwrap();
+                raw.replace_range(start..end, &format!("#{id}=CARTESIAN_POINT('',({xyz}))"));
+            };
+            let [a, b, c] = translation;
+            edit(1, format!("{a},{b},{c}"));
+            edit(4, format!("{},{},{}", a + 40 + shift, b - 2 + 4 * shift, c + 16 - 2 * shift));
+            for (id, p) in [center].into_iter().chain(extent).enumerate() {
+                edit(id + 9, format!("{:.17},{:.17},{:.17}", p.x, p.y, p.z));
+            }
+            raw = raw.replace("#32=CIRCLE('',#31,12.);", "#32=CIRCLE('',#31,42.);").replace("#33=CIRCLE('',#31,10.);", "#33=CIRCLE('',#31,40.);");
+            let ex = p21::parse(&raw).unwrap();
+            let cx = Ctx { ex: &ex, len: 1., ang: 1., tol: 1e-7, snap: 1e-7 };
+            let shape = geom::surface(&cx, 8, &extent, &[], false, 0).unwrap();
+            assert!(matches!(shape, mt::Surface::Plane(_)));
+            let actual = (shape.subs(0., 0.) - origin).dot(axis.normalize());
+            assert!(
+                (actual - expected_height).abs() < 1e-9,
+                "infinite line anchor moved an identical plane: shift {shift}, translation {translation:?}, actual {actual:.14}, expected {expected_height:.14}"
+            );
+            let imported = step_import(&raw).unwrap();
+            assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
+            let [one] = imported.bodies.as_slice() else { panic!("one planar annulus") };
+            assert!(!one.closed && !one.body.is_mesh());
+            let area = one.body.display_plan_without_fills(0.01).unwrap().evaluate().measure().area;
+            assert!((area - 41. * PI).abs() < 0.12, "area {area}");
+        }
+    }
+}
+
+#[test]
+fn far_integer_centimetre_anchor_roundtrips_as_an_explicit_plane() {
+    use solidcraft_geom::Vec3;
+    let x = mt::Vector3::new(34., -11., -5.).normalize();
+    let y = mt::Vector3::new(1., 4., -2.).normalize();
+    let axis = mt::Vector3::new(2., 3., 7.);
+    let raw_origin = mt::Point3::new(1024., -512., 256.);
+    let raw_center = raw_origin + axis * 3.;
+    let raw_extent = [raw_center + 40. * x, raw_center + 42. * x, raw_center + 42. * y, raw_center + 40. * y];
+    let (mut raw, _, _) = tilted_orthogonal_annulus_step();
+    let mut edit = |id, xyz: String| {
+        let start = raw.find(&format!("#{id}=CARTESIAN_POINT")).unwrap();
+        let end = start + raw[start..].find(';').unwrap();
+        raw.replace_range(start..end, &format!("#{id}=CARTESIAN_POINT('',({xyz}))"));
+    };
+    let shift = 1i64 << 24;
+    edit(1, "1024,-512,256".into());
+    edit(4, format!("{},{},{}", 1064 + shift, -514 + 4 * shift, 272 - 2 * shift));
+    for (id, p) in [raw_center].into_iter().chain(raw_extent).enumerate() {
+        edit(id + 9, format!("{:.17},{:.17},{:.17}", p.x, p.y, p.z));
+    }
+    raw = raw
+        .replace("SI_UNIT(.MILLI.,.METRE.)", "SI_UNIT(.CENTI.,.METRE.)")
+        .replace("#32=CIRCLE('',#31,12.);", "#32=CIRCLE('',#31,42.);")
+        .replace("#33=CIRCLE('',#31,10.);", "#33=CIRCLE('',#31,40.);");
+    assert!(raw.contains("SI_UNIT(.CENTI.,.METRE.)"));
+    let xyz = |p: mt::Vector3| Vec3::new(p.x, p.y, p.z);
+    let n = xyz(axis.normalize());
+    let origin = Vec3::new(10240., -5120., 2560.);
+    let center = Vec3::new(10300., -5030., 2770.);
+    let check = |step: &str, native: bool| {
+        let doc = step_import(step).unwrap();
+        assert!(doc.warnings.is_empty(), "{:?}", doc.warnings);
+        let [one] = doc.bodies.as_slice() else { panic!("one open face") };
+        assert!(!one.closed && !one.body.is_mesh());
+        let plane = one.body.planar_face(0).expect("actual native plane");
+        let h = (plane.origin - origin).dot(n);
+        assert!((h - 1860. / 62.0_f64.sqrt()).abs() < 1e-8, "centimetre source height {h}");
+        let emitted = step_export(&[&one.body], "NODES centimetre authored far line").unwrap();
+        if native && let Some(path) = std::env::var_os("NODES_FAR_CM_STEP") {
+            use std::io::Write;
+            std::fs::File::create_new(&path).unwrap().write_all(emitted.as_bytes()).unwrap();
+            assert_eq!(std::fs::read_to_string(path).unwrap(), emitted);
+        }
+        assert!(emitted.contains("=PLANE(") && !emitted.contains("=SURFACE_OF_REVOLUTION("));
+        let mesh = one.body.display_plan_without_fills(0.002).unwrap().evaluate();
+        let area = mesh.measure().area;
+        eprintln!("FAR_CM_AREA,native={native},fine={area},triangles={}", mesh.triangles.len());
+        assert!((area - 4100. * PI).abs() < 3., "annulus area {area}; expected {}", 4100. * PI);
+        for (r, hit) in [(390., false), (410., true), (430., false)] {
+            assert_eq!(mesh.raycast(center - n + xyz(x + y) * (r / 2.0_f64.sqrt()), n).is_some(), hit);
+        }
+        emitted
+    };
+    let written = check(&raw, true);
+    let _ = check(&written, false);
+}

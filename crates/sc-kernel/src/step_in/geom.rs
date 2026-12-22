@@ -1085,10 +1085,83 @@ fn tube_angle(f: &Frame, big: f64, p: mt::Point3) -> f64 {
     z.atan2(rho - big)
 }
 
+// Literal integer triples only. The 2^52 bound leaves ample room for all
+// three products and point differences in i128, even before unit conversion.
+fn integer_step_ratios(cx: &Ctx, id: u64, expected: &str) -> Option<[i128; 3]> {
+    let entity = cx.ex.get(id)?;
+    if entity.name() != expected {
+        return None;
+    }
+    let values = entity.params().get(1)?.as_list()?;
+    if !(2..=3).contains(&values.len()) {
+        return None;
+    }
+    let mut out = [0; 3];
+    for (i, value) in values.iter().enumerate() {
+        let Param::Int(value) = value else {
+            return None;
+        };
+        if value.unsigned_abs() > (1 << 52) {
+            return None;
+        }
+        out[i] = *value as i128;
+    }
+    Some(out)
+}
+
+/// Used only after proving the authored LINE perpendicular to the axis.
+/// Project its original anchor, not a rounded point after moving it along
+/// that line, so equivalent anchors yield exactly the same axial coordinate.
+fn authored_planar_height(cx: &Ctx, line_id: u64, axis_id: u64) -> Option<f64> {
+    let line = cx.ex.get(line_id)?;
+    let placement = cx.ex.get(axis_id)?;
+    if line.name() != "LINE" || placement.name() != "AXIS1_PLACEMENT" {
+        return None;
+    }
+    let anchor = integer_step_ratios(cx, line.params().get(1)?.as_ref_id()?, "CARTESIAN_POINT")?;
+    let origin = integer_step_ratios(cx, placement.params().get(1)?.as_ref_id()?, "CARTESIAN_POINT")?;
+    let axis = integer_step_ratios(cx, placement.params().get(2)?.as_ref_id()?, "DIRECTION")?;
+    let numerator: i128 = (0..3).map(|i| (anchor[i] - origin[i]) * axis[i]).sum();
+    let norm = (axis.into_iter().map(|a| a * a).sum::<i128>() as f64).sqrt();
+    if norm == 0.0 {
+        return None;
+    }
+    let height = (numerator as f64 / norm) * cx.len;
+    height.is_finite().then_some(height)
+}
+
+/// Certify exactly orthogonal integer direction ratios before independent f64
+/// normalization. Only direct LINE / AXIS1_PLACEMENT with literal INTEGER
+/// ratios qualify. Rounded decimal values and high magnitudes are declined;
+/// a merely small normalized dot is not an orthogonality certificate.
+pub(super) fn authored_line_is_orthogonal(cx: &Ctx, line_id: u64, axis_id: u64) -> bool {
+    let check = || -> Option<bool> {
+        let line = cx.ex.get(line_id)?;
+        let placement = cx.ex.get(axis_id)?;
+        if line.name() != "LINE" || placement.name() != "AXIS1_PLACEMENT" {
+            return None;
+        }
+        let vector = cx.ex.get(line.params().get(2)?.as_ref_id()?)?;
+        if vector.name() != "VECTOR" {
+            return None;
+        }
+        let direction = integer_step_ratios(cx, vector.params().get(1)?.as_ref_id()?, "DIRECTION")?;
+        let axis = integer_step_ratios(cx, placement.params().get(2)?.as_ref_id()?, "DIRECTION")?;
+        Some(direction.into_iter().zip(axis).map(|(p, q)| p * q).sum::<i128>() == 0)
+    };
+    check() == Some(true)
+}
+
 /// A straight profile of a surface of revolution, bounded by the face: boundary points are
 /// turned into the profile's meridian plane and projected onto the line, and the line stops at
 /// the axis (beyond it the surface would fold over itself).
-fn revolved_line(p: mt::Point3, d: mt::Vector3, o: mt::Point3, axis: mt::Vector3, extent: &[mt::Point3]) -> R<mt::Curve> {
+fn revolved_line(p: mt::Point3, d: mt::Vector3, o: mt::Point3, axis: mt::Vector3, extent: &[mt::Point3], authored_orthogonal: bool) -> R<mt::Curve> {
+    let d = if authored_orthogonal {
+        // Rebuild the analytic orthogonal relation without any angular tolerance.
+        axis.cross(d.cross(axis)).normalize()
+    } else {
+        d
+    };
     let radial = |q: mt::Point3| {
         let v = q - o;
         v - axis * v.dot(axis)
@@ -1098,7 +1171,7 @@ fn revolved_line(p: mt::Point3, d: mt::Vector3, o: mt::Point3, axis: mt::Vector3
     // so use the axial component to recover its parameter instead.
     let cross = d.cross(axis);
     let perpendicular = cross.magnitude();
-    let height = d.dot(axis);
+    let height = if authored_orthogonal { 0.0 } else { d.dot(axis) };
     let origin = p - o;
     let skew_distance = origin.dot(cross).abs();
     if height.abs() > 1e-12 && perpendicular > 1e-12 && skew_distance > perpendicular * (1e-10 + origin.magnitude() * (32.0 * f64::EPSILON)) {
@@ -1429,10 +1502,41 @@ pub(crate) fn surface(cx: &Ctx, id: u64, extent: &[mt::Point3], seam: &[mt::Poin
             if composite_basis(cx, profile_id) {
                 return Err("composite polyline profiles are unsupported outside EDGE_CURVE".into());
             }
+            let axis_id = p.get(2).and_then(Param::as_ref_id).ok_or("revolution without axis")?;
             let g = curve(cx, profile_id, depth + 1)?;
-            let (o, axis) = axis1(cx, p.get(2).and_then(Param::as_ref_id).ok_or("revolution without axis")?)?;
+            let (o, axis) = axis1(cx, axis_id)?;
+            let certified = authored_line_is_orthogonal(cx, profile_id, axis_id);
             let profile = match &g {
-                CurveGeo::Line { p, d } => revolved_line(*p, *d, o, axis, extent)?,
+                CurveGeo::Line { p, d } => {
+                    let profile = revolved_line(*p, *d, o, axis, extent, certified)?;
+                    // Independent normalization can hide this exact authored relationship.
+                    // Keep the explicit plane through STEP re-export rather than serializing
+                    // slightly nonorthogonal decimal directions for the same revolved line.
+                    let offset = (*p - o).dot(d.cross(axis)).abs();
+                    let drift = d.dot(axis);
+                    if certified
+                        && drift != 0.0
+                        && offset > 1e-10 + (*p - o).magnitude() * (32.0 * f64::EPSILON)
+                        && let mt::Curve::Line(l) = &profile
+                    {
+                        let v = l.0 - o;
+                        let (center, radial) = match authored_planar_height(cx, profile_id, axis_id) {
+                            Some(height) => (o + axis * height, v - axis * v.dot(axis)),
+                            None => {
+                                let center = o + axis * v.dot(axis);
+                                (center, l.0 - center)
+                            }
+                        };
+                        let along = radial.dot(l.1 - l.0);
+                        if radial.magnitude() > 1e-10 && along > 0.0 {
+                            let x = radial.normalize();
+                            let normal = -axis * sign;
+                            let y = normal.cross(x).normalize();
+                            return Ok(mt::Surface::Plane(mt::Plane::new(center, center + x, center + y)));
+                        }
+                    }
+                    profile
+                }
                 _ => bounded_curve(&g, extent)?,
             };
             // ISO 10303-42 parameterises a surface of revolution by the angle u and the profile
