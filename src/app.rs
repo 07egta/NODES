@@ -6244,6 +6244,31 @@ impl NodesApp {
         let Some(action) = self.confirm_action.clone() else {
             return;
         };
+        // A focused egui button can synthesize a click from a held key.
+        // Do not let a key already down when this dialog opened discard edits.
+        let activated = |response: egui::Response| {
+            if !response.clicked() || response.clicked_by(egui::PointerButton::Primary) {
+                return response.clicked();
+            }
+            ctx.input(|input| {
+                let mut saw_repeat = false;
+                for event in &input.events {
+                    if let egui::Event::Key {
+                        key: egui::Key::Enter | egui::Key::Space,
+                        pressed: true,
+                        repeat,
+                        ..
+                    } = event
+                    {
+                        if !repeat {
+                            return true;
+                        }
+                        saw_repeat = true;
+                    }
+                }
+                !saw_repeat
+            })
+        };
         let modal = egui::Modal::new(egui::Id::new("unsaved_changes")).show(ctx, |ui| {
             ui.set_width(390.);
             ui.heading("作品に未保存の変更があります");
@@ -6256,15 +6281,20 @@ impl NodesApp {
                 &action,
             );
             ui.add_space(14.);
-            ui.horizontal(|ui| {
-                let save = ui.button("保存して進む").clicked();
-                let discard = ui.button("保存せず進む").clicked();
-                let back = ui.button("戻る").clicked();
-                (save, discard, back)
-            })
-            .inner
+            let (save, discard, back) = ui
+                .horizontal(|ui| {
+                    let save = activated(ui.button("保存して進む"));
+                    let discard = activated(ui.button("保存せず進む"));
+                    let back = activated(ui.button("戻る"));
+                    (save, discard, back)
+                })
+                .inner;
+            let save_as = self.file_path.is_some()
+                && !self.recovered_copy
+                && activated(ui.button("名前を付けて保存して進む"));
+            (save, discard, back, save_as)
         });
-        let (save, discard, back) = modal.inner;
+        let (save, discard, back, save_as) = modal.inner;
         // Escape is equivalent to Back, without changing backdrop behavior.
         let escape = modal.is_top_modal
             && !modal.any_popup_open
@@ -6274,6 +6304,13 @@ impl NodesApp {
         } else if save {
             self.confirm_action = None;
             self.save_before_pending_action(action, ctx);
+        } else if save_as {
+            self.confirm_action = None;
+            self.save(true);
+            if let Some(picker) = &mut self.file_picker {
+                picker.defer_filename_focus_to_picker();
+            }
+            self.after_save = Some(action);
         } else if discard {
             self.confirm_action = None;
             self.perform(action, ctx);
@@ -12142,3 +12179,136 @@ mod undo_operation_boundary_tests;
 #[cfg(test)]
 #[path = "wire_palette_ui_tests.rs"]
 mod wire_palette_ui_tests;
+
+#[cfg(test)]
+mod unsaved_confirmation_key_tests {
+    use super::*;
+
+    #[test]
+    fn held_enter_does_not_discard_dirty_document_when_confirmation_gets_focus() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        struct Temp(PathBuf);
+        impl Drop for Temp {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = Temp(std::env::temp_dir().join(format!(
+            "nodes-held-enter-discard-{}-{nonce}",
+            std::process::id()
+        )));
+        std::fs::create_dir(&dir.0).unwrap();
+        let source = dir.0.join("編集中.morph");
+        let next = dir.0.join("開く作品.morph");
+        persistence::save(&source, &Project::new("編集中", Graph::default())).unwrap();
+        persistence::save(&next, &Project::new("開く作品", Graph::default())).unwrap();
+        let source_bytes = std::fs::read(&source).unwrap();
+        let next_bytes = std::fs::read(&next).unwrap();
+
+        fn discard_button(output: &egui::FullOutput) -> Option<egui::Pos2> {
+            fn find(shape: &egui::Shape, clip: egui::Rect) -> Option<egui::Pos2> {
+                match shape {
+                    egui::Shape::Text(text) if text.galley.text() == "保存せず進む" => {
+                        let center = text.visual_bounding_rect().center();
+                        clip.contains(center).then_some(center)
+                    }
+                    egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, clip)),
+                    _ => None,
+                }
+            }
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| find(&shape.shape, shape.clip_rect))
+        }
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, Some(source.clone()), Some(dir.0.join("unused.png")));
+        let mut window = eframe::Frame::_new_kittest();
+        let mut frame = |app: &mut NodesApp, events, drop_path: Option<&PathBuf>| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1440., 960.),
+                    )),
+                    events,
+                    dropped_files: drop_path
+                        .map(|path| egui::DroppedFile {
+                            path: Some(path.clone()),
+                            ..Default::default()
+                        })
+                        .into_iter()
+                        .collect(),
+                    ..Default::default()
+                },
+                |ctx| eframe::App::update(app, ctx, &mut window),
+            )
+        };
+        let key = |key, pressed| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let enter = |pressed| key(egui::Key::Enter, pressed);
+
+        frame(&mut app, vec![], None);
+        app.project.graph.add(NodeKind::Number, [10., 20.]).unwrap();
+        let edited = app.project.graph.clone();
+        let generation = app.document_generation;
+
+        // The key is already down when a real external drop requests departure.
+        // While it is held, navigate the real confirmation with Tab.
+        frame(&mut app, vec![enter(true)], Some(&next));
+        frame(&mut app, vec![], None);
+        let focused_discard = |output: &egui::FullOutput| {
+            let center = discard_button(output).expect("actual unsaved-changes discard button");
+            ctx.memory(|m| m.focused())
+                .and_then(|id| ctx.read_response(id))
+                .is_some_and(|response| response.rect.contains(center))
+        };
+        let mut output = frame(&mut app, vec![], None);
+        for _ in 0..6 {
+            if focused_discard(&output) {
+                break;
+            }
+            frame(&mut app, vec![key(egui::Key::Tab, true)], None);
+            output = frame(&mut app, vec![key(egui::Key::Tab, false)], None);
+        }
+        assert!(focused_discard(&output), "Tab on the actual Discard button");
+
+        let assert_pending = |app: &NodesApp| {
+            assert!(
+                matches!(&app.confirm_action, Some(PendingAction::Open(path)) if path == &next),
+                "the original departure must stay pending until a fresh activation"
+            );
+            assert!(app.dirty);
+            assert_eq!(app.file_path.as_ref(), Some(&source));
+            assert_eq!(app.document_generation, generation);
+            assert_eq!(app.project.graph, edited);
+            assert_eq!(std::fs::read(&source).unwrap(), source_bytes);
+            assert_eq!(std::fs::read(&next).unwrap(), next_bytes);
+        };
+        assert_pending(&app);
+        // egui normalizes another press without keyup as a repetition.
+        frame(&mut app, vec![enter(true)], None);
+        assert_pending(&app);
+        frame(&mut app, vec![enter(false)], None);
+        assert_pending(&app);
+
+        frame(&mut app, vec![enter(true)], None);
+        assert!(app.confirm_action.is_none() && !app.dirty);
+        assert_eq!(app.file_path.as_ref(), Some(&next));
+        assert_eq!(app.document_generation, generation.wrapping_add(1));
+        assert_eq!(std::fs::read(&source).unwrap(), source_bytes);
+        assert_eq!(std::fs::read(&next).unwrap(), next_bytes);
+    }
+}
