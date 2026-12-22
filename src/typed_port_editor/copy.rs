@@ -154,9 +154,9 @@ fn publish_bytes_with(
         written.map_err(CopyError::Stage)?;
         before_publish(&temporary.payload)?;
         // Existing files are never replaced, even files raced into existence.
-        // Filesystems without hard links use a no-replace rename or an
-        // exclusive create_new copy; a failed copy removes only its partial
-        // destination and never overwrites a competing file.
+        // Filesystems without hard links use an atomic no-replace rename;
+        // publication otherwise fails closed without exposing a partial final
+        // destination or deleting a competing file.
         match publish_new(&temporary.payload, destination) {
             Ok(()) => {
                 drop(temporary);

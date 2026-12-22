@@ -205,8 +205,9 @@ fn publish_new_after_staging_with(
         };
         // Reuse the normal bounded bytes / durable atomic-write path. Publish
         // the completed payload without a check-then-rename overwrite race;
-        // filesystems without hard links use a no-replace rename or exclusive
-        // copy instead of failing or overwriting.
+        // filesystems without hard links use an atomic no-replace rename and
+        // otherwise fail closed instead of overwriting or copying into the
+        // final name.
         atomic_write(&stage.payload, |file| file.write_all(bytes))?;
         after_staging()?;
         match publish_new(&stage.payload, path) {
