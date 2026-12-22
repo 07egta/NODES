@@ -683,7 +683,7 @@ fn offset_2d_exact_ellipse_is_not_misclassified_as_circle() {
 
 #[test]
 fn offset_2d_hundred_vertex_zigzag_reports_control_cap_not_degree_error() {
-    let zigzag: Vec<[f64; 3]> = (0..100)
+    let zigzag: Vec<[f64; 3]> = (0..100usize)
         .map(|i| {
             [
                 i as f64 * 0.1,
