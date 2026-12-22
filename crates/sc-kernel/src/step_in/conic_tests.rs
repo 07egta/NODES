@@ -348,3 +348,126 @@ fn reversed_trim_behind_surface_curve_keeps_closed_cone_piece() {
     assert_ne!(authored, control);
     import_piece(&authored, hyperbola_piece_volume());
 }
+
+#[test]
+fn oblique_extruded_line_carrier_covers_remote_trim() {
+    use mt::ParametricSurface;
+
+    for (run, offset, z) in [(0.0, 100.0, 0.0), (1.0, 100.0, 0.0), (-1.0, -125.0, 9.0)] {
+        let text = format!(
+            "{HEAD}
+#1=CARTESIAN_POINT('',(0.,0.,{z}));
+#2=DIRECTION('',(1.,0.,0.));
+#3=VECTOR('',#2,1.);
+#4=LINE('',#1,#3);
+#5=DIRECTION('',({run},1.,0.));
+#6=VECTOR('',#5,1.);
+#7=SURFACE_OF_LINEAR_EXTRUSION('',#4,#6);
+{TAIL}"
+        );
+        let corners = [
+            mt::Point3::new(run * offset, offset, z),
+            mt::Point3::new(run * offset + 2.0, offset, z),
+            mt::Point3::new(run * (offset + 1.0) + 2.0, offset + 1.0, z),
+            mt::Point3::new(run * (offset + 1.0), offset + 1.0, z),
+        ];
+        let exchange = p21::parse(&text).unwrap();
+        let cx = Ctx { ex: &exchange, len: 1.0, ang: 1.0, tol: 1e-6, snap: 1e-6 };
+        let surface = geom::surface(&cx, 7, &corners, &[], true, 0).unwrap();
+        // A swept point (x,y) lies above generator coordinate x - run*y.
+        // On our bilinear, unit-weight [0,1] carrier, its extrema are at the
+        // corners, so an unconstrained search cannot mask an undersized domain.
+        let mut min = f64::INFINITY;
+        let mut max = f64::NEG_INFINITY;
+        for u in [0.0, 1.0] {
+            for v in [0.0, 1.0] {
+                let point = surface.subs(u, v);
+                let generator = point.x - run * point.y;
+                assert!(generator.is_finite() && (point.z - z).abs() < 1e-9);
+                min = min.min(generator);
+                max = max.max(generator);
+            }
+        }
+        assert!(
+            min < 0.0 && max > 2.0 && max - min < 4.0,
+            "trim generator span 0..2 must fit the extrusion carrier; sweep={run}, actual={min}..{max}"
+        );
+    }
+}
+
+#[test]
+fn linear_extrusion_with_parallel_generator_is_not_a_surface() {
+    let text = format!(
+        "{HEAD}
+#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=DIRECTION('',(1.,0.,0.));
+#3=VECTOR('',#2,1.);
+#4=LINE('',#1,#3);
+#5=SURFACE_OF_LINEAR_EXTRUSION('',#4,#3);
+{TAIL}"
+    );
+    let exchange = p21::parse(&text).unwrap();
+    let cx = Ctx { ex: &exchange, len: 1.0, ang: 1.0, tol: 1e-6, snap: 1e-6 };
+    assert!(geom::surface(&cx, 5, &[mt::Point3::new(0., 0., 0.), mt::Point3::new(2., 0., 0.)], &[], true, 0).is_err());
+}
+
+#[test]
+fn oblique_extruded_line_import_keeps_remote_open_trim() {
+    for run in [0, 1] {
+        let x = 100 * run;
+        let text = format!(
+            "{HEAD}
+#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=DIRECTION('',(1.,0.,0.));
+#3=VECTOR('',#2,1.);
+#4=LINE('',#1,#3);
+#5=DIRECTION('',({run}.,1.,0.));
+#6=VECTOR('',#5,1.);
+#7=SURFACE_OF_LINEAR_EXTRUSION('',#4,#6);
+#10=CARTESIAN_POINT('',({x}.,100.,0.));
+#11=CARTESIAN_POINT('',({x2}.,100.,0.));
+#12=CARTESIAN_POINT('',({x3}.,101.,0.));
+#13=CARTESIAN_POINT('',({x4}.,101.,0.));
+#20=VERTEX_POINT('',#10);
+#21=VERTEX_POINT('',#11);
+#22=VERTEX_POINT('',#12);
+#23=VERTEX_POINT('',#13);
+#30=DIRECTION('',(-1.,0.,0.));
+#31=DIRECTION('',({negative}.,-1.,0.));
+#34=VECTOR('',#30,1.);
+#35=VECTOR('',#31,1.);
+#40=LINE('',#10,#3);
+#41=LINE('',#11,#6);
+#42=LINE('',#12,#34);
+#43=LINE('',#13,#35);
+#50=EDGE_CURVE('',#20,#21,#40,.T.);
+#51=EDGE_CURVE('',#21,#22,#41,.T.);
+#52=EDGE_CURVE('',#22,#23,#42,.T.);
+#53=EDGE_CURVE('',#23,#20,#43,.T.);
+#60=ORIENTED_EDGE('',*,*,#50,.T.);
+#61=ORIENTED_EDGE('',*,*,#51,.T.);
+#62=ORIENTED_EDGE('',*,*,#52,.T.);
+#63=ORIENTED_EDGE('',*,*,#53,.T.);
+#64=EDGE_LOOP('',(#60,#61,#62,#63));
+#65=FACE_OUTER_BOUND('',#64,.T.);
+#66=ADVANCED_FACE('',(#65),#7,.T.);
+#67=OPEN_SHELL('',(#66));
+#68=SHELL_BASED_SURFACE_MODEL('Strip',(#67));
+#69=SHAPE_REPRESENTATION('',(#68),$);
+{TAIL}",
+            x2 = x + 2,
+            x3 = x + 2 + run,
+            x4 = x + run,
+            negative = -run,
+        );
+        let doc = step_import(&text).unwrap();
+        assert!(doc.warnings.is_empty(), "{:?}", doc.warnings);
+        let [sheet] = doc.bodies.as_slice() else { panic!("expected one open swept sheet") };
+        assert!(!sheet.closed && !sheet.body.is_mesh());
+        assert_eq!(sheet.file_faces, 1);
+        let m = measure(&sheet.body).unwrap();
+        assert!((m.area - 2.0).abs() < 1e-8, "sweep {run}: area {}", m.area);
+        assert!(m.bbox.min.dist(solidcraft_geom::Vec3::new(f64::from(x), 100., 0.)) < 1e-8);
+        assert!(m.bbox.max.dist(solidcraft_geom::Vec3::new(f64::from(x + 2 + run), 101., 0.)) < 1e-8);
+    }
+}
