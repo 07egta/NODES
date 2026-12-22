@@ -1278,11 +1278,14 @@ impl NodesApp {
         if save_as || self.file_path.is_none() {
             self.refresh_dirty();
             let suffix = if self.recovered_copy { "-復元" } else { "" };
-            self.file_picker = Some(FilePicker::new(
-                FileTask::Save,
-                self.start_directory(),
-                format!("{}{suffix}.morph", safe_name(&self.project.name)),
-            ));
+            self.file_picker = Some(
+                FilePicker::new(
+                    FileTask::Save,
+                    self.start_directory(),
+                    format!("{}{suffix}.morph", safe_name(&self.project.name)),
+                )
+                .with_recovered_name_only(self.recovered_copy),
+            );
             return false;
         }
         let Some(path) = self.file_path.clone() else {
@@ -8982,6 +8985,148 @@ mod save_shortcut_ui_tests {
         assert_eq!(std::fs::read(&original).unwrap(), original_bytes);
         assert_eq!(std::fs::read(&snapshot).unwrap(), snapshot_bytes);
         assert_eq!(std::fs::read(&broken).unwrap(), b"{broken");
+    }
+
+    #[test]
+    fn recovered_departure_picker_keeps_open_for_a_new_name_without_offering_overwrite() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let tick = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = Scratch(std::env::temp_dir().join(format!(
+            "nodes-recovered-picker-{}-{tick}",
+            std::process::id()
+        )));
+        std::fs::create_dir(&root.0).unwrap();
+        let original = root.0.join("現在の作品.morph");
+        let recovery = root.0.join("recovery.morph");
+        let fresh = root.0.join("復元した別名.morph");
+        let before = Project::new("現在の作品", Graph::default());
+        let after = Project::new("復旧した作品", Graph::default());
+        persistence::save(&original, &before).unwrap();
+        persistence::save(&recovery, &after).unwrap();
+        let original_bytes = std::fs::read(&original).unwrap();
+        let recovery_bytes = std::fs::read(&recovery).unwrap();
+        let ctx = egui::Context::default();
+        ctx.style_mut(|style| style.animation_time = 0.);
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, Some(original.clone()), Some(root.0.join("unused.png")));
+        app.restore_recovery(&recovery, &ctx).unwrap();
+        app.request(PendingAction::Exit, &ctx);
+        assert!(matches!(app.confirm_action, Some(PendingAction::Exit)));
+        let run = |app: &mut NodesApp, events| {
+            ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(980., 780.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    app.file_dialog(ctx);
+                    app.confirm_dialog(ctx);
+                },
+            )
+        };
+        fn visible(frame: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
+            fn find(shape: &egui::Shape, clip: egui::Rect, label: &str) -> Option<egui::Pos2> {
+                match shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => {
+                        let pos = text.visual_bounding_rect().center();
+                        clip.contains(pos).then_some(pos)
+                    }
+                    egui::Shape::Vec(shapes) => {
+                        shapes.iter().find_map(|shape| find(shape, clip, label))
+                    }
+                    _ => None,
+                }
+            }
+            frame
+                .shapes
+                .iter()
+                .find_map(|shape| find(&shape.shape, shape.clip_rect, label))
+        }
+        let click = |app: &mut NodesApp, label| {
+            let _ = run(app, vec![]);
+            let frame = run(app, vec![]);
+            let pos = visible(&frame, label).unwrap_or_else(|| panic!("missing button {label}"));
+            let _ = run(app, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                let _ = run(
+                    app,
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            }
+        };
+        let paste_name = |app: &mut NodesApp, path: &Path| {
+            let _ = run(app, vec![]);
+            let modifiers = egui::Modifiers {
+                ctrl: true,
+                command: true,
+                ..Default::default()
+            };
+            let key = |pressed| egui::Event::Key {
+                key: egui::Key::A,
+                physical_key: Some(egui::Key::A),
+                pressed,
+                repeat: false,
+                modifiers,
+            };
+            let _ = run(
+                app,
+                vec![
+                    key(true),
+                    egui::Event::Paste(path.to_string_lossy().into_owned()),
+                    key(false),
+                ],
+            );
+        };
+        click(&mut app, "保存して進む");
+        assert!(app.file_picker.is_some());
+        assert!(matches!(app.after_save, Some(PendingAction::Exit)));
+        paste_name(&mut app, &original);
+        click(&mut app, "保存");
+        let rejected = run(&mut app, vec![]);
+        assert!(
+            visible(&rejected, "上書きする").is_none(),
+            "recovered picker offered an overwrite the writer can never accept"
+        );
+        assert!(
+            visible(
+                &rejected,
+                "エラー: 復旧した作品を保存するには、使われていない新しい名前を指定してください。"
+            )
+            .is_some()
+        );
+        assert!(app.file_picker.is_some());
+        assert!(matches!(app.after_save, Some(PendingAction::Exit)));
+        assert!(app.confirm_action.is_none() && !app.allow_close && app.dirty);
+        assert_eq!(app.project, after);
+        assert_eq!(std::fs::read(&original).unwrap(), original_bytes);
+        assert_eq!(std::fs::read(&recovery).unwrap(), recovery_bytes);
+
+        paste_name(&mut app, &fresh);
+        click(&mut app, "保存");
+        assert!(app.file_picker.is_none() && app.after_save.is_none());
+        assert!(app.allow_close && !app.dirty);
+        assert_eq!(app.file_path.as_ref(), Some(&fresh));
+        assert_eq!(persistence::load(&fresh).unwrap(), after);
+        assert_eq!(std::fs::read(&original).unwrap(), original_bytes);
+        assert_eq!(std::fs::read(&recovery).unwrap(), recovery_bytes);
     }
 
     #[test]
