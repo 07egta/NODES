@@ -4912,7 +4912,7 @@ impl NodesApp {
                 if items.is_none() {
                     self.discard_outdated_preview();
                 }
-                self.refresh_cage_overlay(current);
+                self.refresh_cage_overlay(current && self.file_picker.is_none());
                 let gumball_current = current
                     && self.viewport.gumball.enabled()
                     && self.viewport.cage_overlay.is_none()
@@ -6606,6 +6606,10 @@ impl eframe::App for NodesApp {
         } else {
             self.topbar(ctx);
             self.workspace_switcher(ctx);
+            if self.file_picker.is_some() {
+                self.cage_edit
+                    .cover_with_file_picker(ctx.input(|i| i.pointer.primary_down()));
+            }
             self.layers.prune(&self.project.graph);
             if self.confirm_action.is_none()
                 && self.recovery.is_empty()
@@ -12130,6 +12134,10 @@ mod checked_canvas_delete_tests {
 #[cfg(test)]
 #[path = "coordinates_product_ui_tests.rs"]
 mod coordinates_product_ui_tests;
+
+#[cfg(test)]
+#[path = "cage_file_picker_app_tests.rs"]
+mod cage_file_picker_app_tests;
 
 #[cfg(test)]
 #[path = "evaluation_cancel_recovery_tests.rs"]
