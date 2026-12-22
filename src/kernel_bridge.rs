@@ -2171,7 +2171,23 @@ fn finish_exchange_import(bodies: Vec<Body>, stop: Stop) -> R<Vec<BrepValue>> {
     let mut budget = ExchangePreviewBudget::default();
     for body in bodies {
         stopped(stop)?;
-        let value = brep(body, stop)?;
+        let mut value = brep(body, stop)?;
+        // A closed native shell from STEP/IGES must still be usable as a solid when
+        // the platform's reference tessellation leaves cracks in its display mesh.
+        // Retry with the same strict plan used for recovered Boolean previews; this
+        // mesh is derived from the exact body, so it is not a stored Boolean fallback.
+        if value.native_is_closed() && !value.is_closed() {
+            let chord = tol::body_chord(value.body());
+            match planned_native_boolean_preview(value.body(), chord, stop) {
+                Ok(Some(preview)) => {
+                    value.preview = Arc::new(preview);
+                    value.closed = true;
+                }
+                Ok(None) => {}
+                Err(error) if error == STOPPED => return Err(error),
+                Err(_) => {}
+            }
+        }
         budget.add(
             value.preview().triangles.len(),
             value.preview().vertices.len(),
