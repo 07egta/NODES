@@ -22,7 +22,6 @@ use nodes::{
     annotations, cad_parameter_reference, cluster,
     diagnostics::{self, DiagnosticReport},
     engine::{Evaluation, Evaluator},
-    gcode,
     graph_clipboard::{GraphClipboard, duplicate_selection},
     latest_channel::{self, LatestReceiver, LatestSender},
     model::{DataType, Graph, InputSpec, Node, NodeId, NodeKind, Tree},
@@ -1661,6 +1660,10 @@ impl NodesApp {
                     if matches!(task, FileTask::SaveCopy | FileTask::InspectNativePorts) => {}
                 PickerEvent::Cancelled if task == FileTask::ManualBackup => {}
                 PickerEvent::Cancelled => {
+                    if task == FileTask::ExportGcode {
+                        self.gcode_node = None;
+                        self.gcode.cancel_export();
+                    }
                     self.after_save = None;
                     self.import_target = None;
                     self.step_export = None;
@@ -1759,10 +1762,8 @@ impl NodesApp {
                         }
                     }
                     FileTask::ExportGcode => {
-                        let settings = self.gcode.settings().clone();
-                        let result = self
-                            .result_trees()
-                            .and_then(|trees| gcode::export(&path, &trees, &settings));
+                        let trees = self.result_trees();
+                        let result = self.gcode.export_approved(&path, trees);
                         match result {
                             Ok(r) => self.notify(
                                 format!(
@@ -4716,6 +4717,7 @@ impl NodesApp {
         if node.kind == NodeKind::GcodeWrite {
             let job = self.gcode_node_job(id).ok();
             if crate::gcode_ui::write_panel(ui, job.as_deref()) {
+                self.gcode.cancel_export();
                 self.gcode_node = Some(id);
                 self.file_picker = Some(FilePicker::new(
                     FileTask::ExportGcode,
@@ -6260,6 +6262,7 @@ impl NodesApp {
         }
         let trees = self.result_trees();
         if self.gcode.show(ctx, &trees) {
+            self.gcode_node = None;
             self.file_picker = Some(FilePicker::new(
                 FileTask::ExportGcode,
                 self.start_directory(),
