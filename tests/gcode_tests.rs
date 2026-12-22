@@ -159,6 +159,41 @@ fn open_mesh_is_rejected() {
     assert!(gcode::generate(&tree(open), &GcodeSettings::default()).is_err());
 }
 
+#[test]
+fn tiny_cross_section_reports_minimum_loop_area() {
+    // Radius 0.5 mm gives a loop of about 0.78 mm², below the 1.0 mm² minimum.
+    let err =
+        gcode::generate(&tree(cylinder(0.5, 2.0, 24)), &GcodeSettings::default()).unwrap_err();
+    assert!(err.contains("断面が得られません"), "{err}");
+    assert!(err.contains("最小面積 1.0 mm²"), "{err}");
+}
+
+#[test]
+fn tiny_island_is_omitted_from_vase_with_a_japanese_warning() {
+    let mut specimen = cylinder(10.0, 4.0, 32);
+    append_shell(
+        &mut specimen,
+        cylinder(0.5, 4.0, 24),
+        [25.0, 0.0, 0.0],
+        false,
+    );
+    let input = tree(specimen);
+    assert!(nodes::persistence::mesh_stats(&input).unwrap().is_closed());
+    let (text, report) = gcode::generate(&input, &GcodeSettings::default()).unwrap();
+    assert_eq!(report.layers, 20);
+    assert!(
+        text.contains("; 注意: 最小面積 1.0 mm² 未満の断面輪郭を 20 個省略しました。"),
+        "{text}"
+    );
+    // The 0.5 mm island is 25 mm off-centre while the 10 mm cylinder prints at the
+    // bed centre, so no body move should reach it.
+    for line in body_lines(&text).into_iter().filter(|l| is_move(l)) {
+        if let Some(x) = word(line, 'X') {
+            assert!(x <= 105.0, "tiny island was printed: `{line}`");
+        }
+    }
+}
+
 fn append_shell(mesh: &mut Mesh, other: Mesh, offset: [f64; 3], reverse: bool) {
     let first = mesh.vertices.len() as u32;
     mesh.vertices.extend(
