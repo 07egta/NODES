@@ -88,6 +88,16 @@ pub(crate) fn quadrature(b: &BrepValue, stop: Stop) -> R<Result<QuadratureMass, 
     Ok(Ok(mass))
 }
 
+/// A closed body with certified planar faces only. Its edges are straight, so the tessellated
+/// volume and centroid are already exact and are kept as they are, bit for bit.
+pub(crate) fn polyhedron(b: &BrepValue, stop: Stop) -> R<bool> {
+    let flat = !b.body().is_mesh()
+        && b.native_is_closed()
+        && b.body().certified_planar_area(stop).is_some();
+    stopped(stop)?;
+    Ok(flat)
+}
+
 /// Surface area for the ExactArea node.
 pub fn exact_area(b: &BrepValue, stop: Stop) -> R<f64> {
     stopped(stop)?;
@@ -117,6 +127,9 @@ pub fn exact_volume(b: &BrepValue, stop: Stop) -> R<f64> {
     if !b.native_is_closed() {
         return Ok(number(measured, Some("面のつながりが閉じていません")));
     }
+    if polyhedron(b, stop)? {
+        return Ok(number(measured, None));
+    }
     match quadrature(b, stop)? {
         Ok(mass) => Ok(number(mass.volume.abs(), None)),
         Err(reason) => Ok(number(measured, Some(&reason))),
@@ -128,6 +141,9 @@ pub fn exact_volume(b: &BrepValue, stop: Stop) -> R<f64> {
 pub fn exact_centroid(b: &BrepValue, stop: Stop) -> R<P3> {
     stopped(stop)?;
     if b.is_closed() {
+        if polyhedron(b, stop)? {
+            return Ok(point(mass_properties(b, stop)?.centroid, None));
+        }
         let result = quadrature(b, stop)?;
         return match result {
             Ok(QuadratureMass {

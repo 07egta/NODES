@@ -104,3 +104,8 @@ from its surface, loop gaps above 1e-7 of the size, no convergence to 1e-10
 between panel halvings, loops winding both periods, degenerate tangent frames,
 work budget, or a result more than 0.5% from the tessellated measurement. The
 error figure is an indicator, not a certified bound.
+
+Closed bodies whose faces are all certified planar have straight edges only, so their
+tessellated volume and centroid are already exact and are returned unchanged. On a surface
+without seams or poles, a face with several loops must be one outer loop containing all the
+holes; anything else is refused rather than integrated.

@@ -562,7 +562,7 @@ fn far_translated_planar_sheet_with_circle_stays_exact() {
 }
 
 #[test]
-fn free_form_planar_trim_keeps_the_existing_measured_area() {
+fn free_form_planar_trim_has_exact_area_and_centroid() {
     use solidcraft_geom::{Loop2, Plane, Region2, Seg2, Vec2};
 
     let region = Region2 {
@@ -588,18 +588,21 @@ fn free_form_planar_trim_keeps_the_existing_measured_area() {
     };
     let body = solidcraft_kernel::patch_region(&Plane::XY, &region).unwrap();
     let brep = kb::BrepValue::new(body, &go).unwrap();
-    let approximated = ko::mass_properties(&brep, &go).unwrap().area;
-    let input = Value::Brep(Arc::new(brep));
-
-    let out = nurbs_nodes::run(K::ExactArea, &[&input], &go).unwrap();
-    let [Value::Number(area)] = out.as_slice() else {
+    // Triangle (area 5000) plus the Bezier bulge (area 2040), integrated in closed form.
+    let [Value::Number(area)] = [measured(K::ExactArea, &brep)] else {
         panic!("expected a number")
     };
-    assert_eq!(
-        *area, approximated,
-        "a free-form trim must keep the measured area"
-    );
-    assert!(nurbs_nodes::run(K::ExactCentroid, &[&input], &go).is_err());
+    assert!(rel(area, 7040.) < 1e-8, "{area}");
+    let [Value::Point(center)] = [measured(K::ExactCentroid, &brep)] else {
+        panic!("expected a point")
+    };
+    let moment = [
+        5000. * 200. / 3. + 180_000. + 45_600. + 432_000. / 140.,
+        5000. * 100. / 3. + 102_000.,
+    ];
+    assert!(rel(center[0], moment[0] / 7040.) < 1e-8, "{center:?}");
+    assert!(rel(center[1], moment[1] / 7040.) < 1e-8, "{center:?}");
+    assert!(center[2].abs() < 1e-8, "{center:?}");
 }
 
 #[test]
@@ -676,17 +679,12 @@ fn large_scale_near_line_free_form_is_not_certified_as_straight() {
         "a bowed free-form edge at body scale must not be certified as straight"
     );
     let brep = kb::BrepValue::new(body, &go).unwrap();
-    let approximated = ko::mass_properties(&brep, &go).unwrap().area;
-    let input = Value::Brep(Arc::new(brep));
-
-    let out = nurbs_nodes::run(K::ExactArea, &[&input], &go).unwrap();
-    let [Value::Number(area)] = out.as_slice() else {
+    // The bow adds bow * extent / 2 to the triangle; a straightened edge would lose it.
+    let [Value::Number(area)] = [measured(K::ExactArea, &brep)] else {
         panic!("expected a number")
     };
-    assert_eq!(
-        *area, approximated,
-        "the near-line trim must keep the measured area"
-    );
+    let expected = extent * extent / 2.0 + bow * extent / 2.0;
+    assert!((area - expected).abs() < 100.0, "{area} != {expected}");
 }
 
 #[test]

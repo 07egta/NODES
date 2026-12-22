@@ -96,7 +96,8 @@ fn native_volume(b: &kb::BrepValue, stop: kb::Stop<'_>) -> Result<Pair, String> 
     if b.body().is_mesh() || !b.is_closed() || !b.native_is_closed() {
         return Err("体積には閉じた厳密 B-rep が必要です。".into());
     }
-    if let Ok(mass) = crate::kernel_ops::quadrature(b, stop)?
+    if !crate::kernel_ops::polyhedron(b, stop)?
+        && let Ok(mass) = crate::kernel_ops::quadrature(b, stop)?
         && let Some(centroid) = mass.volume_centroid
     {
         return Ok((mass.volume, kb::p3(centroid)));

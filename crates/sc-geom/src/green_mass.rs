@@ -105,6 +105,7 @@ const SEAM: &str = "境界ループが両方向の周期を回っています";
 const TRACE: &str = "境界曲線をUV上で追跡できません";
 const GAP: &str = "境界ループに隙間があります";
 const DEGENERATE: &str = "面の向きまたは境界が確定できません";
+const NESTING: &str = "面の穴が外周の内側にありません";
 
 const N: usize = 8;
 type Values = [f64; N];
@@ -661,6 +662,60 @@ fn trace_face<'a>(chart: &Chart<'_>, face: &Face<'a>, edges: &mut usize, work: &
     Ok(out)
 }
 
+/// On a parameter rectangle without seams or poles a face is one outer loop with every other
+/// loop a hole inside it. The closed integral would give a meaningless number for anything else.
+fn check_nesting(traced: &Traced<'_>) -> Result<(), &'static str> {
+    let polygons: Vec<Vec<[f64; 2]>> = traced
+        .loops
+        .iter()
+        .map(|pieces| {
+            let mut polygon = Vec::new();
+            for (piece, _) in pieces {
+                let samples = piece.samples.iter().map(|s| s.1);
+                if piece.t[0] < piece.t[1] {
+                    polygon.extend(samples);
+                } else {
+                    polygon.extend(samples.rev());
+                }
+            }
+            polygon
+        })
+        .collect();
+    let edges = |polygon: &[[f64; 2]]| {
+        let next = polygon.iter().copied().cycle().skip(1);
+        polygon.iter().copied().zip(next).collect::<Vec<_>>()
+    };
+    let turning: Vec<bool> = polygons
+        .iter()
+        .map(|polygon| {
+            let origin = polygon.first().copied().unwrap_or_default();
+            let twice: f64 =
+                edges(polygon).iter().map(|(a, b)| (a[0] - origin[0]) * (b[1] - origin[1]) - (b[0] - origin[0]) * (a[1] - origin[1])).sum();
+            twice > 0.0
+        })
+        .collect();
+    let inside = |p: [f64; 2], polygon: &[[f64; 2]]| {
+        edges(polygon).iter().filter(|(a, b)| (a[1] > p[1]) != (b[1] > p[1]) && p[0] < a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1])).count()
+            % 2
+            == 1
+    };
+    let mut outer = polygons.iter().zip(&turning).enumerate().filter(|(_, (_, ccw))| **ccw);
+    let (Some((outer_index, (outer_loop, _))), None) = (outer.next(), outer.next()) else {
+        return Err(NESTING);
+    };
+    for (i, hole) in polygons.iter().enumerate() {
+        if i == outer_index {
+            continue;
+        }
+        let Some(&point) = hole.first() else { return Err(NESTING) };
+        let nested = polygons.iter().enumerate().any(|(j, other)| j != i && j != outer_index && inside(point, other));
+        if !inside(point, outer_loop) || nested {
+            return Err(NESTING);
+        }
+    }
+    Ok(())
+}
+
 /// Integrate one face at one panel halving level.
 #[allow(clippy::too_many_arguments)]
 fn face_at_level(
@@ -775,6 +830,10 @@ pub fn integrate(faces: &[Face<'_>], reference: P3, size: f64, options: Options,
         }
         let chart = Chart::new(face.surface, size, &mut work)?;
         let traced = trace_face(&chart, face, &mut edges, &mut work)?;
+        let flat = chart.period.iter().all(Option::is_none) && chart.poles.iter().all(Vec::is_empty);
+        if flat && traced.loops.len() > 1 {
+            check_nesting(&traced)?;
+        }
         let winds = |d: usize| chart.period[d].is_some_and(|p| traced.turns.iter().any(|t| t[d].abs() > 0.5 * p));
         // Antiderive along a parameter that does not need to close up.
         let z = match (chart.period[0].is_some(), chart.period[1].is_some()) {

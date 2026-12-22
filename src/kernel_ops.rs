@@ -1672,8 +1672,8 @@ pub fn stitch_surfaces(a: &BrepValue, b: &BrepValue, tolerance: f64, stop: Stop)
 mod heal_workflow;
 mod measure_nodes;
 pub use heal_workflow::{HealReport, HealState, preview_brep_heal};
-pub(crate) use measure_nodes::quadrature;
 pub use measure_nodes::{exact_area, exact_centroid, exact_volume, measurement_note};
+pub(crate) use measure_nodes::{polyhedron, quadrature};
 
 /// Run the same conservative, non-mutating repair used by the report node.
 pub fn heal_brep(b: &BrepValue, tolerance: f64, stop: Stop) -> R<BrepValue> {
