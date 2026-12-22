@@ -387,7 +387,7 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::ExactVolume => spec!(
             "B-rep の体積",
-            "閉じた B-rep の体積（mm³）。",
+            "閉じた B-rep の体積（mm³）。解析式か、トリム曲線を使った面の求積で求めます。それができない形は分割による近似値になり、設定欄にそう表示します。",
             "volume brep 体積 mass",
             Number,
             [B]
@@ -980,14 +980,14 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::ExactArea => spec!(
             "B-rep の表面積",
-            "B-rep の表面積（mm²）。開いた曲面にも使えます。面が直線と円弧だけで囲まれた平面で、境界を座標の機械精度の許容差で直線・円弧と認定できた場合は解析式で求めます。曲面や自由曲線トリムを含む場合、または認定できない境界は、カーネルの細かい分割（弦誤差は大きさの 5e-5 以下）で求めます。",
+            "B-rep の表面積（mm²）。開いた曲面にも使えます。解析式か、トリム曲線を使った面の Gauss 求積で求めます。求積が目標精度に届かない形は分割による近似値になり、設定欄にそう表示します。",
             "area surface brep 表面積 面積 mass",
             Number,
             [B]
         ),
         K::ExactCentroid => spec!(
             "B-rep の重心（体積／面積）",
-            "重心を 3D の点で返します。閉じた B-rep は密度が一様な立体の体積重心、開いた B-rep は全ての面が平面で境界を直線・円弧として認定できる場合の面積重心です。認定できない開いた B-rep はエラーになります。「B-rep の表面積」ノードは、認定できない場合に面を細かく分割して面積を近似します。",
+            "重心を 3D の点で返します。閉じた B-rep は密度が一様な立体の体積重心、開いた B-rep は面積重心です。解析式か、トリム曲線を使った面の求積で求めます。閉じた立体で求積できない場合は分割による近似値になり、設定欄にそう表示します。開いた B-rep で求積できない場合はエラーになります。",
             "centroid center of mass brep 重心 質量 体積重心 面積重心",
             Point,
             [B]
@@ -1466,31 +1466,8 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
             stop,
         )?),
         K::ExactArea => Ok(vec![Value::Number(ko::exact_area(brep(a, 0)?, stop)?)]),
-        K::ExactCentroid => {
-            let b = brep(a, 0)?;
-            if b.is_closed() {
-                return Ok(vec![Value::Point(ko::mass_properties(b, stop)?.centroid)]);
-            }
-            if b.native_is_closed() {
-                cancelled(stop)?;
-                return Err(
-                    "B-rep の位相は閉じていますが、表示用メッシュは閉じていません。体積重心は求められません。"
-                        .into(),
-                );
-            }
-            let centroid = b.body().certified_planar_area_centroid(stop);
-            cancelled(stop)?;
-            let centroid = centroid.ok_or(
-                "この開いた B-rep の面積重心は求められません。直線・円弧で囲まれた平面を使うか、「穴をふさぐ」で閉じてください。",
-            )?;
-            Ok(vec![Value::Point(kb::p3(centroid))])
-        }
-        K::ExactVolume => {
-            let v = brep(a, 0)?
-                .volume()
-                .ok_or("開いた B-rep には体積がありません。「穴をふさぐ」で閉じてください。")?;
-            Ok(vec![Value::Number(v)])
-        }
+        K::ExactCentroid => Ok(vec![Value::Point(ko::exact_centroid(brep(a, 0)?, stop)?)]),
+        K::ExactVolume => Ok(vec![Value::Number(ko::exact_volume(brep(a, 0)?, stop)?)]),
         K::SubdBoxCage => out_cage(Cage::box_cage(num(a, 0)?, num(a, 1)?, num(a, 2)?, stop)?),
         K::SubdCylinderCage => out_cage(Cage::cylinder_cage(
             num(a, 0)?,

@@ -333,3 +333,229 @@ fn independent_ad_tensor_ode_heat_oracles_for_1173() {
         vec![0., 4., 6., 4., 0.]
     );
 }
+
+const SHAPES: [(geometry4d::Shape, [usize; 4]); 4] = [
+    (geometry4d::Shape::Tesseract, [16, 32, 24, 8]),
+    (geometry4d::Shape::Cell5, [5, 10, 10, 5]),
+    (geometry4d::Shape::Cell16, [8, 24, 32, 16]),
+    (geometry4d::Shape::Cell24, [24, 96, 96, 24]),
+];
+
+#[test]
+fn regular_polytopes_have_analytic_counts_and_edges() {
+    for (shape, [v, e, f, c]) in SHAPES {
+        let solid = geometry4d::polytope(shape, 10.).unwrap();
+        let counts = [
+            solid.wire.vertices.len(),
+            solid.wire.edges.len(),
+            solid.faces.len(),
+            solid.cells.len(),
+        ];
+        assert_eq!(counts, [v, e, f, c], "{shape:?}");
+        assert_eq!(v + f, e + c, "Euler V-E+F-C=0 for {shape:?}");
+        for &[a, b] in &solid.wire.edges {
+            let delta =
+                std::array::from_fn(|i| solid.wire.vertices[a][i] - solid.wire.vertices[b][i]);
+            close(norm4(delta), 10., 1e-12);
+        }
+        let side = if shape == geometry4d::Shape::Tesseract {
+            4
+        } else {
+            3
+        };
+        assert!(solid.faces.iter().all(|face| face.len() == side));
+    }
+}
+
+#[test]
+fn composed_rotations_are_orthogonal_and_preserve_lengths() {
+    // Includes double rotations in the complementary planes XY/ZW, XZ/YW, XW/YZ.
+    let cases = [
+        [0.7, 0., 0., 0., 0., -1.9],
+        [0., 2.4, 0., 0., 0.3, 0.],
+        [0., 0., 1.1, 1.1, 0., 0.],
+        [0.2, -0.8, 1.1, 0.3, -0.7, 0.5],
+    ];
+    for angles in cases {
+        let m = geometry4d::rotation_matrix(angles).unwrap();
+        for i in 0..4 {
+            for j in 0..4 {
+                let dot: f64 = (0..4).map(|k| m[k][i] * m[k][j]).sum();
+                close(dot, f64::from(u8::from(i == j)), 1e-12);
+            }
+        }
+        let solid = geometry4d::polytope(geometry4d::Shape::Cell24, 10.).unwrap();
+        for &[a, b] in &solid.wire.edges {
+            let p = geometry4d::rotate4(solid.wire.vertices[a], angles).unwrap();
+            let q = geometry4d::rotate4(solid.wire.vertices[b], angles).unwrap();
+            close(norm4(std::array::from_fn(|i| p[i] - q[i])), 10., 1e-12);
+        }
+    }
+    assert!(geometry4d::rotation_matrix([f64::INFINITY; 6]).is_err());
+}
+
+#[test]
+fn stereographic_projection_has_known_points_and_refuses_the_pole() {
+    let stereo = geometry4d::Projection::Stereographic;
+    let at = |p| geometry4d::project4(p, stereo);
+    assert_eq!(at([5., 0., 0., 0.]).unwrap(), [5., 0., 0.]);
+    assert_eq!(at([0., 0., 0., -5.]).unwrap(), [0., 0., 0.]);
+    // r = 5, w = 3: xyz * r / (r - w) = xyz * 2.5.
+    let p = at([4., 0., 0., 3.]).unwrap();
+    close(p[0], 10., 1e-12);
+    for bad in [[0., 0., 0., 5.], [0.01, 0., 0., 5.], [0.; 4], [f64::NAN; 4]] {
+        assert!(at(bad).is_err(), "{bad:?}");
+    }
+}
+
+/// Every directed edge occurs once, its reverse occurs once, and the signed
+/// volume is positive (outward orientation).
+fn watertight_volume(section: &geometry4d::Section) -> f64 {
+    let mut edges = std::collections::BTreeSet::new();
+    let mut volume = 0.;
+    for t in &section.triangles {
+        for k in 0..3 {
+            assert!(edges.insert((t[k], t[(k + 1) % 3])), "edge used twice");
+        }
+        let [a, b, c] = t.map(|i| section.vertices[i as usize]);
+        volume += (a[0] * (b[1] * c[2] - b[2] * c[1])
+            + a[1] * (b[2] * c[0] - b[0] * c[2])
+            + a[2] * (b[0] * c[1] - b[1] * c[0]))
+            / 6.;
+    }
+    for &(a, b) in &edges {
+        assert!(edges.contains(&(b, a)), "open edge {a}-{b}");
+    }
+    assert!(volume > 0.);
+    volume
+}
+
+#[test]
+fn tesseract_sections_are_the_cube_and_the_regular_octahedron() {
+    let solid = geometry4d::polytope(geometry4d::Shape::Tesseract, 10.).unwrap();
+    let cut = |angles, w| solid.section(angles, w, &|| false).unwrap();
+    // W = 0 through the middle, and W = ±5 where a whole cell lies in the plane.
+    for w in [0., 2.5, 5., -5.] {
+        let cube = cut([0.; 6], w);
+        assert_eq!((cube.vertices.len(), cube.triangles.len()), (8, 12), "{w}");
+        close(watertight_volume(&cube), 1000., 1e-9);
+    }
+    for w in [5.01, -6.] {
+        assert!(cut([0.; 6], w).triangles.is_empty());
+    }
+    // Turn the (1,1,1,1) diagonal onto W; six vertices then lie on W = 0.
+    let diagonal = [
+        -std::f64::consts::FRAC_PI_4,
+        -(1. / 2f64.sqrt()).atan(),
+        std::f64::consts::FRAC_PI_3,
+        0.,
+        0.,
+        0.,
+    ];
+    let octahedron = cut(diagonal, 0.);
+    assert_eq!(
+        (octahedron.vertices.len(), octahedron.triangles.len()),
+        (6, 8)
+    );
+    for t in &octahedron.triangles {
+        for k in 0..3 {
+            let p = octahedron.vertices[t[k] as usize];
+            let q = octahedron.vertices[t[(k + 1) % 3] as usize];
+            let d: f64 = (0..3).map(|i| (p[i] - q[i]).powi(2)).sum();
+            close(d.sqrt(), 10. * 2f64.sqrt(), 1e-9);
+        }
+    }
+    // Regular octahedron of edge a: volume a^3 sqrt(2)/3.
+    close(watertight_volume(&octahedron), 4000. / 3., 1e-9);
+    // Contact in a single vertex is not a solid.
+    assert!(cut(diagonal, 10.).triangles.is_empty());
+    assert!(solid.section([0.; 6], f64::NAN, &|| false).is_err());
+    assert!(solid.section([0.; 6], 0., &|| true).is_err());
+}
+
+#[test]
+fn every_section_is_watertight_including_cuts_through_vertices() {
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let mut solids = 0;
+    for (shape, _) in SHAPES {
+        let solid = geometry4d::polytope(shape, 10.).unwrap();
+        for round in 0..400 {
+            // Multiples of 45 degrees put many vertices exactly on the plane.
+            let angles: [f64; 6] = std::array::from_fn(|_| {
+                if round % 2 == 0 {
+                    (next() % 8) as f64 * std::f64::consts::FRAC_PI_4
+                } else {
+                    (next() % 6284) as f64 / 1000.
+                }
+            });
+            let w = if round % 4 < 2 {
+                let v = solid.wire.vertices[next() as usize % solid.wire.vertices.len()];
+                geometry4d::rotate4(v, angles).unwrap()[3]
+            } else {
+                (next() % 2001) as f64 / 100. - 10.
+            };
+            let section = solid.section(angles, w, &|| false).unwrap();
+            if !section.triangles.is_empty() {
+                watertight_volume(&section);
+                solids += 1;
+            }
+        }
+    }
+    assert!(solids > 600, "{solids}");
+}
+
+#[test]
+fn geometry4d_nodes_evaluate_and_survive_saving() {
+    let mut graph = Graph::default();
+    let wire = graph.add(NodeKind::Geometry4dWire, [0., 0.]).unwrap();
+    let section = graph.add(NodeKind::Geometry4dSection, [0., 200.]).unwrap();
+    let project = Project::new("4D", graph);
+    let text = serde_json::to_string(&project).unwrap();
+    assert!(text.contains("geometry4d_wire") && text.contains("geometry4d_section"));
+    let restored = decode_project(text.as_bytes()).unwrap();
+    let mut evaluator = Evaluator::default();
+    let result = evaluator.evaluate(&restored.graph, &|| false);
+    assert_eq!(result.outputs[&wire].as_ref().unwrap().item_count(), 32);
+    let mesh = result.outputs[&section].as_ref().unwrap();
+    assert_eq!(mesh.item_count(), 1);
+    assert!(matches!(
+        mesh.branches.values().flatten().next(),
+        Some(Value::Mesh(mesh)) if mesh.triangles.len() == 12
+    ));
+
+    // Orthographic overlaps are merged; the arcs of a stereographic image are
+    // sampled; a vertex at the pole is an error.
+    let evaluate = |edits: &[(&str, f64)]| {
+        let mut graph = restored.graph.clone();
+        for &(key, value) in edits {
+            graph
+                .node_mut(wire)
+                .unwrap()
+                .params
+                .insert(key.into(), value);
+        }
+        Evaluator::default()
+            .evaluate(&graph, &|| false)
+            .outputs
+            .remove(&wire)
+            .unwrap()
+    };
+    assert_eq!(evaluate(&[("projection", 0.)]).unwrap().item_count(), 12);
+    let arcs = evaluate(&[("projection", 2.)]).unwrap();
+    assert_eq!(arcs.item_count(), 32);
+    for value in arcs.branches.values().flatten() {
+        let Value::Curve(curve) = value else {
+            panic!("curve expected");
+        };
+        assert_eq!(curve.points.len(), 25);
+        assert!(curve.points.iter().flatten().all(|x| x.is_finite()));
+    }
+    assert!(evaluate(&[("projection", 2.), ("shape", 2.)]).is_err());
+    assert!(evaluate(&[("distance", 1.)]).is_err());
+}

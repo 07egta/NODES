@@ -1518,3 +1518,124 @@ fn curve_splits_at_its_crossings_with_another_curve() {
     .unwrap();
     assert_eq!(split.len(), 2);
 }
+
+fn split_pieces(curves: &[Value]) -> Result<Vec<CurveGeometry>, String> {
+    let out = nodes::gh_curve_surface::run_list(NodeKind::CurveSplitMutual, &[curves], &|| false)?;
+    Ok(out
+        .iter()
+        .map(|v| {
+            let Value::Curve(c) = v else {
+                panic!("expected curve")
+            };
+            c.geometry.clone().unwrap()
+        })
+        .collect())
+}
+
+fn assert_on_unit_circle(g: &CurveGeometry) {
+    for i in 0..=200 {
+        let p = g.point(f64::from(i) / 200.).unwrap();
+        assert!(
+            (p[0].hypot(p[1]) - 1.).abs() <= 1e-10 && p[2].abs() <= 1e-10,
+            "{p:?}"
+        );
+    }
+}
+
+#[test]
+fn mutual_split_cuts_rational_circle_and_line_exactly() {
+    let circle = val(CurveGeometry::circle([0., 0., 0.], [0., 0., 1.], 1.).unwrap());
+    // Both cuts are away from the seam, so one circle piece wraps through it.
+    for (a, b) in [
+        ([-2., 0.5, 0.], [2., 0.5, 0.]),
+        ([0.3, -2., 0.], [0.3, 2., 0.]),
+    ] {
+        let parts = split_pieces(&[circle.clone(), line(a, b)]).unwrap();
+        assert_eq!(parts.len(), 5);
+        let arcs = &parts[..2];
+        let mut length = 0.;
+        for arc in arcs {
+            assert_on_unit_circle(arc);
+            length += arc.length_value(&|| false).unwrap();
+        }
+        assert!(
+            (length - 2. * std::f64::consts::PI).abs() < 1e-7,
+            "{length}"
+        );
+        // The pieces meet each other exactly at the two intersections.
+        near(
+            arcs[0].point(1.).unwrap(),
+            arcs[1].point(0.).unwrap(),
+            1e-10,
+        );
+        near(
+            arcs[1].point(1.).unwrap(),
+            arcs[0].point(0.).unwrap(),
+            1e-10,
+        );
+        // The line pieces stay on the line and meet the circle.
+        for part in &parts[2..4] {
+            let p = part.point(1.).unwrap();
+            assert!((p[0].hypot(p[1]) - 1.).abs() < 1e-8, "{p:?}");
+        }
+        near(parts[2].point(0.).unwrap(), a, 1e-10);
+        near(parts[4].point(1.).unwrap(), b, 1e-10);
+    }
+}
+
+#[test]
+fn mutual_split_reports_tangency_and_overlap() {
+    let circle = val(CurveGeometry::circle([0., 0., 0.], [0., 0., 1.], 1.).unwrap());
+    let tangent = line([-2., 1., 0.], [2., 1., 0.]);
+    let parts = split_pieces(&[tangent, circle]).unwrap();
+    assert_eq!(parts.len(), 3);
+    near(parts[0].point(1.).unwrap(), [0., 1., 0.], 1e-5);
+    assert_on_unit_circle(&parts[2]);
+
+    let error = split_pieces(&[
+        line([0., 0., 0.], [10., 0., 0.]),
+        line([5., 0., 0.], [15., 0., 0.]),
+    ])
+    .unwrap_err();
+    assert!(error.contains("重なる区間"), "{error}");
+
+    let apart = [
+        line([0., 0., 0.], [1., 0., 0.]),
+        line([0., 1., 0.], [1., 1., 0.]),
+    ];
+    assert_eq!(split_pieces(&apart).unwrap().len(), 2);
+}
+
+#[test]
+fn oblique_projection_moves_control_points_exactly() {
+    let g = CurveGeometry::circle([0., 0., 5.], [1., 0., 1.], 2.).unwrap();
+    let source = val(g.clone());
+    let o = Value::Point([0., 0., 1.]);
+    let x = Value::Point([1., 0., 1.]);
+    let y = Value::Point([0., 1., 1.]);
+    let run = |d: [f64; 3]| {
+        nodes::gh_curve_surface::run_item(
+            NodeKind::CurveProjectAlong,
+            &[&source, &o, &x, &y, &Value::Point(d)],
+            &|| false,
+        )
+    };
+    let out = run([1., 2., 4.]).unwrap();
+    let Value::Curve(c) = &out[0] else {
+        panic!("expected curve")
+    };
+    let projected = c.geometry.as_ref().unwrap();
+    for i in 0..=40 {
+        let t = f64::from(i) / 40.;
+        let p = g.point(t).unwrap();
+        let s = (p[2] - 1.) / 4.;
+        near(
+            projected.point(t).unwrap(),
+            [p[0] - s, p[1] - 2. * s, 1.],
+            1e-12,
+        );
+    }
+    assert!(run([1., 1., 0.]).is_err());
+    assert!(run([0., 0., 0.]).is_err());
+    assert!(run([f64::NAN, 0., 1.]).is_err());
+}

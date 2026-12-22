@@ -53,8 +53,8 @@ fn check(cases: &[Case]) -> usize {
         let s3 = black_box(orient3d(a, b, c, d)).unwrap();
         assert_eq!(s2.sign, want2);
         assert_eq!(s3.sign, want3);
-        exact += usize::from(s2.method == SignMethod::ExactInteger);
-        exact += usize::from(s3.method == SignMethod::ExactInteger);
+        exact += usize::from(s2.method != SignMethod::IntervalFilter);
+        exact += usize::from(s3.method != SignMethod::IntervalFilter);
     }
     exact
 }

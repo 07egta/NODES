@@ -79,7 +79,11 @@ fn native_area(b: &kb::BrepValue, stop: kb::Stop<'_>) -> Result<Pair, String> {
     // nor silently use the viewport mesh for an unsupported curved surface.
     let area = b.body().certified_planar_area(stop);
     cancelled(stop)?;
-    let area = area.ok_or("この B-rep の面積重心は認定できません。")?;
+    let Some(area) = area else {
+        let mass = crate::kernel_ops::quadrature(b, stop)?
+            .map_err(|why| format!("この B-rep の面積重心は認定できません（{why}）。"))?;
+        return Ok((mass.area, kb::p3(mass.area_centroid)));
+    };
     let center = b.body().certified_planar_area_centroid(stop);
     cancelled(stop)?;
     let center = center.ok_or("この B-rep の面積重心は認定できません。")?;
@@ -91,6 +95,12 @@ fn native_volume(b: &kb::BrepValue, stop: kb::Stop<'_>) -> Result<Pair, String> 
     // kernel_ops::mass_properties intentionally take abs(); leave them alone.
     if b.body().is_mesh() || !b.is_closed() || !b.native_is_closed() {
         return Err("体積には閉じた厳密 B-rep が必要です。".into());
+    }
+    if !crate::kernel_ops::polyhedron(b, stop)?
+        && let Ok(mass) = crate::kernel_ops::quadrature(b, stop)?
+        && let Some(centroid) = mass.volume_centroid
+    {
+        return Ok((mass.volume, kb::p3(centroid)));
     }
     let mass = kb::kernel("体積と重心", stop, || {
         solidcraft_kernel::measure_mass(b.body())

@@ -16,9 +16,12 @@ use crate::surface_kernel::{ExactSurface, NurbsSurface, Surface, SurfaceValue};
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
+mod boundary;
 mod compat;
+pub use boundary::surfaces as boundary_surfaces_with_error;
 pub mod pcx_output;
 mod planar_containment;
+mod split;
 
 type P = [f64; 3];
 type R<T> = Result<T, String>;
@@ -63,6 +66,7 @@ const ITEM_KINDS: &[K] = &[
     K::CurveTween,
     K::CurveProjectToPlane,
     K::CurveSplitAtCurve,
+    K::CurveProjectAlong,
     K::CurveExtremeInDirection,
     K::CurveSideInPlane,
     K::CurveFilletAtParameter,
@@ -85,6 +89,7 @@ const LIST_KINDS: &[K] = &[
     K::SurfaceFromGrid,
     K::CurveTweenThrough,
     K::BoundarySurfaces,
+    K::CurveSplitMutual,
 ];
 
 /// Nodes evaluated one matched item at a time.
@@ -468,7 +473,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::CurveSplitAtCurve => node_spec!(
             "曲線の交点で分割",
             "曲線",
-            "開いた直線・折れ線を別の直線・折れ線との交点で分割します。重複区間、曲線の高次区間、閉じた対象は未対応です。",
+            "1つ目の曲線を2つ目との交点（接点を含む）で厳密に分割します。開いた直線・折れ線どうしは許容差内の接近も分割し、それ以外は実際に交わる所で分割します。重なる区間はエラーで知らせます。",
             "curve split intersection shatter 交点 分割",
             Curve,
             [
@@ -476,6 +481,28 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
                 g("cutter", "分割する曲線", DataType::Curve),
                 n("tolerance", "許容差", 1e-6, 1e-9, 1., 1e-6)
             ]
+        ),
+        K::CurveProjectAlong => node_spec!(
+            "曲線を方向に沿って平面へ投影",
+            "曲線",
+            "原点と平面上の2点で決まる平面へ、指定した方向に沿って曲線を斜め投影します。制御点を移すので厳密です。平面と平行な方向は指定できません。",
+            "curve project oblique plane direction 斜め 投影 平面 方向",
+            Curve,
+            [
+                CURVE,
+                g("origin", "平面の原点", DataType::Point),
+                g("point_x", "平面上の点 X", DataType::Point),
+                g("point_y", "平面上の点 Y", DataType::Point),
+                g("direction", "投影方向（ベクトル）", DataType::Point)
+            ]
+        ),
+        K::CurveSplitMutual => node_spec!(
+            "曲線を互いに分割",
+            "曲線",
+            "リストの曲線を、互いの交点（接点を含む）ですべて厳密に分割します。自分自身との交差は対象外です。重なる区間はエラーで知らせます。",
+            "curve split mutual intersection shatter 相互 交点 分割",
+            Curve,
+            [g("curves", "曲線（リスト）", DataType::Curve)]
         ),
         K::CurveTweenThrough => node_spec!(
             "複数曲線の経由補間",
@@ -501,7 +528,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::CurveCatenary => node_spec!(
             "懸垂線（カテナリー）",
             "曲線",
-            "2 点の間に、指定の長さのひもを重力でたらしたときの形。重力は -Z 方向。長さは 2 点間の距離より長くします。",
+            "閉じた境界から面を張ります。開いた曲線は端どうしをつないで境界にします。同じ平面なら穴や島を含む厳密な平面、平面でなければ境界曲線を厳密に通る曲面（Coons パッチ）です。",
             "catenary hanging chain cable 懸垂線 カテナリー ひも",
             Curve,
             [
@@ -2697,6 +2724,7 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
         K::CurveSideInPlane => compat::side(a, stop),
         K::CurveProjectToPlane => compat::project(a, stop),
         K::CurveSplitAtCurve => compat::split(a, stop),
+        K::CurveProjectAlong => compat::project_along(a, stop),
         K::CurveCatenary => {
             let (start, end) = (point_at_arg(a, 0)?, point_at_arg(a, 1)?);
             let points = catenary(start, end, num(a, 2)?, num(a, 3)? as usize)?;
@@ -2869,7 +2897,8 @@ pub fn run_list(kind: K, lists: &[&[Value]], stop: &dyn Fn() -> bool) -> R<Vec<V
     let list: &[Value] = lists.first().copied().unwrap_or(&[]);
     match kind {
         K::CurveTweenThrough => compat::tween(lists, stop),
-        K::BoundarySurfaces => compat::boundary(list, stop),
+        K::BoundarySurfaces => Ok(boundary::surfaces(list, stop)?.0),
+        K::CurveSplitMutual => split::mutual(list, stop),
         K::CurveFitLine => {
             let points = points_of(list)?;
             let fit = principal_axes(&points)?;

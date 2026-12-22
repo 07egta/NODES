@@ -1,0 +1,191 @@
+{
+  "schema_version": 1,
+  "name": "片持ち板のたわみ解析",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "mesh_plane_grid",
+        "name": "板 100×10 mm",
+        "position": [
+          20,
+          40
+        ],
+        "params": {
+          "width": 100,
+          "depth": 10,
+          "u": 20,
+          "v": 2
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 1,
+        "kind": "point",
+        "name": "左下",
+        "position": [
+          20,
+          240
+        ],
+        "params": {
+          "x": -50,
+          "y": -5,
+          "z": 0
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 2,
+        "kind": "point",
+        "name": "左上",
+        "position": [
+          20,
+          400
+        ],
+        "params": {
+          "x": -50,
+          "y": 5,
+          "z": 0
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 3,
+        "kind": "curve_line",
+        "name": "固定する端",
+        "position": [
+          285,
+          320
+        ],
+        "params": {},
+        "inputs": {
+          "a": 1,
+          "b": 2
+        },
+        "preview": false
+      },
+      {
+        "id": 4,
+        "kind": "point",
+        "name": "右下",
+        "position": [
+          20,
+          560
+        ],
+        "params": {
+          "x": 50,
+          "y": -5,
+          "z": 0
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 5,
+        "kind": "point",
+        "name": "右上",
+        "position": [
+          20,
+          720
+        ],
+        "params": {
+          "x": 50,
+          "y": 5,
+          "z": 0
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 6,
+        "kind": "curve_line",
+        "name": "荷重をかける端",
+        "position": [
+          285,
+          640
+        ],
+        "params": {},
+        "inputs": {
+          "a": 4,
+          "b": 5
+        },
+        "preview": false
+      },
+      {
+        "id": 7,
+        "kind": "fea_plane_shape",
+        "name": "たわみの形（20 N）",
+        "position": [
+          550,
+          40
+        ],
+        "params": {
+          "fx": 0,
+          "fy": -20,
+          "young": 3500,
+          "poisson": 0.35,
+          "thickness": 5,
+          "strain": 0,
+          "refine": 1,
+          "tolerance": 0.01,
+          "scale": 1
+        },
+        "inputs": {
+          "mesh": 0,
+          "fixed": 3,
+          "load": 6
+        },
+        "preview": true
+      },
+      {
+        "id": 8,
+        "kind": "fea_plane_values",
+        "name": "変位・応力・誤差",
+        "position": [
+          550,
+          480
+        ],
+        "params": {
+          "fx": 0,
+          "fy": -20,
+          "young": 3500,
+          "poisson": 0.35,
+          "thickness": 5,
+          "strain": 0,
+          "refine": 1,
+          "tolerance": 0.01,
+          "nodal": 0
+        },
+        "inputs": {
+          "mesh": 0,
+          "fixed": 3,
+          "load": 6
+        },
+        "preview": false
+      },
+      {
+        "id": 9,
+        "kind": "output",
+        "name": "出力",
+        "position": [
+          815,
+          40
+        ],
+        "params": {},
+        "inputs": {
+          "geometry": 7
+        },
+        "preview": true
+      }
+    ],
+    "next_id": 10
+  },
+  "pan": [
+    24,
+    24
+  ],
+  "zoom": 1.0
+}

@@ -1478,6 +1478,8 @@ pub(crate) fn evaluate_node(
                 crate::point_cloud::run_list(node.kind, &lists, cancel)?
             } else if crate::gh_extra::is_list_kind(node.kind) {
                 crate::gh_extra::run_list(node.kind, &lists, cancel)?
+            } else if crate::fea_plane::is_kind(node.kind) {
+                crate::fea_plane::run(node.kind, &lists, cancel)?
             } else if crate::scientific::is_kind(node.kind) {
                 crate::scientific::run(node.kind, &lists, cancel)?
             } else if crate::gh_sets::is_list_kind(node.kind) {
@@ -1832,6 +1834,9 @@ pub(crate) fn run(
             crate::mathematical_surfaces::run(k, a, cancel)
         }
         k if crate::curve_nodes::is_curve_kind(k) => crate::curve_nodes::run_item(k, a, cancel),
+        k if crate::advanced_generation::geometry4d::nodes::is_kind(k) => {
+            crate::advanced_generation::geometry4d::nodes::run_item(k, a, cancel)
+        }
         k if crate::gh_gaps::is_kind(k) => crate::gh_gaps::run_item(k, a, cancel),
         k if crate::gh_gaps2::is_item_kind(k) => crate::gh_gaps2::run_item(k, a, cancel),
         k if crate::gh_coordinates::is_item_kind(k) => {

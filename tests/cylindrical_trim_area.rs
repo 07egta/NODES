@@ -104,5 +104,7 @@ fn bowed_quarter_circle_keeps_measured_area() {
         .area;
     let value = Value::Brep(Arc::new(brep));
     let out = nurbs_nodes::run(NodeKind::ExactArea, &[&value], &|| false).unwrap();
-    assert!(matches!(&out[..], [Value::Number(area)] if *area == measured));
+    // Not certified as a cylinder: the quadrature integrates the bowed surface as it is,
+    // within the tessellated measurement's own error.
+    assert!(matches!(&out[..], [Value::Number(area)] if (area - measured).abs() < 1e-3 * measured));
 }

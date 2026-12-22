@@ -288,6 +288,11 @@ fn mass(b: &Body, topology: bool) -> Result<(MassMeasure, Option<Mesh>)> {
     Ok((measured, mesh))
 }
 
+/// The enclosed volume when a native proof encloses it (narrow prism shapes only).
+pub fn certified_volume(b: &Body) -> Option<f64> {
+    if b.is_mesh() { None } else { exact_volume::certified_volume(b) }
+}
+
 /// Signed enclosed volume without estimating area or centroid when a native
 /// proof already encloses the integral. Shapes outside the proof use the
 /// legacy measurement; triangle meshes keep the same signed result.
@@ -347,10 +352,12 @@ fn mass_at_size(b: &Body, topology: bool, size: f64, require_closed: bool) -> Re
     let coarse_tol = (size * 1e-3).max(1e-3);
     let coarse = b.tessellate_mass_at(coarse_tol, size)?;
     // Chord error relative to a radius sets the volume error: keep it near 3e-4 of the
-    // smallest radius (thin tubes, small fillets).
+    // smallest radius (thin tubes, small fillets). Both bounds follow the body size (the
+    // tessellator floors at size * 1e-6): an absolute floor would make a small body coarse
+    // against its own size and its measured mass would not converge with scale.
     let tight = min_edge_radius(&coarse).map(|r| r * 3e-4).unwrap_or(f64::INFINITY);
-    let fine_tol = (size * 5e-5).min(tight).max(size * 5e-6).max(1e-4);
-    let mut jobs = vec![(fine_tol, true), ((fine_tol * 5.0).max(2e-4), true)];
+    let fine_tol = (size * 5e-5).min(tight).max(size * 5e-6);
+    let mut jobs = vec![(fine_tol, true), (fine_tol * 5.0, true)];
     if topology {
         // Topology uses the original mesh; only mass changes its tolerance.
         jobs.push(((b.size() * 1e-3).max(1e-3), false));

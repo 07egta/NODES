@@ -1264,6 +1264,15 @@ pub enum NodeKind {
     TextFormatList,
     // 2D offset of planar curves with arcs, multiple offsets; appended.
     CurveOffset2d,
+    // Plane stress / strain finite elements (`fea_plane.rs`), appended.
+    FeaPlaneShape,
+    FeaPlaneValues,
+    // 4D polytope wire projection and hyperplane section (`geometry4d.rs`), appended.
+    Geometry4dWire,
+    Geometry4dSection,
+    // Curve splitting and oblique projection (#690), appended.
+    CurveProjectAlong,
+    CurveSplitMutual,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -2299,6 +2308,12 @@ impl NodeKind {
             Self::TextTrim,
             Self::TextFormatList,
             Self::CurveOffset2d,
+            Self::FeaPlaneShape,
+            Self::FeaPlaneValues,
+            Self::Geometry4dWire,
+            Self::Geometry4dSection,
+            Self::CurveProjectAlong,
+            Self::CurveSplitMutual,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -2946,10 +2961,14 @@ impl NodeKind {
             other if crate::surface_nodes::KINDS.contains(&other) => {
                 crate::surface_nodes::spec(other)
             }
+            other if crate::fea_plane::is_kind(other) => crate::fea_plane::spec(other),
             other if crate::remote_nodes::is_kind(other) => crate::remote_nodes::spec(other),
             other if crate::nurbs_nodes::is_kind(other) => crate::nurbs_nodes::spec(other),
             other if crate::gcode_nodes::is_kind(other) => crate::gcode_nodes::spec(other),
             other if crate::text_nodes::is_kind(other) => crate::text_nodes::spec(other),
+            other if crate::advanced_generation::geometry4d::nodes::is_kind(other) => {
+                crate::advanced_generation::geometry4d::nodes::spec(other)
+            }
             other if crate::bio_patterns::is_kind(other) => crate::bio_patterns::spec(other),
             other if crate::field_nodes::is_kind(other) => crate::field_nodes::spec(other),
             other if crate::matter::is_kind(other) => crate::matter::spec(other),

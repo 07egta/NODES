@@ -26,6 +26,7 @@ pub mod drawing_view;
 pub mod env;
 pub mod fill;
 pub mod fill_general;
+pub mod green_mass;
 mod grid;
 pub mod hlr;
 pub mod mass_quadrature;

@@ -58,6 +58,8 @@ pub fn permitted(kind: NodeKind) -> bool {
             | ScaleXyz
             | Mirror
             | Twist
+            | FeaPlaneShape
+            | FeaPlaneValues
             | Wave
             | LinearArray
             | RadialArray
@@ -139,6 +141,7 @@ pub fn permitted(kind: NodeKind) -> bool {
             | SpurGearProfile
     ) || crate::math_nodes::spec(kind).is_some()
         || crate::curve_nodes::is_curve_kind(kind)
+        || crate::advanced_generation::geometry4d::nodes::is_kind(kind)
         || crate::surface_nodes::KINDS.contains(&kind)
         || (crate::nurbs_nodes::is_kind(kind)
             && !matches!(kind, ExactStepExport | ExactStepImport | Exact3dmImport))
