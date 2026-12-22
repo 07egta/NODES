@@ -446,11 +446,6 @@ pub fn show_tree(ui: &mut egui::Ui, tree: &Tree, salt: &str, max_height: f32) {
     if summary.empty_branches != 0 {
         ui.label(theme::small(format!("空の枝: {}", summary.empty_branches)));
     }
-    if tree.branches.is_empty() {
-        ui.label(theme::small("値はありません。"));
-        return;
-    }
-    ui.label(theme::small("数値・座標：かざして詳細、右クリックでコピー"));
     let inspection_id = ui.make_persistent_id((salt, "brep_inspection"));
     let mut inspection =
         ui.data_mut(|data| data.get_temp::<brep_inspector_ui::Inspection>(inspection_id));
@@ -461,6 +456,20 @@ pub fn show_tree(ui: &mut egui::Ui, tree: &Tree, salt: &str, max_height: f32) {
         inspection = None;
         ui.data_mut(|data| data.remove::<brep_inspector_ui::Inspection>(inspection_id));
     }
+    let quality_id = ui.make_persistent_id((salt, "quality_inspection"));
+    let mut quality = ui.data_mut(|d| d.get_temp::<quality_report_ui::Panel>(quality_id));
+    if let Some(item) = &quality
+        && !item.matches_tree(tree)
+    {
+        item.cancel();
+        quality = None;
+        ui.data_mut(|d| d.remove::<quality_report_ui::Panel>(quality_id));
+    }
+    if tree.branches.is_empty() {
+        ui.label(theme::small("値はありません。"));
+        return;
+    }
+    ui.label(theme::small("数値・座標：かざして詳細、右クリックでコピー"));
     let quality_settings = if tree
         .branches
         .values()
@@ -471,15 +480,6 @@ pub fn show_tree(ui: &mut egui::Ui, tree: &Tree, salt: &str, max_height: f32) {
     } else {
         nodes::quality_report::Settings::default()
     };
-    let quality_id = ui.make_persistent_id((salt, "quality_inspection"));
-    let mut quality = ui.data_mut(|d| d.get_temp::<quality_report_ui::Panel>(quality_id));
-    if let Some(item) = &quality
-        && !item.matches_tree(tree)
-    {
-        item.cancel();
-        quality = None;
-        ui.data_mut(|d| d.remove::<quality_report_ui::Panel>(quality_id));
-    }
     let branch_page_id = ui.make_persistent_id((salt, "branches"));
     let previous_page = ui.data_mut(|d| d.get_temp::<usize>(branch_page_id).unwrap_or_default());
     let (start, end) = page_control(ui, branch_page_id, tree.branches.len(), BRANCH_PAGE);
@@ -861,6 +861,60 @@ mod tests {
             let pos = shape.visual_bounding_rect().center();
             (shape.galley.job.text == label && clipped.clip_rect.contains(pos)).then_some(pos)
         })
+    }
+
+    #[test]
+    fn zero_branch_output_cancels_pending_quality_report_without_switching_window() {
+        use std::sync::{Arc, atomic::Ordering};
+
+        let ctx = egui::Context::default();
+        let value = Value::Mesh(Arc::new(nodes::model::Mesh::default()));
+        let original = Tree::single(value.clone());
+        let path = original.branches.keys().next().unwrap();
+        let (panel, stop) = quality_report_ui::Panel::pending_for_test(&value, path);
+        let mut cached = None;
+        let salt = "quality-result-same-window";
+        let mut run = |tree: &Tree, seed: bool| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(820., 620.),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let id = ui.make_persistent_id((salt, "quality_inspection"));
+                        if seed {
+                            ui.data_mut(|d| d.insert_temp(id, panel.clone()));
+                        }
+                        show_tree(ui, tree, salt, 520.);
+                        cached = Some(
+                            ui.data_mut(|d| d.get_temp::<quality_report_ui::Panel>(id))
+                                .is_some(),
+                        );
+                    });
+                },
+            )
+        };
+
+        let original_frame = run(&original, true);
+        drop(original_frame);
+        let continued = run(&original, false);
+        assert!(visible_label(&continued, "品質診断中（協調停止・10 秒予算）").is_some());
+        assert!(
+            !stop.load(Ordering::Acquire),
+            "unchanged selection cancelled its report"
+        );
+        let empty = run(&Tree::default(), false);
+        assert!(visible_label(&empty, "値はありません。").is_some());
+        assert!(visible_label(&empty, "品質診断中（協調停止・10 秒予算）").is_none());
+        assert!(
+            stop.load(Ordering::Acquire),
+            "zero-branch output left the prior diagnosis running"
+        );
+        assert_eq!(cached, Some(false));
     }
 
     #[test]

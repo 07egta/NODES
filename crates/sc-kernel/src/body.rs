@@ -135,6 +135,19 @@ impl DisplayShare {
     }
 }
 
+/// The shared reference display only supports proper rigid affine placements.
+fn can_place_display_mesh(t: &[[f64; 4]; 4]) -> bool {
+    if t.iter().flatten().any(|x| !x.is_finite())
+        || (0..3).any(|i| t[i][3].abs() > 1e-12)
+        || (t[3][3] - 1.0).abs() > 1e-12
+        || !crate::ops::rigid_placement(t)
+    {
+        return false;
+    }
+    let r = [0, 1, 2].map(|i| Vec3::new(t[i][0], t[i][1], t[i][2]));
+    r[0].cross(r[1]).dot(r[2]) > 0.0
+}
+
 /// `m` placed by the rigid matrix `t` (by columns, translation in `t[3]`, as the kernel's
 /// transforms take it): positions, normals and edge polylines move, everything indexed stays.
 /// `None` for anything but a rotation and translation (a reflection would turn the triangles
@@ -147,9 +160,7 @@ fn placed_mesh(m: &Mesh, t: &[[f64; 4]; 4]) -> Option<Mesh> {
             t[0][2] * v.x + t[1][2] * v.y + t[2][2] * v.z + w * t[3][2],
         )
     };
-    let det = t[0][0] * (t[1][1] * t[2][2] - t[1][2] * t[2][1]) - t[0][1] * (t[1][0] * t[2][2] - t[1][2] * t[2][0])
-        + t[0][2] * (t[1][0] * t[2][1] - t[1][1] * t[2][0]);
-    if !(det > 0.0 && (det - 1.0).abs() < 1e-6) || t.iter().flatten().any(|x| !x.is_finite()) {
+    if !can_place_display_mesh(t) {
         return None;
     }
     Some(Mesh {
@@ -1488,7 +1499,7 @@ impl Body {
     /// The same body with the lines its faces were split along on purpose.
     /// This body shows `shared`'s mesh placed by `t` (it is that body's solid, placed by `t`).
     pub(crate) fn with_display_of(mut self, shared: std::sync::Arc<SharedDisplay>, t: [[f64; 4]; 4]) -> Body {
-        if self.splits.is_none() && !self.is_mesh() {
+        if self.splits.is_none() && !self.is_mesh() && can_place_display_mesh(&t) {
             self.display_of = Some(std::sync::Arc::new((shared, t)));
         }
         self

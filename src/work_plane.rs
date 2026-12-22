@@ -7,7 +7,8 @@ use std::collections::BTreeMap;
 pub type Point = [f64; 3];
 const ANGLE_EPS: f64 = 1e-12;
 const MAX_INPUT_BYTES: usize = 256;
-const MAX_NAME_BYTES: usize = 128;
+/// Byte limit for the trimmed name of a stored work plane.
+pub const MAX_NAME_BYTES: usize = 128;
 const MAX_NAMES: usize = 128;
 
 fn vec(p: Point) -> Vec3 {
@@ -267,11 +268,18 @@ impl WorkPlanes {
         self.named.keys().map(String::as_str)
     }
 
-    pub fn save(&mut self, name: &str) -> Result<(), String> {
+    /// Validate a name's spelling and return the exact trimmed name used by storage.
+    /// This does not check for a duplicate or the number of stored planes.
+    pub fn validate_name(name: &str) -> Result<&str, &'static str> {
         let name = name.trim();
         if name.is_empty() || name.len() > MAX_NAME_BYTES || name.chars().any(char::is_control) {
-            return Err("作業平面名は空でない128バイト以内の文字列です。".into());
+            return Err("作業平面名は空でない128バイト以内の文字列です。");
         }
+        Ok(name)
+    }
+
+    pub fn save(&mut self, name: &str) -> Result<(), String> {
+        let name = Self::validate_name(name)?;
         if self.named.contains_key(name) {
             return Err("同名の作業平面があります。別の名前を指定してください。".into());
         }
@@ -295,6 +303,25 @@ impl WorkPlanes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stored_name_validation_uses_the_same_trimmed_utf8_limit() {
+        let at_limit = format!("{}ab", "桜".repeat(42));
+        let padded = format!("　{at_limit}　");
+        let rejected = ["桜".repeat(43), "   ".into(), "作業\u{0000}平面".into()];
+        let mut planes = WorkPlanes::default();
+        for name in rejected {
+            assert_eq!(
+                planes.save(&name).unwrap_err(),
+                WorkPlanes::validate_name(&name).unwrap_err()
+            );
+        }
+        assert_eq!(planes.names().count(), 0);
+        assert_eq!(WorkPlanes::validate_name(&padded), Ok(at_limit.as_str()));
+        planes.save(&padded).unwrap();
+        assert!(planes.save(&at_limit).unwrap_err().contains("同名"));
+        assert_eq!(planes.names().collect::<Vec<_>>(), [at_limit.as_str()]);
+    }
 
     fn near(a: Point, b: Point, tol: f64) {
         for (a, b) in a.into_iter().zip(b) {

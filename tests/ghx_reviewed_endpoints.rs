@@ -127,6 +127,56 @@ fn explicit_xyz_and_dispatch_bindings_survive_native_roundtrip() {
         assert!(read(i).branches[&vec![5]].is_empty());
     }
 
+    let mut same_wire = base.clone();
+    assert!(
+        same_wire
+            .connect(sources[&guid(22)], dispatch, "side")
+            .unwrap_err()
+            .contains("node-level dependency cycle")
+    );
+    let mut self_side = targets.clone();
+    self_side.insert(
+        guid(35),
+        TargetBinding {
+            node: dispatch,
+            input: "side".into(),
+        },
+    );
+    let error = bind_reviewed_wires(SAMPLE.as_bytes(), &base, &sources, &self_side)
+        .expect_err("reviewed GHX binding accepted a new node-level cycle");
+    assert!(error.contains("node-level dependency cycle"));
+    assert_eq!(base.encode().unwrap(), before);
+
+    // A saved document from before the node-level check may already contain
+    // a distinct cycle, while its lowered typed graph is still evaluable.
+    let mut historical = base.clone();
+    let old_dispatch = historical
+        .project
+        .graph
+        .add(NodeKind::SetDispatch, [0., 0.])
+        .unwrap();
+    historical.wires.push(nodes::multi_port::Wire {
+        from: PortRef {
+            node: old_dispatch,
+            port: DISPATCH_A_PORT,
+        },
+        to: old_dispatch,
+        input: "side".into(),
+    });
+    let historical_bytes = historical.encode().unwrap();
+    let historical = PortProject::decode(&historical_bytes).unwrap();
+    let (_, allowed) =
+        bind_reviewed_wires(SAMPLE.as_bytes(), &historical, &sources, &targets).unwrap();
+    let loaded = PortProject::decode(&allowed.encode().unwrap()).unwrap();
+    assert_eq!(loaded.wires.len(), historical.wires.len() + targets.len());
+    assert_eq!(loaded.wires[..historical.wires.len()], historical.wires);
+    assert_eq!(loaded.wires.last().unwrap().from, sources[&guid(22)]);
+    assert_eq!(loaded.wires.last().unwrap().to, sinks[4]);
+    let new_cycle = bind_reviewed_wires(SAMPLE.as_bytes(), &historical, &sources, &self_side)
+        .expect_err("a preexisting loop authorized a new reviewed GHX cycle");
+    assert!(new_cycle.contains("node-level dependency cycle"));
+    assert_eq!(historical.encode().unwrap(), historical_bytes);
+
     let mut wrong = sources.clone();
     wrong.insert(guid(12), sources[&guid(11)]);
     assert!(
@@ -477,4 +527,173 @@ fn external_mcneel_nonprimary_and_fan_in() {
         ]
     );
     assert!(nodes::ghx::convert(&bytes).is_err());
+}
+
+#[test]
+fn reviewed_secondary_fanin_preserves_authored_order_on_disk() {
+    use nodes::multi_port::native_file::NativePortProject;
+    use nodes::persistence::ports::native::{NativePortFile, save_copy};
+    use std::{fs, path::PathBuf};
+
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = Scratch(std::env::temp_dir().join(format!(
+        "nodes-ghx-secondary-{}-{nonce}",
+        std::process::id()
+    )));
+    fs::create_dir(&dir.0).unwrap();
+
+    let mut graph = Graph::default();
+    let point = graph.add(NodeKind::Point, [0., 0.]).unwrap();
+    let dispatch = graph.add(NodeKind::SetDispatch, [100., 0.]).unwrap();
+    let sinks: Vec<_> = (0..5)
+        .map(|i| {
+            graph
+                .add(NodeKind::Reroute, [200., i as f32 * 30.])
+                .unwrap()
+        })
+        .collect();
+    let endpoint = |node, port| PortRef { node, port };
+    let y = endpoint(point, Y_PORT);
+    let rejected = endpoint(dispatch, DISPATCH_B_PORT);
+    assert_eq!(y.port, rejected.port);
+    assert_ne!(y.node, rejected.node);
+    let source_bindings = BTreeMap::from([
+        (guid(11), endpoint(point, X_PORT)),
+        (guid(12), y),
+        (guid(13), endpoint(point, Z_PORT)),
+        (guid(21), endpoint(dispatch, DISPATCH_A_PORT)),
+        (guid(22), rejected),
+    ]);
+    let target_bindings: BTreeMap<_, _> = sinks
+        .iter()
+        .enumerate()
+        .map(|(i, &node)| {
+            (
+                guid(31 + i as u32),
+                TargetBinding {
+                    node,
+                    input: "value".into(),
+                },
+            )
+        })
+        .collect();
+    let prefix = format!(
+        "<item name=\"InstanceGuid\">{}</item><item name=\"Name\">Input 4</item>",
+        guid(35)
+    );
+    let anchor = format!(
+        "<items count=\"4\">{prefix}<item name=\"SourceCount\">1</item><item name=\"Source\" index=\"0\">{}</item>",
+        guid(22)
+    );
+    assert_eq!(SAMPLE.matches(&anchor).count(), 1);
+    let fixture = |dispatch_index: usize, point_index: usize| {
+        SAMPLE.replace(&anchor, &format!(
+            "<items count=\"5\">{prefix}<item name=\"SourceCount\">2</item><item name=\"Source\" index=\"{dispatch_index}\">{}</item><item name=\"Source\" index=\"{point_index}\">{}</item>",
+            guid(22), guid(12)
+        ))
+    };
+    let untouched = dir.0.join("交換元.ghx");
+    let independent = [
+        endpoint(point, X_PORT),
+        y,
+        endpoint(point, Z_PORT),
+        endpoint(dispatch, DISPATCH_A_PORT),
+    ];
+    let mut disk = Vec::new();
+    for (case, indices, expected, order) in [
+        ("正順", (1, 0), [y, rejected], [guid(12), guid(22)]),
+        ("逆順", (0, 1), [rejected, y], [guid(22), guid(12)]),
+    ] {
+        let xml = fixture(indices.0, indices.1);
+        fs::write(&untouched, &xml).unwrap();
+        let original = fs::read(&untouched).unwrap();
+        let (archive, plan) =
+            plan_reviewed_wires(&original, &graph, &source_bindings, &target_bindings).unwrap();
+        assert_eq!(archive.inspection.source_xml.as_bytes(), original);
+        let fan: Vec<_> = archive
+            .wires
+            .iter()
+            .filter(|wire| wire.target_port_guid == guid(35))
+            .collect();
+        assert_eq!(fan.len(), 2);
+        for (i, wire) in fan.into_iter().enumerate() {
+            assert_eq!((wire.source_order, wire.source_port_index), (i, Some(1)));
+            assert_eq!(wire.source_evidence, SourceEvidence::ArchivedPort);
+            assert_eq!(wire.source_guid, order[i]);
+        }
+        let mut project =
+            NativePortProject::from_legacy(Project::new(case, graph.clone())).unwrap();
+        for (node, expected) in sinks.iter().copied().zip(
+            independent
+                .into_iter()
+                .map(|source| vec![source])
+                .chain([expected.to_vec()]),
+        ) {
+            let refs: Vec<_> = plan
+                .iter()
+                .filter(|wire| wire.to == node && wire.input == "value")
+                .map(|wire| wire.from)
+                .collect();
+            assert_eq!(refs, expected);
+            assert!(
+                project
+                    .graph
+                    .replace_inputs(node, "value", &[], &refs)
+                    .unwrap()
+            );
+        }
+        let path = dir.0.join(format!("{case}の複数出力.morph"));
+        save_copy(&path, &project).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        let mut reopened = NativePortFile::open(&path).unwrap();
+        reopened.reload().unwrap();
+        assert_eq!(reopened.document(), &project);
+        assert_eq!(
+            reopened
+                .document()
+                .graph
+                .incoming(sinks[4], "value")
+                .unwrap(),
+            expected
+        );
+        for (node, source) in sinks.iter().copied().zip(independent) {
+            assert_eq!(
+                reopened.document().graph.incoming(node, "value").unwrap(),
+                [source]
+            );
+        }
+        assert!(
+            PortProject::decode(&bytes).is_err(),
+            "Single-source format must not flatten reviewed fan-in"
+        );
+        assert_eq!(fs::read(&untouched).unwrap(), original);
+        disk.push((path, bytes));
+    }
+    let duplicate = fixture(0, 0);
+    assert!(
+        plan_reviewed_wires(
+            duplicate.as_bytes(),
+            &graph,
+            &source_bindings,
+            &target_bindings
+        )
+        .is_err()
+    );
+    let mut aliases = source_bindings;
+    aliases.insert(guid(22), y);
+    assert!(
+        plan_reviewed_wires(fixture(1, 0).as_bytes(), &graph, &aliases, &target_bindings).is_err()
+    );
+    for (path, bytes) in disk {
+        assert_eq!(fs::read(path).unwrap(), bytes);
+    }
 }
