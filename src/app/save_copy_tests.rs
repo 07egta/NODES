@@ -239,3 +239,135 @@ fn failures_preserve_editing_state_for_save_as_and_copy() {
     assert!(app.save_copy_to(root.path("clean-copy.morph")));
     assert!(!app.dirty);
 }
+
+#[test]
+fn ordinary_save_as_cannot_adopt_or_replace_a_managed_previous_version() {
+    // Prove the same actual buttons can save over a regular, existing file.
+    // Every arm has its own project, recovery slot, context and directory.
+    for managed in [false, true] {
+        let root = Scratch::new();
+        let ctx = egui::Context::default();
+        let source = fixture(&root, "source.morph");
+        let source_bytes = std::fs::read(&source).unwrap();
+        let previous = root.path(".nodes-backups/source.morph/previous.morph");
+        std::fs::create_dir_all(previous.parent().unwrap()).unwrap();
+        persistence::save(&previous, &Project::new("元の前版", Graph::default())).unwrap();
+        let previous_bytes = std::fs::read(&previous).unwrap();
+        let destination = if managed {
+            previous.clone()
+        } else {
+            fixture(&root, "通常の別名.morph")
+        };
+        let prior_destination = std::fs::read(&destination).unwrap();
+
+        let mut app = app_for(&ctx, &root, Some(source.clone()));
+        edit(&mut app);
+        let edited = app.project.clone();
+        let last_autosave = app.last_autosave;
+        let slot = persistence::RecoverySlot::new(&root.path("autosave.morph")).unwrap();
+        slot.save(&app.project).unwrap();
+        let recovery_path = slot.path().to_path_buf();
+        let recovery_bytes = std::fs::read(&recovery_path).unwrap();
+        app.recovery_slot = Some(slot);
+        app.toast = Default::default();
+        assert_ne!(persistence::load(&destination).unwrap().graph, edited.graph);
+
+        let frame = |app: &mut NodesApp, events| {
+            ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1800., 1000.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| app.file_dialog(ctx),
+            )
+        };
+        fn at(shape: &egui::Shape, label: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.pos + t.galley.size() * 0.5)
+                }
+                egui::Shape::Vec(children) => children.iter().find_map(|shape| at(shape, label)),
+                _ => None,
+            }
+        }
+        let find = |output: &egui::FullOutput, label: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| at(&shape.shape, label).filter(|p| shape.clip_rect.contains(*p)))
+        };
+        let click = |app: &mut NodesApp, label: &str| {
+            let _ = frame(app, vec![]);
+            let output = frame(app, vec![]);
+            let pos =
+                find(&output, label).unwrap_or_else(|| panic!("missing picker button {label:?}"));
+            let _ = frame(app, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                let _ = frame(
+                    app,
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        pressed,
+                        button: egui::PointerButton::Primary,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            }
+        };
+
+        app.execute_command(CommandAction::SaveProjectAs, &ctx);
+        assert_eq!(app.file_picker.as_ref().unwrap().task, FileTask::Save);
+        assert!(app.confirm_action.is_none() && app.after_save.is_none());
+        // Only the destination location is supplied by the test. Actual picker
+        // confirmation, dispatch, active-path update and disk publication are not mocked.
+        app.file_picker = Some(FilePicker::new(
+            FileTask::Save,
+            destination.parent().unwrap().to_path_buf(),
+            destination.file_name().unwrap().to_str().unwrap().into(),
+        ));
+        click(&mut app, "保存");
+        let _ = frame(&mut app, vec![]);
+        let prompt = frame(&mut app, vec![]);
+        assert!(find(&prompt, "このファイルの内容を置き換えますか？").is_some());
+        assert_eq!(std::fs::read(&destination).unwrap(), prior_destination);
+        click(&mut app, "上書きする");
+        assert!(app.file_picker.is_none());
+        assert_eq!(std::fs::read(&source).unwrap(), source_bytes);
+
+        if managed {
+            assert_eq!(
+                std::fs::read(&previous).unwrap(),
+                previous_bytes,
+                "Ordinary Save As overwrote the managed previous version; active {:?}; notice {:?}",
+                app.file_path,
+                app.toast.active().map(|t| (&t.message, t.error))
+            );
+            assert!(
+                app.toast.active().is_some_and(|t| t.error),
+                "must refuse, not dismiss"
+            );
+            assert_eq!(app.file_path.as_deref(), Some(source.as_path()));
+            assert_eq!(app.project, edited);
+            assert!(app.dirty);
+            assert_eq!(app.last_autosave, last_autosave);
+            assert_eq!(app.recovery_slot.as_ref().unwrap().path(), recovery_path);
+            assert_eq!(std::fs::read(&recovery_path).unwrap(), recovery_bytes);
+            assert!(!previous.parent().unwrap().join(".nodes-backups").exists());
+        } else {
+            assert_eq!(app.file_path.as_deref(), Some(destination.as_path()));
+            assert!(!app.dirty);
+            assert_eq!(persistence::load(&destination).unwrap().graph, edited.graph);
+            assert_eq!(
+                std::fs::read(root.path(".nodes-backups/通常の別名.morph/previous.morph")).unwrap(),
+                prior_destination
+            );
+            assert_eq!(std::fs::read(&previous).unwrap(), previous_bytes);
+            assert!(app.toast.active().is_some_and(|t| !t.error));
+        }
+    }
+}
