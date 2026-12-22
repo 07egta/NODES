@@ -89,11 +89,10 @@ fn box_area_and_nodes() {
 }
 
 #[test]
-fn curved_breps_keep_existing_centroid_behavior() {
+fn curved_breps_have_exact_centroids() {
     use solidcraft_kernel::FaceSource;
 
     let cylinder = kb::cylinder([1., 2., 3.], [0., 0., 1.], 10., 20., &go).unwrap();
-    let measured = ko::mass_properties(&cylinder, &go).unwrap().centroid;
     let cap = cylinder
         .body()
         .face_sources()
@@ -107,7 +106,7 @@ fn curved_breps_keep_existing_centroid_behavior() {
         })
         .unwrap();
     let closed = Value::Brep(Arc::new(cylinder));
-    assert_centroid(&closed, measured);
+    assert_centroid(&closed, [1., 2., 13.]);
 
     let open = nurbs_nodes::run(
         K::ExactRemoveFace,
@@ -116,8 +115,21 @@ fn curved_breps_keep_existing_centroid_behavior() {
     )
     .unwrap()
     .remove(0);
-    assert!(nurbs_nodes::run(K::ExactArea, &[&open], &go).is_ok());
-    assert!(nurbs_nodes::run(K::ExactCentroid, &[&open], &go).is_err());
+    // Side 400π centred at z = 13 and the remaining cap 100π at z = 3 or 23.
+    let area = nurbs_nodes::run(K::ExactArea, &[&open], &go).unwrap();
+    assert!(matches!(area.as_slice(), [Value::Number(a)] if rel(*a, 500. * PI) < 1e-8));
+    let center = nurbs_nodes::run(K::ExactCentroid, &[&open], &go).unwrap();
+    let [Value::Point(p)] = center.as_slice() else {
+        panic!("expected a point");
+    };
+    assert!(
+        (p[0] - 1.).abs() < 1e-8 && (p[1] - 2.).abs() < 1e-8,
+        "{p:?}"
+    );
+    assert!(
+        (p[2] - 11.).abs() < 1e-8 || (p[2] - 15.).abs() < 1e-8,
+        "{p:?}"
+    );
 }
 
 #[test]
@@ -550,7 +562,7 @@ fn far_translated_planar_sheet_with_circle_stays_exact() {
 }
 
 #[test]
-fn free_form_planar_trim_keeps_the_existing_measured_area() {
+fn free_form_planar_trim_has_exact_area_and_centroid() {
     use solidcraft_geom::{Loop2, Plane, Region2, Seg2, Vec2};
 
     let region = Region2 {
@@ -576,18 +588,21 @@ fn free_form_planar_trim_keeps_the_existing_measured_area() {
     };
     let body = solidcraft_kernel::patch_region(&Plane::XY, &region).unwrap();
     let brep = kb::BrepValue::new(body, &go).unwrap();
-    let approximated = ko::mass_properties(&brep, &go).unwrap().area;
-    let input = Value::Brep(Arc::new(brep));
-
-    let out = nurbs_nodes::run(K::ExactArea, &[&input], &go).unwrap();
-    let [Value::Number(area)] = out.as_slice() else {
+    // Triangle (area 5000) plus the Bezier bulge (area 2040), integrated in closed form.
+    let [Value::Number(area)] = [measured(K::ExactArea, &brep)] else {
         panic!("expected a number")
     };
-    assert_eq!(
-        *area, approximated,
-        "a free-form trim must keep the measured area"
-    );
-    assert!(nurbs_nodes::run(K::ExactCentroid, &[&input], &go).is_err());
+    assert!(rel(area, 7040.) < 1e-8, "{area}");
+    let [Value::Point(center)] = [measured(K::ExactCentroid, &brep)] else {
+        panic!("expected a point")
+    };
+    let moment = [
+        5000. * 200. / 3. + 180_000. + 45_600. + 432_000. / 140.,
+        5000. * 100. / 3. + 102_000.,
+    ];
+    assert!(rel(center[0], moment[0] / 7040.) < 1e-8, "{center:?}");
+    assert!(rel(center[1], moment[1] / 7040.) < 1e-8, "{center:?}");
+    assert!(center[2].abs() < 1e-8, "{center:?}");
 }
 
 #[test]
@@ -664,17 +679,12 @@ fn large_scale_near_line_free_form_is_not_certified_as_straight() {
         "a bowed free-form edge at body scale must not be certified as straight"
     );
     let brep = kb::BrepValue::new(body, &go).unwrap();
-    let approximated = ko::mass_properties(&brep, &go).unwrap().area;
-    let input = Value::Brep(Arc::new(brep));
-
-    let out = nurbs_nodes::run(K::ExactArea, &[&input], &go).unwrap();
-    let [Value::Number(area)] = out.as_slice() else {
+    // The bow adds bow * extent / 2 to the triangle; a straightened edge would lose it.
+    let [Value::Number(area)] = [measured(K::ExactArea, &brep)] else {
         panic!("expected a number")
     };
-    assert_eq!(
-        *area, approximated,
-        "the near-line trim must keep the measured area"
-    );
+    let expected = extent * extent / 2.0 + bow * extent / 2.0;
+    assert!((area - expected).abs() < 100.0, "{area} != {expected}");
 }
 
 #[test]
@@ -1043,4 +1053,168 @@ fn closed_native_shells_never_report_an_area_centroid_when_preview_welds_them() 
     let input = Value::Brep(Arc::new(brep));
     let error = nurbs_nodes::run(K::ExactCentroid, &[&input], &go).unwrap_err();
     assert!(error.contains("体積重心"), "{error}");
+}
+
+// Trimmed-face quadrature against closed forms. Every value goes through the kernel's own
+// faces and edge curves, and the nodes must report it as exact.
+fn measured(kind: K, b: &kb::BrepValue) -> Value {
+    let input = Value::Brep(Arc::new(b.clone()));
+    let out = nurbs_nodes::run(kind, &[&input], &go).unwrap().remove(0);
+    assert_eq!(ko::measurement_note(&out), None, "{kind:?} is approximate");
+    out
+}
+
+fn check_solid(name: &str, b: &kb::BrepValue, area: f64, volume: f64) {
+    let exact = b.body().quadrature_mass(&go);
+    let exact = exact.unwrap_or_else(|why| panic!("{name}: {why}"));
+    let [Value::Number(a), Value::Number(v)] =
+        [measured(K::ExactArea, b), measured(K::ExactVolume, b)]
+    else {
+        panic!("{name}: expected numbers")
+    };
+    println!(
+        "{name}: area {:.2e} volume {:.2e} deviation {:.2e}",
+        rel(a, area),
+        rel(v, volume),
+        exact.deviation
+    );
+    assert!(rel(a, area) <= 1e-8, "{name}: area {a} != {area}");
+    assert!(rel(v, volume) <= 1e-8, "{name}: volume {v} != {volume}");
+}
+
+#[test]
+fn quadrature_sphere_cylinder_torus_and_cone() {
+    let s = kb::sphere([0.; 3], 5., &go).unwrap();
+    check_solid("sphere", &s, 100. * PI, 500. / 3. * PI);
+    let c = kb::cylinder([1., 2., 3.], [0., 0., 1.], 10., 20., &go).unwrap();
+    check_solid("cylinder", &c, 600. * PI, 2000. * PI);
+    let t = kb::torus(10., 3., &go).unwrap();
+    check_solid("torus", &t, 1184.352528130723, 1776.5287921960846);
+
+    use solidcraft_geom::{Loop2, Plane, Region2, Vec2};
+    let profile = Region2 {
+        outer: Loop2::polygon(&[
+            Vec2::ZERO,
+            Vec2::new(5., 0.),
+            Vec2::new(2., 7.),
+            Vec2::new(0., 7.),
+        ]),
+        holes: vec![],
+    };
+    let body = solidcraft_kernel::revolve(
+        &Plane::XZ,
+        &[profile],
+        Vec2::ZERO,
+        Vec2::Y,
+        std::f64::consts::TAU,
+    )
+    .unwrap()
+    .remove(0);
+    let frustum = kb::BrepValue::new(body, &go).unwrap();
+    let slant = 58_f64.sqrt();
+    check_solid(
+        "cone frustum",
+        &frustum,
+        PI * (7. * slant + 29.),
+        PI * 7. * 39. / 3.,
+    );
+}
+
+#[test]
+fn quadrature_sphere_cap_and_hemisphere_centroid() {
+    use solidcraft_geom::{Plane, Vec3};
+    let sphere = kb::sphere([0.; 3], 5., &go).unwrap();
+    for h in [2., 5.] {
+        let plane = Plane::from_normal(Vec3::new(0., 0., 5. - h), Vec3::Z).unwrap();
+        let cap = solidcraft_kernel::split_by_plane(sphere.body(), &plane)
+            .unwrap()
+            .into_iter()
+            .map(|b| kb::BrepValue::new(b, &go).unwrap())
+            .find(|b| ko::mass_properties(b, &go).unwrap().centroid[2] > 5. - h)
+            .expect("the part above the plane");
+        let a = (25. - (5. - h) * (5. - h)).sqrt();
+        check_solid(
+            "cap",
+            &cap,
+            2. * PI * 5. * h + PI * a * a,
+            PI * h * h * (15. - h) / 3.,
+        );
+        if h == 5. {
+            let Value::Point(c) = measured(K::ExactCentroid, &cap) else {
+                panic!("expected a point")
+            };
+            assert!((c[2] / (3. * 5. / 8.) - 1.).abs() <= 1e-8, "{c:?}");
+            assert!(c[0].abs() <= 1e-8 && c[1].abs() <= 1e-8, "{c:?}");
+        }
+    }
+}
+
+#[test]
+fn quadrature_box_with_a_cylindrical_through_hole() {
+    let block = kb::box_solid(20., 20., 10., &go).unwrap();
+    let drill = kb::cylinder([0., 0., -5.], [0., 0., 1.], 3., 20., &go).unwrap();
+    let holed = kb::boolean(&block, &drill, kb::Bool::Difference, &go).unwrap();
+    check_solid(
+        "box with hole",
+        &holed,
+        2. * (400. - 9. * PI) + 800. + 60. * PI,
+        4000. - 90. * PI,
+    );
+}
+
+// The reference values come from an independent smooth 60-point Gauss-Legendre integral.
+#[test]
+fn quadrature_cylinder_with_a_round_hole_through_its_side() {
+    let body = kb::cylinder([0.; 3], [0., 0., 1.], 10., 20., &go).unwrap();
+    let drill = kb::cylinder([-15., 0., 10.], [1., 0., 0.], 3., 30., &go).unwrap();
+    let holed = kb::boolean(&body, &drill, kb::Bool::Difference, &go).unwrap();
+    check_solid(
+        "cylinder with side hole",
+        &holed,
+        600. * PI - 57.20737662918592 + 368.3600315815798,
+        2000. * PI - 559.0512870121996,
+    );
+}
+
+#[test]
+fn quadrature_keeps_accuracy_far_from_the_origin_and_at_other_scales() {
+    // Far from the origin, but the whole shape (not only its centre) must stay inside the
+    // kernel's ±1e6 mm coordinate envelope, which every tessellated vertex is checked against.
+    let far = kb::sphere([1e6 - 10., 10. - 1e6, 1e6 - 10.], 5., &go).unwrap();
+    check_solid("far sphere", &far, 100. * PI, 500. / 3. * PI);
+    for r in [1e-2, 1e4] {
+        let s = kb::sphere([0.; 3], r, &go).unwrap();
+        check_solid(
+            "scaled sphere",
+            &s,
+            4. * PI * r * r,
+            4. / 3. * PI * r * r * r,
+        );
+    }
+}
+
+#[test]
+fn quadrature_refuses_instead_of_guessing_when_cancelled() {
+    let s = kb::sphere([0.; 3], 5., &go).unwrap();
+    assert!(s.body().quadrature_mass(&|| true).is_err());
+}
+
+#[test]
+fn quadrature_leader_ignores_a_tiny_backtracking_chord() {
+    let points = vec![
+        [0., 0., 0.],
+        [1., 0., 0.],
+        [1. - 1e-4, 0., 0.],
+        [2., 0., 0.],
+    ];
+    let (range, _, leader) =
+        solidcraft_geom::green_mass::polyline_leader(points).expect("a leader");
+    assert_eq!(range, [0., 3.]);
+    for t in [0.5, 1.5, 1.999, 2.5] {
+        let [_, _, along, _] = leader(t).expect("a guide point");
+        assert!(
+            along[0] > 0.999,
+            "t {t}: guide tangent {along:?} turns back"
+        );
+    }
 }

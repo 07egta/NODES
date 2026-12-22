@@ -159,6 +159,7 @@ mod thread_display_tests;
 mod thread_tests;
 mod topo;
 mod touching_walls;
+mod trim_mass;
 mod tspline;
 #[cfg(test)]
 mod untouched_faces_tests;
@@ -198,7 +199,7 @@ pub use iges_out::iges_export_bodies;
 pub use lip::{raise_band, rim_band};
 pub use loft_blend::loft_blend;
 pub use matchsurf::{match_surface, seam_continuity};
-pub use measure::{BodyMeasure, MassMeasure, measure, measure_mass, measure_volume};
+pub use measure::{BodyMeasure, MassMeasure, certified_volume, measure, measure_mass, measure_volume};
 pub use mesh_convert::convert_prismatic_mesh;
 pub use meshbody::{MAX_TRIANGLES, mesh_body};
 pub use native::from_portable_brep;
@@ -249,6 +250,7 @@ pub use sweep_path::{RailFit, SweepControl, SweepOrientation, sweep_path, sweep_
 pub use tensor_match::{TensorMatchOptions, TensorMatchReport, TensorMatchSide, match_tensor_surface};
 pub use topo::{CylinderFace, cylinder_end_at, cylinder_face, cylinder_face_at};
 pub use topo::{TopoCounts, merged_topology, seam_flags};
+pub use trim_mass::QuadratureMass;
 pub use tspline::tspline_sheet;
 pub use whole_face::{WholeFace, cut_takes_only_the_face, cut_tool, face_prism, matching_face};
 

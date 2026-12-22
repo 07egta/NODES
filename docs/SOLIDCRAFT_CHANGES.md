@@ -118,6 +118,7 @@ UI・描画系（egui 0.36 / wgpu。NODES は egui 0.33 なので一切取り込
 | 日付 | ファイル | 変更 | 理由 |
 |---|---|---|---|
 | 2026-11-29 | `crates/sc-kernel/src/tess/uv.rs` | 平面投影の3D残差判定、上限付き探索候補選別、回帰テスト | 許容誤差を超える境界点の拒否と曲面探索の改善。詳細は [移植記録](development/NVIDIA_KERNEL_OMEGA10.md) |
+| 2026-12-22 | `crates/sc-geom/src/green_mass.rs`, `crates/sc-kernel/src/trim_mass.rs`, `crates/sc-kernel/src/measure.rs`（`certified_volume` を公開） | トリム面の境界積分による表面積・体積・重心を追加 | 分割メッシュを使わず測定ノードの値を求める（#407） |
 
 ## 2026-12-12 曲線のノット削減
 

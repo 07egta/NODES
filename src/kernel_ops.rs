@@ -1588,25 +1588,6 @@ pub struct MassProperties {
     pub centroid: P3,
 }
 
-/// Surface area for the ExactArea node: planar faces whose borders are read as straight lines
-/// and circular arcs under a machine-scale bound derived from the body size and face plane
-/// origin are summed analytically, as are cylinder patches whose control net proves a straight
-/// axial extrusion of one circular arc and whose trims unroll to straight lines. Any other body
-/// keeps the existing tessellated measurement.
-/// Centroid and volume continue to use [`mass_properties`] unchanged.
-pub fn exact_area(b: &BrepValue, stop: Stop) -> R<f64> {
-    stopped(stop)?;
-    if !b.body().is_mesh()
-        && let Some(area) = b.body().certified_area(stop)
-    {
-        stopped(stop)?;
-        if area.is_finite() && area >= 0.0 {
-            return Ok(area);
-        }
-    }
-    Ok(mass_properties(b, stop)?.area)
-}
-
 /// Mass properties of an exact body (`sk::measure_mass`, divergence theorem over a fine
 /// tessellation). The volume and centroid are meaningful for closed bodies only.
 pub fn mass_properties(b: &BrepValue, stop: Stop) -> R<MassProperties> {
@@ -1689,7 +1670,10 @@ pub fn stitch_surfaces(a: &BrepValue, b: &BrepValue, tolerance: f64, stop: Stop)
 }
 
 mod heal_workflow;
+mod measure_nodes;
 pub use heal_workflow::{HealReport, HealState, preview_brep_heal};
+pub use measure_nodes::{exact_area, exact_centroid, exact_volume, measurement_note};
+pub(crate) use measure_nodes::{polyhedron, quadrature};
 
 /// Run the same conservative, non-mutating repair used by the report node.
 pub fn heal_brep(b: &BrepValue, tolerance: f64, stop: Stop) -> R<BrepValue> {
