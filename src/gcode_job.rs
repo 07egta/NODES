@@ -2149,7 +2149,9 @@ pub fn subdivide(
 pub const SPLIT_MAX_LEN_RANGE: (f64, f64) = (1.0, 1000.0);
 pub const SPLIT_CORNER_RANGE_DEG: (f64, f64) = (0.0, 179.0);
 pub const NONPLANAR_MODE_MAX: u8 = 3;
-pub const NONPLANAR_AMPLITUDE_RANGE_MM: (f64, f64) = (0.0, 20.0);
+/// Negative amplitudes invert the wave, which mode 3 cannot reproduce by a
+/// phase shift, so the whole -20..20 range stays valid for saved graphs.
+pub const NONPLANAR_AMPLITUDE_RANGE_MM: (f64, f64) = (-20.0, 20.0);
 pub const NONPLANAR_WAVELENGTH_RANGE_MM: (f64, f64) = (1.0, 1000.0);
 pub const NONPLANAR_PHASE_RANGE_DEG: (f64, f64) = (-360.0, 360.0);
 pub const NONPLANAR_LAYER_MAX: u32 = 3000;
@@ -3375,14 +3377,14 @@ mod tests {
         for mode in [NONPLANAR_MODE_MAX + 1, u8::MAX] {
             cases.push((Nonplanar { mode, ..base }, "モード", "0〜3"));
         }
-        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.1, 20.5] {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -20.1, 20.5] {
             cases.push((
                 Nonplanar {
                     amplitude: bad,
                     ..base
                 },
                 "振幅",
-                "0〜20",
+                "-20〜20",
             ));
         }
         for bad in [
@@ -3452,7 +3454,7 @@ mod tests {
         let valid = [
             Nonplanar {
                 mode: 0,
-                amplitude: 0.0,
+                amplitude: -20.0,
                 wavelength: 1.0,
                 phase_deg: -360.0,
                 start_layer: 0,

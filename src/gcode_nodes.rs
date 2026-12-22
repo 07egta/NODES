@@ -76,6 +76,18 @@ const MAX_BUCKET_ENTRIES: usize = 8_000_000;
 /// Prefix of the non-fatal note for dropped tiny cross-section loops. The contour,
 /// spiral and safety nodes keep notes with this prefix when they replace `job.notes`.
 const TINY_LOOP_NOTE_PREFIX: &str = "最小面積";
+/// Mode input label derived from the mode maximum, so the shown range and the
+/// validation constant cannot drift apart. Out-of-table maximums fall back to a
+/// plain label instead of claiming a wrong range.
+const fn mode_label(max: u8) -> &'static str {
+    match max {
+        0 => "モード（0）",
+        1 => "モード（0〜1）",
+        2 => "モード（0〜2）",
+        3 => "モード（0〜3）",
+        _ => "モード",
+    }
+}
 const JOB: InputSpec = g("job", "Gコード", D::Gcode);
 
 macro_rules! spec {
@@ -381,7 +393,13 @@ pub fn spec(kind: K) -> &'static NodeSpec {
             Gcode,
             [
                 JOB,
-                i("mode", "モード（0〜3）", 0., 0., NONPLANAR_MODE_MAX as f64),
+                i(
+                    "mode",
+                    mode_label(NONPLANAR_MODE_MAX),
+                    0.,
+                    0.,
+                    NONPLANAR_MODE_MAX as f64
+                ),
                 n(
                     "amplitude",
                     "振幅 (mm)",
@@ -429,7 +447,13 @@ pub fn spec(kind: K) -> &'static NodeSpec {
             Gcode,
             [
                 JOB,
-                i("mode", "モード（0〜2）", 0., 0., TEXTURE_MODE_MAX as f64),
+                i(
+                    "mode",
+                    mode_label(TEXTURE_MODE_MAX),
+                    0.,
+                    0.,
+                    TEXTURE_MODE_MAX as f64
+                ),
                 n(
                     "amplitude",
                     "振幅 (mm)",
@@ -1215,6 +1239,23 @@ fn printer(inputs: &[Tree]) -> Result<Tree, String> {
     Ok(Tree::single(Value::Gcode(Arc::new(job))))
 }
 
+/// The tiny cross-section warning comes from 輪切り and must survive the nodes
+/// that rebuild `job.notes`; only non-error notes with the dedicated prefix
+/// count, so stale or unrelated notes are not carried over.
+fn is_tiny_loop_note(note: &Issue) -> bool {
+    !note.error && note.text.starts_with(TINY_LOOP_NOTE_PREFIX)
+}
+
+/// Merge another job's tiny-loop warnings. Identical text is kept once, so a
+/// job that appears on both join inputs is not warned about twice.
+fn merge_tiny_loop_notes(into: &mut Vec<Issue>, job: &GcodeJob) {
+    for note in job.notes.iter().filter(|note| is_tiny_loop_note(note)) {
+        if !into.iter().any(|seen| seen.text == note.text) {
+            into.push(note.clone());
+        }
+    }
+}
+
 fn join(inputs: &[Tree]) -> Result<Tree, String> {
     let a = jobs_of(inputs.first())?;
     let b = jobs_of(inputs.get(1))?;
@@ -1224,13 +1265,17 @@ fn join(inputs: &[Tree]) -> Result<Tree, String> {
         .next()
         .ok_or("A に Gコードがありません。")?;
     let mut job = (**first).clone();
+    let mut tiny_loop_notes = Vec::new();
+    merge_tiny_loop_notes(&mut tiny_loop_notes, first);
     let mut layer_shift = job.layer_count();
     for extra in a.iter().flat_map(|(_, j)| j.iter()).skip(1) {
         append(&mut job, extra, &mut layer_shift);
+        merge_tiny_loop_notes(&mut tiny_loop_notes, extra);
     }
     let mut last_end: Option<Script> = None;
     for extra in b.iter().flat_map(|(_, j)| j.iter()) {
         append(&mut job, extra, &mut layer_shift);
+        merge_tiny_loop_notes(&mut tiny_loop_notes, extra);
         if extra.end.mode != ScriptMode::Auto {
             last_end = Some(extra.end.clone());
         }
@@ -1239,7 +1284,7 @@ fn join(inputs: &[Tree]) -> Result<Tree, String> {
         job.end = end;
     }
     job.slices.clear();
-    job.notes.clear();
+    job.notes = tiny_loop_notes;
     let job = finish(job)?;
     Ok(Tree::single(Value::Gcode(Arc::new(job))))
 }
@@ -2712,6 +2757,27 @@ mod tests {
     }
 
     #[test]
+    fn mode_labels_follow_the_mode_maxima() {
+        for (kind, max) in [
+            (K::GcodeNonplanar, NONPLANAR_MODE_MAX),
+            (K::GcodeTexture, TEXTURE_MODE_MAX),
+        ] {
+            let input = spec(kind)
+                .inputs
+                .iter()
+                .find(|input| input.key == "mode")
+                .unwrap_or_else(|| panic!("missing {kind:?}.mode"));
+            assert_eq!(input.label, mode_label(max));
+            assert_eq!(input.max, f64::from(max));
+            assert!(
+                input.label.contains(&format!("0〜{max}")),
+                "{kind:?}: {}",
+                input.label
+            );
+        }
+    }
+
+    #[test]
     fn transform_nodes_reject_out_of_range_parameters_and_accept_boundaries() {
         // `apply` is called directly here: through a graph, `node_inputs` already
         // refuses numeric values outside the spec ranges (checked against the
@@ -2768,13 +2834,13 @@ mod tests {
             ),
             (
                 K::GcodeNonplanar,
-                nonplanar(0.0, -0.1, 30.0, 0.0, 3.0, 5.0),
-                vec!["振幅", "0〜20"],
+                nonplanar(0.0, -20.1, 30.0, 0.0, 3.0, 5.0),
+                vec!["振幅", "-20〜20"],
             ),
             (
                 K::GcodeNonplanar,
                 nonplanar(0.0, 20.5, 30.0, 0.0, 3.0, 5.0),
-                vec!["振幅", "0〜20"],
+                vec!["振幅", "-20〜20"],
             ),
             (
                 K::GcodeNonplanar,
@@ -2873,6 +2939,13 @@ mod tests {
             ],
         );
         assert!(eval(&g, id).is_ok());
+        // Negative amplitudes stay valid: they invert the wave, and mode 3
+        // cannot be reproduced by a phase shift. Both the lower boundary and a
+        // small negative value pass the node input range check.
+        for amplitude in [-20.0, -0.1] {
+            set_params(&mut g, id, &[("amplitude", amplitude)]);
+            assert!(eval(&g, id).is_ok(), "{amplitude}");
+        }
         let (mut g, id) = graph_with_job_node(K::GcodeTexture);
         set_params(
             &mut g,
@@ -3001,5 +3074,50 @@ mod tests {
             "{:?}",
             checked.notes
         );
+    }
+
+    #[test]
+    fn join_keeps_the_tiny_loop_warning_without_duplicates_or_other_notes() {
+        // Slice a 20 mm box plus a 0.8 mm box: the tiny loop is dropped and 輪切り
+        // leaves one non-fatal warning.
+        let job = GcodeJob::new(Printer::from_preset(Preset::BambuA1MiniCorner));
+        let mixed = combined_boxes(20.0, 0.8, 2.0);
+        let tree = Tree::single(Value::Mesh(Arc::new(mixed.clone())));
+        let inputs = [
+            tree,
+            Tree::single(Value::Gcode(Arc::new(job))),
+            Tree::single(Value::Number(1.0)),
+            Tree::single(Value::Number(0.0)),
+        ];
+        let sliced_tree = slice(&inputs, &never).unwrap();
+        let Some(Value::Gcode(sliced)) = sliced_tree.branches.values().flatten().next() else {
+            panic!("no sliced job");
+        };
+        let mut sliced = (**sliced).clone();
+        let warning = sliced
+            .notes
+            .iter()
+            .find(|note| is_tiny_loop_note(note))
+            .expect("the slice should warn about the tiny loop")
+            .clone();
+        assert!(!warning.error);
+        assert!(
+            warning.text.contains("最小面積 1.0 mm²"),
+            "{}",
+            warning.text
+        );
+        // An unrelated non-fatal note must not be carried through join.
+        sliced.notes.push(Issue {
+            error: false,
+            text: "関係のない注意".into(),
+        });
+        let a = Tree::single(Value::Gcode(Arc::new(sliced)));
+
+        // The same job on both inputs still yields exactly one warning.
+        let joined = join(&[a.clone(), a]).unwrap();
+        let Some(Value::Gcode(joined)) = joined.branches.values().flatten().next() else {
+            panic!("no joined job");
+        };
+        assert_eq!(joined.notes, vec![warning]);
     }
 }
