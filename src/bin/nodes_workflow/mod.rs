@@ -1,5 +1,6 @@
 //! Bounded, offline workflow for an external agent. No model provider, codec,
 //! optimization algorithm or permission system lives here.
+use nodes::cluster;
 use nodes::diagnostics;
 use nodes::engine::Evaluation;
 use nodes::graph_api::{self, Request};
@@ -706,8 +707,11 @@ fn run(args: &[OsString], mode: Mode, report: &mut Report) -> Result<&'static st
         {
             let roots: Vec<_> = diagnostic.root_failures.iter().take(16).map(|failure| {
                 let inputs: Vec<_> = project.graph.node(failure.node.id).into_iter().flat_map(|node| {
-                    node.kind.spec().inputs.iter().filter_map(move |input| {
-                        let default = input.default?;
+                    node.kind.spec().inputs.iter().enumerate().filter_map(move |(index, input)| {
+                        // Report the same resolved default evaluation would use;
+                        // a required input has none, so it is never offered as a
+                        // concrete repair value.
+                        let default = cluster::input_default(&project.graph, node, index, input)?;
                         if node.inputs.contains_key(input.key) { return None; }
                         Some(json!({"key": input.key, "value": node.params.get(input.key).copied().unwrap_or(default),
                             "min": input.min, "max": input.max, "integer": input.integer}))

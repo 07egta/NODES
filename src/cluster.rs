@@ -10,6 +10,12 @@
 //!   input 1 is the state, each run's output becomes the next run's input 1, and the last
 //!   output is returned. Wall-clock limit 10 s (outermost loop only), cancellable, and
 //!   deterministic apart from the time-limit error.
+//! * A loop node whose definition exposes no input is **loadable**: early builds allowed
+//!   creating one, and a definition's last input can be removed after a loop instance was
+//!   saved, so `Graph::validate` accepts it (including a disabled or otherwise unused node).
+//!   The rule is enforced where it matters: `instantiate_loop` refuses to create one, and
+//!   evaluating an active loop fails with a clear "入力 1 が必要" error. Wires or exposed
+//!   targets beyond the definition's declared slots are already rejected by slot validation.
 //! * `.morphpart` files hold one definition plus the definitions it needs (JSON, validated,
 //!   1 MiB cap). Ids are renumbered on import so parts can move between works.
 pub mod boundary;
@@ -662,6 +668,9 @@ fn eval_loop_node(
         return Err("まとめノードが自分自身を含んでいます（循環）。".into());
     }
     if def.inputs.is_empty() {
+        // This is the tolerant rejection point, not `Graph::validate`: files written by
+        // early builds and nodes left unused (or disabled) may reference an empty-input
+        // definition, so loading them must keep working.
         return Err("反復ノードには、回ごとに受け渡す「入力 1」が必要です。".into());
     }
     // Only the outermost loop starts the clock; nested loops reuse its deadline.
@@ -975,14 +984,11 @@ fn check_nodes(nodes: &[Node], defs: &[ClusterDef]) -> Result<(), String> {
             let id = node
                 .cluster
                 .ok_or_else(|| format!("「{}」に部品の定義がありません。", node.name))?;
-            let def = find(defs, id)
+            // An empty-input definition used by a loop is intentionally accepted here:
+            // see the module docs. Rejection belongs to instantiate/evaluate so old
+            // projects (and unused or disabled loops) still load.
+            find(defs, id)
                 .ok_or_else(|| format!("「{}」の部品の定義が見つかりません。", node.name))?;
-            if node.kind == NodeKind::ClusterLoop && def.inputs.is_empty() {
-                return Err(format!(
-                    "「{}」: 反復ノードには、回ごとに受け渡す「入力 1」が必要です。",
-                    node.name
-                ));
-            }
         }
         if node.kind == NodeKind::ClusterLoop {
             loop_count(node).map_err(|e| format!("「{}」: {e}", node.name))?;
@@ -1400,6 +1406,8 @@ pub fn instantiate_loop(
         .ok_or("部品の定義が見つかりません。")?
         .clone();
     if def.inputs.is_empty() {
+        // Creating a new loop needs a state port, but loading an existing one does not
+        // (see the module docs and `eval_loop_node`).
         return Err("反復ノードには、回ごとに受け渡す「入力 1」が必要です。".into());
     }
     let defaults: Vec<_> = (0..def.inputs.len())
