@@ -4,8 +4,9 @@
 use crate::theme;
 use eframe::egui::{self, RichText};
 use nodes::gcode::{self, GcodeReport, GcodeSettings, Preset};
-use nodes::model::Tree;
+use nodes::model::{Mesh, Tree};
 use nodes::printer_presets::{self as table, PrinterSpec};
+use std::{path::Path, sync::Arc};
 
 /// Most matches shown at once in the picker. Narrow the search for more.
 const PICKER_LIMIT: usize = 60;
@@ -15,6 +16,8 @@ pub struct GcodeDialog {
     open: bool,
     settings: GcodeSettings,
     estimate: Option<Result<GcodeReport, String>>,
+    estimated_meshes: Option<Vec<Arc<Mesh>>>,
+    approved_export: Option<(Vec<Arc<Mesh>>, GcodeSettings)>,
     printer_query: String,
 }
 
@@ -88,23 +91,59 @@ fn printer_picker(ui: &mut egui::Ui, settings: &mut GcodeSettings, query: &mut S
         });
 }
 
+fn same_geometry_inputs(approved: &[Arc<Mesh>], trees: &[Tree]) -> bool {
+    // Keep the approved references alive and compare the exact ordered mesh inputs
+    // used by export validation, with no vertex scans or per-frame allocation.
+    approved
+        .iter()
+        .map(Arc::as_ptr)
+        .eq(gcode::geometry_inputs(trees).map(Arc::as_ptr))
+}
+
 impl GcodeDialog {
     pub fn open(&mut self) {
         self.open = true;
-        self.estimate = None;
+        self.clear_estimate();
     }
 
     /// Discard an estimate belonging to the outgoing document, but retain
     /// the user's machine and print settings.
     pub(crate) fn project_changed(&mut self) {
         self.open = false;
+        self.clear_estimate();
+    }
+
+    fn clear_estimate(&mut self) {
         self.estimate = None;
+        self.estimated_meshes = None;
+        self.cancel_export();
+    }
+
+    pub(crate) fn cancel_export(&mut self) {
+        self.approved_export = None;
+    }
+
+    /// Consume the user's approval at the destination picker, before writing.
+    pub(crate) fn export_approved(
+        &mut self,
+        path: &Path,
+        trees: Result<Vec<Tree>, String>,
+    ) -> Result<GcodeReport, String> {
+        let stale =
+            || "形状が変わりました。見積もりを計算し直してから保存してください。".to_owned();
+        let (approved, settings) = self.approved_export.take().ok_or_else(stale)?;
+        let trees = trees?;
+        if !same_geometry_inputs(&approved, &trees) {
+            return Err(stale());
+        }
+        gcode::export(path, &trees, &settings)
     }
 
     pub fn is_open(&self) -> bool {
         self.open
     }
 
+    #[cfg(test)]
     pub fn settings(&self) -> &GcodeSettings {
         &self.settings
     }
@@ -114,6 +153,13 @@ impl GcodeDialog {
     pub fn show(&mut self, ctx: &egui::Context, trees: &Result<Vec<Tree>, String>) -> bool {
         if !self.open {
             return false;
+        }
+        if let Some(previous) = self.estimated_meshes.as_ref()
+            && !trees
+                .as_ref()
+                .is_ok_and(|trees| same_geometry_inputs(previous, trees))
+        {
+            self.clear_estimate();
         }
         let mut open = true;
         let mut save = false;
@@ -253,7 +299,7 @@ impl GcodeDialog {
                 // Do not offer Save on estimates computed with different settings,
                 // including a value committed by losing focus on the Save click.
                 if self.settings != previous_settings {
-                    self.estimate = None;
+                    self.clear_estimate();
                 }
                 ui.add_space(8.0);
                 ui.label(theme::small(
@@ -266,10 +312,12 @@ impl GcodeDialog {
                     .on_hover_text("層数・印刷時間・フィラメント量を計算します（ファイルは書きません）")
                     .clicked()
                 {
+                    self.clear_estimate();
                     self.estimate = Some(match trees {
-                        Ok(trees) => {
-                            gcode::generate(trees, &self.settings).map(|(_, report)| report)
-                        }
+                        Ok(trees) => gcode::generate(trees, &self.settings).map(|(_, report)| {
+                            self.estimated_meshes = Some(gcode::geometry_inputs(trees).cloned().collect());
+                            report
+                        }),
                         Err(error) => Err(error.clone()),
                     });
                 }
@@ -322,7 +370,7 @@ impl GcodeDialog {
 
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    let ready = matches!(self.estimate, Some(Ok(_)));
+                    let ready = self.estimated_meshes.is_some() && matches!(self.estimate, Some(Ok(_)));
                     if ui
                         .add_enabled(
                             ready,
@@ -337,12 +385,18 @@ impl GcodeDialog {
                         save = true;
                     }
                     ui.label(theme::small(if ready {
-                        "設定を変えたら見積もりを計算し直してください。"
+                        "形状や設定を変えたら見積もりを計算し直してください。"
                     } else {
                         "保存不可: 有効な見積もりが必要です。"
                     }));
                 });
             });
+        if save {
+            self.approved_export = self
+                .estimated_meshes
+                .as_ref()
+                .map(|meshes| (meshes.clone(), self.settings.clone()));
+        }
         self.open = open && !save;
         save
     }
@@ -701,6 +755,117 @@ mod tests {
                 )
             })
         }
+    }
+
+    #[test]
+    fn changed_print_geometry_requires_a_new_estimate_before_save() {
+        let mut fixture = Dialog::new(900.0);
+        let estimate = fixture.reach("見積もりを計算");
+        assert!(!fixture.click(estimate));
+        let Some(Ok(old)) = fixture.dialog.estimate.as_ref() else {
+            panic!("original printable geometry did not produce an estimate");
+        };
+        let original_layers = old.layers;
+
+        let mut taller = printable_box();
+        let mut changed = 0;
+        for value in taller.branches.values_mut().flatten() {
+            let Value::Mesh(mesh) = value else {
+                panic!("test source is not a mesh");
+            };
+            for point in &mut Arc::make_mut(mesh).vertices {
+                point[2] *= 2.0;
+            }
+            changed += 1;
+        }
+        assert_eq!(changed, 1);
+        let updated = vec![taller];
+        let (_, new_report) = gcode::generate(&updated, fixture.dialog.settings()).unwrap();
+        assert!(
+            new_report.layers > original_layers,
+            "replacement geometry must change the actual print estimate"
+        );
+        fixture.trees = Ok(updated);
+        let save = fixture.reach("G-code として保存…");
+        assert!(
+            !fixture.click(save),
+            "G-code Save accepted changed geometry under the old estimate"
+        );
+        assert!(fixture.dialog.is_open());
+
+        let estimate = fixture.reach("見積もりを計算");
+        assert!(!fixture.click(estimate));
+        assert_eq!(
+            fixture
+                .dialog
+                .estimate
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .layers,
+            new_report.layers
+        );
+        let save = fixture.reach("G-code として保存…");
+        assert!(fixture.click(save), "a fresh estimate authorizes save");
+
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let scratch = Scratch(std::env::temp_dir().join(format!(
+            "nodes-gcode-approved-source-{}-{nonce}",
+            std::process::id()
+        )));
+        std::fs::create_dir(&scratch.0).unwrap();
+        let path = scratch.0.join("出力.gcode");
+        let sentinel = b"keep existing output";
+        std::fs::write(&path, sentinel).unwrap();
+        let error = fixture
+            .dialog
+            .export_approved(&path, Ok(vec![printable_box()]))
+            .unwrap_err();
+        assert!(error.contains("見積もり"));
+        assert_eq!(std::fs::read(&path).unwrap(), sentinel);
+
+        // Tree clones reuse the same immutable mesh, so reading the selected
+        // output again at the instant the file picker returns remains valid.
+        fixture.dialog.open();
+        let estimate = fixture.reach("見積もりを計算");
+        assert!(!fixture.click(estimate));
+        let save = fixture.reach("G-code として保存…");
+        assert!(fixture.click(save));
+        let receipt = fixture
+            .dialog
+            .export_approved(&path, fixture.trees.clone())
+            .unwrap();
+        assert_eq!(receipt.layers, new_report.layers);
+        assert_ne!(std::fs::read(&path).unwrap(), sentinel);
+        assert!(fixture.dialog.approved_export.is_none());
+
+        // A B-rep preview is also validated, even though slicing still uses
+        // the original raw mesh. Staging cannot ignore that extra geometry.
+        fixture.dialog.open();
+        let estimate = fixture.reach("見積もりを計算");
+        assert!(!fixture.click(estimate));
+        let extra = nodes::kernel_bridge::box_solid(2., 2., 2., &|| false).unwrap();
+        fixture
+            .trees
+            .as_mut()
+            .unwrap()
+            .push(Tree::single(Value::Brep(Arc::new(extra))));
+        let save = fixture.reach("G-code として保存…");
+        assert!(
+            !fixture.click(save),
+            "added B-rep must invalidate the estimate"
+        );
+        assert!(fixture.dialog.is_open());
     }
 
     fn estimate_and_save(height: f32) {

@@ -29,6 +29,7 @@ pub struct AppCommandContext {
 pub enum CommandAction {
     NewProject,
     OpenProject,
+    InspectNativePorts,
     SaveProject,
     SaveProjectAs,
     SaveProjectCopy,
@@ -135,6 +136,13 @@ pub fn commands(context: &AppCommandContext) -> Vec<Command> {
             "open load ひらく よみこみ 読み込み",
             Some("Ctrl+O"),
             CommandAction::OpenProject,
+        ),
+        command(
+            "project.inspect_native_ports",
+            "複数出力の接続を確認（読み取り専用）",
+            "v3 read only inspect ports 複数出力",
+            None,
+            CommandAction::InspectNativePorts,
         ),
         command(
             "project.save",

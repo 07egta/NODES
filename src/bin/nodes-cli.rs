@@ -46,6 +46,7 @@ Usage:
   nodes-cli port-migrate PROJECT.morph TAGGED.morph
   nodes-cli port-inspect TAGGED.morph
   nodes-cli port-evaluate TAGGED.morph
+  nodes-cli port-evaluate-v3 V3.morph NODE_ID:PORT_ID[,NODE_ID:PORT_ID...]
   nodes-cli cad PROJECT.morph REQUEST.json OUTPUT.stl
   nodes-cli files load|create|save|apply|import|export ... (host-scoped workspace)
   nodes-cli validate PROJECT.morph
@@ -82,7 +83,8 @@ Usage:
   nodes-cli --help
 
 Append --timeout-ms MILLISECONDS to evaluate, diagnose, build, apply, export-stl,
-capability-apply, cad, cad-preview, cad-apply, port-evaluate, convert-ghx, manufacturing-check or
+capability-apply, cad, cad-preview, cad-apply, port-evaluate, port-evaluate-v3, convert-ghx,
+manufacturing-check or
 site-analysis to limit cooperative graph evaluation (not file I/O).
 recognize-scan also accepts --timeout-ms to limit cooperative scan processing.
 Commands return one JSON document on stdout, including operational errors.
@@ -95,6 +97,8 @@ diff compares native files without evaluating them; diff-content ignores present
 Legacy evaluation failures also include error.diagnostics; exit code remains 1.
 Port commands use the experimental tagged format; port-evaluate reports each declared
 output, including unconnected ports, with bounded tree previews and endpoint errors.
+port-evaluate-v3 is read-only and supports up to 32 explicit stable endpoint IDs in
+the signed List Item / Number / Reroute subset. V1 and V2 are not opened by this command.
 collab-review reports three-way changes and conflicts; collab-merge requires revision-bound decisions.
 collab-merge writes merged.morph only to a newly created directory; originals stay untouched.
 build and apply evaluate every node before an atomic project save.
@@ -874,7 +878,7 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
         | "step-bore-volume-range" => 1,
         "build" | "export-stl" | "diff" | "diff-content" | "inspect-ghx" | "convert-ghx"
         | "unpack-part" | "vector-add" | "recognize-scan" | "site-analysis" | "port-migrate"
-        | "cad-preview" => 2,
+        | "cad-preview" | "port-evaluate-v3" => 2,
         "migration-ghx" => 2,
         "table-convert" | "table-import" | "table-import-skip-text" | "tree-import" => 2,
         "apply" | "pack-part" | "capability-apply" | "port-edit" | "cad" | "cad-apply"
@@ -896,6 +900,7 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
             | "recognize-scan"
             | "site-analysis"
             | "port-evaluate"
+            | "port-evaluate-v3"
             | "manufacturing-check"
             | "cad-preview"
             | "cad-apply"
@@ -943,6 +948,7 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
         "step-bore-volume-range" => step_bore_volume_range(Path::new(&arguments[0])),
         "port-inspect" => ports::inspect(Path::new(&arguments[0])),
         "port-evaluate" => ports::evaluate(Path::new(&arguments[0]), budget),
+        "port-evaluate-v3" => ports::evaluate_v3(Path::new(&arguments[0]), &arguments[1], budget),
         "port-migrate" => ports::migrate(Path::new(&arguments[0]), Path::new(&arguments[1])),
         "capability-apply" => {
             let destination = Path::new(&arguments[2]);
