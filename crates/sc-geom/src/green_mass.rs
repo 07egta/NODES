@@ -305,8 +305,13 @@ fn project(chart: &Chart<'_>, target: P3, guess: [f64; 2], work: &mut Work<'_>) 
         }
         let candidate = chart.eval(next, work)?;
         let d = len(sub(target, candidate.p));
-        // Once on the surface, stop as soon as rounding stops the improvement.
-        if distance <= 1e-9 * chart.size && d >= distance {
+        // Once on the surface, stop as soon as rounding stops the improvement. The floor is
+        // rounding rather than a caller's tolerance: `SurfaceIntersection::solve` accepts a point
+        // only when it lies within `1e-9 * size` of both surfaces, and a projection that stopped
+        // at that same distance would leave that residual on the threshold, so the solve would
+        // fail at scattered parameters and the trim curve would revert there to the leader chord,
+        // which is orders coarser and not continuous with the solved points.
+        if distance <= 1e-12 * chart.size && d >= distance {
             break;
         }
         uv = next;
@@ -527,6 +532,32 @@ fn panels(chart: &Chart<'_>, piece: &Piece<'_>, work: &mut Work<'_>) -> Result<V
             let on = !chart.cuts(d, x - 1e-9, x + 1e-9).is_empty();
             if on && (a.1[d] - x) * (c.1[d] - x) < 0.0 {
                 cuts.push(b.0);
+            }
+        }
+    }
+    // A trim curve that leaves the region: the projection clamps to the edge, so the path turns a
+    // corner there and retraces the edge, and the integrand is continuous but not smooth across
+    // that parameter. The crossing search above cannot find it, because a clamped sample sits
+    // exactly on the edge instead of beyond it, so the corner is located from the samples here.
+    for w in piece.samples.windows(2) {
+        let [a, b] = w else { continue };
+        for d in 0..2 {
+            let Some([lo, hi]) = chart.bounds[d] else { continue };
+            for x in [lo, hi] {
+                let on_a = a.1[d] == x;
+                if on_a == (b.1[d] == x) {
+                    continue;
+                }
+                let (mut left, mut right) = (a.0, b.0);
+                for _ in 0..60 {
+                    let mid = 0.5 * (left + right);
+                    if (uv_at(chart, piece, mid, work)?.0[d] == x) == on_a {
+                        left = mid;
+                    } else {
+                        right = mid;
+                    }
+                }
+                cuts.push(0.5 * (left + right));
             }
         }
     }
@@ -824,7 +855,7 @@ pub fn integrate(faces: &[Face<'_>], reference: P3, size: f64, options: Options,
     let mut error: f64 = 0.0;
     let mut deviation: f64 = 0.0;
     let mut edges = 0;
-    for face in faces {
+    for face in faces.iter() {
         if stop() {
             return Err(CANCELLED);
         }
@@ -888,7 +919,9 @@ pub type Leader = Box<dyn Fn(f64) -> Option<[P3; 4]>>;
 
 /// The guide along a polyline, parameter `i` at vertex `i`, with its interior breaks. Plane
 /// normals are interpolated between the vertex tangents, so vertices that are only near the
-/// true curve leave no gap. `None` for fewer than two distinct points.
+/// true curve leave no gap. Each vertex tangent averages its adjacent chord directions by chord
+/// length, so a tiny (possibly backward) chord cannot swing it off the curve. `None` for fewer
+/// than two distinct points.
 pub fn polyline_leader(mut points: Vec<P3>) -> Option<([f64; 2], Vec<f64>, Leader)> {
     points.dedup_by(|a, b| len(sub(*a, *b)) <= 1e-9);
     let last = points.len().checked_sub(1).filter(|&n| n > 0)?;
@@ -896,19 +929,23 @@ pub fn polyline_leader(mut points: Vec<P3>) -> Option<([f64; 2], Vec<f64>, Leade
         let l = len(a);
         [a[0] / l, a[1] / l, a[2] / l]
     };
-    let segments: Vec<P3> = points.windows(2).filter_map(|w| Some(unit(sub(*w.get(1)?, *w.first()?)))).collect();
+    let lengths: Vec<f64> = points.windows(2).map(|w| len(sub(w[1], w[0]))).collect();
+    let segments: Vec<P3> = points.windows(2).map(|w| unit(sub(w[1], w[0]))).collect();
     let closed = points.first().zip(points.last()).is_some_and(|(a, b)| len(sub(*a, *b)) <= 1e-9);
     let tangents: Vec<P3> = (0..=last)
         .filter_map(|i| {
             let before = i.checked_sub(1).or_else(|| closed.then(|| last - 1));
             let after = if i < last { Some(i) } else { closed.then_some(0) };
             let mut t = [0.0; 3];
+            let mut weight = 0.0;
             for s in [before, after].into_iter().flatten() {
+                let w = lengths[s];
                 for (t, x) in t.iter_mut().zip(segments.get(s)?) {
-                    *t += x;
+                    *t += x * w;
                 }
+                weight += w;
             }
-            (len(t) > 1e-6).then(|| unit(t))
+            (weight > 0.0 && len(t) > 1e-6 * weight).then(|| unit(t))
         })
         .collect();
     if tangents.len() != points.len() {
@@ -929,6 +966,11 @@ pub fn polyline_leader(mut points: Vec<P3>) -> Option<([f64; 2], Vec<f64>, Leade
 }
 
 type LeaderRef<'a> = &'a dyn Fn(f64) -> Option<[P3; 4]>;
+
+/// How far a stored leader may lie from the true intersection of its two surfaces and still be
+/// taken for an approximation of it: a boolean's polyline chords and a healed arc both sag by
+/// thousandths of the body size, while the solved point it leads to is exact to rounding.
+const LEADER_NEAR: f64 = 1e-2;
 
 /// The intersection of two surfaces near a leader curve: each point is solved on both surfaces
 /// in the leader's plane, so the trim is exact rather than the leader's chord.
@@ -955,6 +997,94 @@ impl<'a> SurfaceIntersection<'a> {
         let charts = [Chart::new(surfaces[0], size, &mut work)?, Chart::new(surfaces[1], size, &mut work)?];
         Ok(Self { charts, range, breaks, leader, size, last: std::cell::Cell::new(None) })
     }
+
+    /// Solve for the point near `start` on both surfaces and in the plane through `start`
+    /// normal to `along`, from `warm` or from a search of the whole surfaces. The answer is
+    /// accepted only when the point's residual distance to both surfaces and to that plane is
+    /// at rounding level, and only when it stays near `start`.
+    fn solve(&self, start: P3, along: P3, warm: Option<[[f64; 2]; 2]>, work: &mut Work<'_>) -> Option<([[f64; 2]; 2], [[f64; 3]; 2], P3)> {
+        let al = len(along);
+        let mut guesses = match warm {
+            Some(g) => g,
+            None => [locate(&self.charts[0], start, work).ok()?, locate(&self.charts[1], start, work).ok()?],
+        };
+        let mut p = start;
+        let mut normals = [[0.0; 3]; 2];
+        let mut best: Option<(f64, [[f64; 2]; 2], [[f64; 3]; 2], P3)> = None;
+        for iteration in 0..40 {
+            let mut gap = [0.0; 2];
+            for i in 0..2 {
+                let (mut uv, distance, mut jet) = project(&self.charts[i], p, guesses[i], work).ok()?;
+                // A stale start may lead elsewhere on the surface.
+                if iteration == 0 && distance > 0.01 * self.size {
+                    let seed = locate(&self.charts[i], p, work).ok()?;
+                    (uv, _, jet) = project(&self.charts[i], p, seed, work).ok()?;
+                }
+                guesses[i] = uv;
+                let n = cross(jet.du, jet.dv);
+                let l = len(n);
+                if !(l > 0.0) {
+                    return None;
+                }
+                normals[i] = [n[0] / l, n[1] / l, n[2] / l];
+                gap[i] = dot(normals[i], sub(jet.p, p));
+            }
+            // Convergence is the residual itself: the distance from `p` to both surfaces and to
+            // the plane, so a step that stopped shrinking cannot pass as solved.
+            let rhs = [gap[0], gap[1], dot(along, sub(start, p))];
+            let residual = rhs[0].abs().max(rhs[1].abs()).max((rhs[2] / al).abs());
+            if !(residual > 0.0) || best.is_none_or(|b| residual < b.0) {
+                best = Some((residual, guesses, normals, p));
+            }
+            if residual <= 1e-11 * self.size {
+                break;
+            }
+            // Solve [n0; n1; along] delta = rhs by Cramer's rule.
+            let c = [cross(normals[1], along), cross(along, normals[0]), cross(normals[0], normals[1])];
+            let det = dot(normals[0], c[0]);
+            if !(det.abs() > 1e-9 * al) {
+                return None;
+            }
+            let delta: P3 = std::array::from_fn(|k| (rhs[0] * c[0][k] + rhs[1] * c[1][k] + rhs[2] * c[2][k]) / det);
+            p = std::array::from_fn(|k| p[k] + delta[k]);
+            if !finite(p) {
+                break;
+            }
+        }
+        let (residual, guesses, normals, p) = best?;
+        // Rounding itself limits the residual when the coordinates are large; what is left is
+        // still orders finer than the stored curve the leader came from.
+        if !(residual <= 1e-9 * self.size) || len(sub(p, start)) > LEADER_NEAR * self.size {
+            return None;
+        }
+        Some((guesses, normals, p))
+    }
+
+    /// Whether this edge really is the intersection of its two surfaces: solved at nine
+    /// parameters, with every point close to the stored curve and the surfaces meeting at a
+    /// clear angle. A seam, where both sides are the same surface, has no such direction and is
+    /// refused, so the stored curve stays the answer there.
+    pub fn sound(&self) -> bool {
+        let [a, b] = self.range;
+        let never = || false;
+        let mut work = Work { evaluations: 0, limit: 200_000, stop: &never };
+        for k in 0..=8 {
+            let t = a + (b - a) * f64::from(k) / 8.0;
+            let Some([start, _, along, _]) = (self.leader)(t) else {
+                return false;
+            };
+            let Some((_, normals, p)) = self.solve(start, along, None, &mut work) else {
+                return false;
+            };
+            if !(len(cross(normals[0], normals[1])) > 0.2) {
+                return false;
+            }
+            if len(sub(p, start)) > LEADER_NEAR * self.size {
+                return false;
+            }
+        }
+        true
+    }
 }
 
 impl TrimCurve for SurfaceIntersection<'_> {
@@ -966,57 +1096,39 @@ impl TrimCurve for SurfaceIntersection<'_> {
     }
     fn jet(&self, t: f64) -> Option<(P3, P3)> {
         let [start, step_along, along, bend] = (self.leader)(t)?;
-        let never = || false;
-        let mut work = Work { evaluations: 0, limit: 100_000, stop: &never };
-        let mut guesses = match self.last.get() {
-            Some(g) => g,
-            None => [locate(&self.charts[0], start, &mut work).ok()?, locate(&self.charts[1], start, &mut work).ok()?],
-        };
-        let mut p = start;
-        let mut last = f64::INFINITY;
-        let mut normals = [[0.0; 3]; 2];
-        for iteration in 0..30 {
-            let mut gap = [0.0; 2];
-            for i in 0..2 {
-                let (mut uv, distance, mut jet) = project(&self.charts[i], p, guesses[i], &mut work).ok()?;
-                // A stale start may lead elsewhere on the surface.
-                if iteration == 0 && distance > 0.01 * self.size {
-                    let seed = locate(&self.charts[i], p, &mut work).ok()?;
-                    (uv, _, jet) = project(&self.charts[i], p, seed, &mut work).ok()?;
-                }
-                guesses[i] = uv;
-                let n = cross(jet.du, jet.dv);
-                let l = len(n);
-                if !(l > 0.0) {
-                    return None;
-                }
-                normals[i] = [n[0] / l, n[1] / l, n[2] / l];
-                gap[i] = dot(normals[i], sub(jet.p, p));
-            }
-            // Solve [n0; n1; along] delta = [gap0, gap1, plane offset] by Cramer's rule.
-            let rhs = [gap[0], gap[1], dot(along, sub(start, p))];
-            let c = [cross(normals[1], along), cross(along, normals[0]), cross(normals[0], normals[1])];
-            let det = dot(normals[0], c[0]);
-            if !(det.abs() > 1e-9 * len(along)) {
-                return None;
-            }
-            let delta: P3 = std::array::from_fn(|k| (rhs[0] * c[0][k] + rhs[1] * c[1][k] + rhs[2] * c[2][k]) / det);
-            let step = len(delta);
-            if step >= last && step <= 1e-9 * self.size {
-                break;
-            }
-            p = std::array::from_fn(|k| p[k] + delta[k]);
-            last = step;
-            if step <= 4.0 * f64::EPSILON * self.size {
-                break;
-            }
-        }
-        if !(last <= 1e-8 * self.size) {
+        let al = len(along);
+        if !(al > 0.0) {
             return None;
         }
+        let never = || false;
+        let mut work = Work { evaluations: 0, limit: 100_000, stop: &never };
+        // The last parameters found are only a starting point: a stale one can lead to another
+        // part of the intersection, so a failure falls back to a search of the whole surface.
+        let mut solved = None;
+        for warm in [self.last.get(), None] {
+            if let Some(found) = self.solve(start, along, warm, &mut work) {
+                solved = Some(found);
+                break;
+            }
+        }
+        let Some((guesses, normals, p)) = solved else {
+            // The two surfaces do not determine this point; the stored curve is the answer.
+            return Some((start, step_along));
+        };
         self.last.set(Some(guesses));
         let d = cross(normals[0], normals[1]);
-        let speed = (dot(along, step_along) - dot(sub(p, start), bend)) / dot(d, along);
+        let dl = len(d);
+        let den = dot(d, along);
+        // A seam, or two surfaces that touch at a shallow angle, leaves no intersection
+        // direction: dividing by it would turn rounding into a huge tangent, so the stored
+        // curve stays the answer.
+        if !(dl > 0.2) || !(den.abs() > 1e-3 * dl * al) {
+            return Some((start, step_along));
+        }
+        let speed = (dot(along, step_along) - dot(sub(p, start), bend)) / den;
+        if !speed.is_finite() {
+            return Some((start, step_along));
+        }
         Some((p, [d[0] * speed, d[1] * speed, d[2] * speed]))
     }
 }

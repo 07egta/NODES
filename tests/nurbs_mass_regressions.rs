@@ -1178,7 +1178,9 @@ fn quadrature_cylinder_with_a_round_hole_through_its_side() {
 
 #[test]
 fn quadrature_keeps_accuracy_far_from_the_origin_and_at_other_scales() {
-    let far = kb::sphere([1e6, -1e6, 1e6], 5., &go).unwrap();
+    // Far from the origin, but the whole shape (not only its centre) must stay inside the
+    // kernel's ±1e6 mm coordinate envelope, which every tessellated vertex is checked against.
+    let far = kb::sphere([1e6 - 10., 10. - 1e6, 1e6 - 10.], 5., &go).unwrap();
     check_solid("far sphere", &far, 100. * PI, 500. / 3. * PI);
     for r in [1e-2, 1e4] {
         let s = kb::sphere([0.; 3], r, &go).unwrap();
@@ -1195,4 +1197,24 @@ fn quadrature_keeps_accuracy_far_from_the_origin_and_at_other_scales() {
 fn quadrature_refuses_instead_of_guessing_when_cancelled() {
     let s = kb::sphere([0.; 3], 5., &go).unwrap();
     assert!(s.body().quadrature_mass(&|| true).is_err());
+}
+
+#[test]
+fn quadrature_leader_ignores_a_tiny_backtracking_chord() {
+    let points = vec![
+        [0., 0., 0.],
+        [1., 0., 0.],
+        [1. - 1e-4, 0., 0.],
+        [2., 0., 0.],
+    ];
+    let (range, _, leader) =
+        solidcraft_geom::green_mass::polyline_leader(points).expect("a leader");
+    assert_eq!(range, [0., 3.]);
+    for t in [0.5, 1.5, 1.999, 2.5] {
+        let [_, _, along, _] = leader(t).expect("a guide point");
+        assert!(
+            along[0] > 0.999,
+            "t {t}: guide tangent {along:?} turns back"
+        );
+    }
 }
