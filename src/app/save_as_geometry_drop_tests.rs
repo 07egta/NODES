@@ -238,7 +238,9 @@ fn same_frame_save_as_shortcut_and_geometry_drop_does_not_edit_the_document() {
         app.file_picker.as_ref().map(|picker| picker.task),
         Some(FileTask::Save)
     ));
-    assert!(app.departure_modal_active() && ctx.wants_keyboard_input());
+    // Save As is created after file_dialog() has already run for this update,
+    // so only its departure ownership is visible in this same frame.
+    assert!(app.departure_modal_active());
     assert_eq!(app.file_path.as_deref(), Some(source.as_path()));
     assert_eq!(std::fs::read(&source).unwrap(), source_bytes);
     assert_eq!(std::fs::read(&mesh).unwrap(), mesh_bytes);
@@ -253,6 +255,10 @@ fn same_frame_save_as_shortcut_and_geometry_drop_does_not_edit_the_document() {
         assert!(app.dirty && app.history.can_undo());
         panic!("geometry drop edited the document behind a same-frame Save As shortcut");
     }
+    // The picker first draws on the following frame, when its filename field
+    // takes keyboard focus. The blocked drop must not return with that frame.
+    draw(&mut app, vec![], none, false);
+    assert!(app.departure_modal_active() && ctx.wants_keyboard_input());
     assert_eq!(app.canvas.selected, selection);
     assert!(!app.dirty && !app.history.can_undo());
 }
