@@ -415,7 +415,18 @@ fn bspline_curve(cx: &Ctx, e: &Entity) -> R<CurveGeo> {
     let bsp = mt::BSplineCurve::try_new(kv, ctrl).map_err(|e| format!("B-spline: {e}"))?;
     match e.record("RATIONAL_B_SPLINE_CURVE") {
         Some(r) => {
-            let w = weights_list(r.first())?;
+            let mut w = weights_list(r.first())?;
+            // Search for the authored trim endpoints uses the first and
+            // second rational derivatives. Avoid underflow in a tiny
+            // common scale on comparable positive normal weights without
+            // changing the knot vector or trim snap tolerance.
+            let (lo, hi) = w.iter().fold((f64::INFINITY, 0.0_f64), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+            if hi < 1e-100 && lo.is_normal() && lo >= hi / 2.0 {
+                let power = f64::from_bits(hi.to_bits() & 0x7ff0_0000_0000_0000);
+                for weight in &mut w {
+                    *weight /= power;
+                }
+            }
             let n = mt::NurbsCurve::<mt::Vector4>::try_from_bspline_and_weights(bsp, w).map_err(|e| format!("rational B-spline: {e}"))?;
             Ok(CurveGeo::Nurbs(mt::NurbsCurve::new(clamped_curve(n.into_non_rationalized()))))
         }
