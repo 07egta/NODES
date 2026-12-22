@@ -6,6 +6,7 @@
 - Manual desktop saves keep one prior validated version at `.nodes-backups/<original filename>/previous.morph`, beside the destination. Open it normally or copy it to a new path. A broken, unsupported, non-regular or read-only destination is not overwritten by the new manual-save path; choose a new filename instead. Backup failure prevents the replacement.
 - Atomic writers reject read-only and non-regular targets before staging and again before rename. Existing symlink destinations are rejected rather than replaced.
 - Automatic recovery snapshots are isolated per editing session/document, in unique directories beside the old `recovery.morph` location. Old recovery files remain discoverable. Startup lists complete snapshots newest first; corrupt snapshots cannot replace the currently open project.
+- Recovery discovery is bounded (at most 64 newest candidates and 4096 examined directory entries). Startup uses non-strict discovery and keeps the newest candidates with a partial-scan flag when a limit is reached; strict listing returns an error instead of a truncated list.
 - A successful manual save clears only its own recovery slot. Switching documents or dismissing recovery keeps other snapshots. Old or foreign slots are deliberately not removed automatically (another instance may still own one); they can be inspected and manually removed when no longer needed.
 - Loading a saved project or recovering a snapshot no longer automatically resets its saved canvas pan/zoom. New templates and screenshot mode retain fit behavior.
 
