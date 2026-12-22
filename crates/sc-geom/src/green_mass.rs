@@ -21,18 +21,21 @@
 //!
 //! This file depends on nothing but the standard library.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::cell::Cell;
 
-static TRACE_ON: AtomicBool = AtomicBool::new(false);
+thread_local! {
+    static TRACE_ON: Cell<bool> = const { Cell::new(false) };
+}
 
-/// Temporary diagnostics: print every face, level and trim piece of the quadrature.
+/// Temporary diagnostics: print every face, level and trim piece of the quadrature of this
+/// thread.
 pub fn set_trace(on: bool) {
-    TRACE_ON.store(on, Ordering::Relaxed);
+    TRACE_ON.with(|on| on.set(on));
 }
 
 /// Whether [`set_trace`] is on.
 pub fn tracing() -> bool {
-    TRACE_ON.load(Ordering::Relaxed)
+    TRACE_ON.with(Cell::get)
 }
 
 /// A model-space point or vector.
@@ -849,7 +852,7 @@ pub fn integrate(faces: &[Face<'_>], reference: P3, size: f64, options: Options,
     let mut error: f64 = 0.0;
     let mut deviation: f64 = 0.0;
     let mut edges = 0;
-    for face in faces {
+    for (index, face) in faces.iter().enumerate() {
         if stop() {
             return Err(CANCELLED);
         }
@@ -857,7 +860,7 @@ pub fn integrate(faces: &[Face<'_>], reference: P3, size: f64, options: Options,
         let traced = trace_face(&chart, face, &mut edges, &mut work)?;
         if tracing() {
             eprintln!(
-                "[gm] face: bounds {:?} breaks {:?} period {:?} poles ({}, {}) loops {} sign {} size {size:e}",
+                "[gm] face {index}: bounds {:?} breaks {:?} period {:?} poles ({}, {}) loops {} sign {} size {size:e}",
                 chart.bounds,
                 chart.breaks,
                 chart.period,
