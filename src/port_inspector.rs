@@ -1039,18 +1039,27 @@ impl eframe::App for Inspector {
             let mut receiver_page = None;
             let mut detail_requested = None;
             let mut jump_to = None;
+            // Borrow the fields the rows need separately. The closures below both
+            // read the in-flight set and write the selected trace, so capturing
+            // `self` as a whole would conflict with the immutable `&self.rows`
+            // being iterated.
+            let rows = &self.rows;
+            let published = &self.published;
+            let document = self.document.as_deref().ok();
+            let job = self.job.as_ref();
+            let inflight: &[PortRef] = job.map_or(&[], |job| job.requested.as_slice());
+            let trace = &mut self.trace;
             egui::ScrollArea::vertical().show(ui, |ui| {
-                let errors = self
-                    .published
+                let errors = published
                     .iter()
                     .filter(|(endpoint, result)| {
-                        !self.is_pending(**endpoint) && result.state == OutputState::Error
+                        !inflight.contains(*endpoint) && result.state == OutputState::Error
                     })
                     .count();
                 if errors > 0 {
                     ui.collapsing(format!("確認済み出力の問題 ({errors} 件)"), |ui| {
-                        for (endpoint, result) in &self.published {
-                            if !self.is_pending(*endpoint)
+                        for (endpoint, result) in published {
+                            if !inflight.contains(endpoint)
                                 && result.state == OutputState::Error
                                 && ui
                                     .button(format!(
@@ -1065,16 +1074,16 @@ impl eframe::App for Inspector {
                         }
                     });
                 }
-                for row in &self.rows {
+                for row in rows {
                     ui.push_id((row.endpoint.node, row.endpoint.port), |ui| {
                         ui.group(|ui| {
                             let heading = ui.label(RichText::new(row.heading()).strong());
                             if jump_to == Some(row.endpoint) {
                                 heading.scroll_to_me(Some(egui::Align::Center));
                             }
-                            let _ = heading.on_hover_text(if self.is_pending(row.endpoint) {
+                            let _ = heading.on_hover_text(if inflight.contains(&row.endpoint) {
                                 format!("登録型: {} · 状態: 計算中", row.declared_kind.label())
-                            } else if let Some(result) = self.published.get(&row.endpoint) {
+                            } else if let Some(result) = published.get(&row.endpoint) {
                                 result.metadata(row.declared_kind)
                             } else {
                                 format!("登録型: {} · 状態: 未計算", row.declared_kind.label())
@@ -1082,10 +1091,7 @@ impl eframe::App for Inspector {
                             ui.add(egui::Label::new(&row.title).truncate())
                                 .on_hover_ui(|ui| {
                                     ui.label(&row.title);
-                                    if let Some(text) = output_declaration(
-                                        self.document.as_deref().ok(),
-                                        row.endpoint,
-                                    ) {
+                                    if let Some(text) = output_declaration(document, row.endpoint) {
                                         ui.separator();
                                         ui.label(text);
                                     }
@@ -1095,7 +1101,7 @@ impl eframe::App for Inspector {
                                     ui.label("配線なし");
                                     if ui
                                         .add_enabled(
-                                            self.job.is_none(),
+                                            job.is_none(),
                                             egui::Button::new("この出力を計算"),
                                         )
                                         .clicked()
@@ -1122,7 +1128,7 @@ impl eframe::App for Inspector {
                                         let response = ui
                                             .add(
                                                 egui::Button::selectable(
-                                                    self.trace.as_ref() == Some(&r.trace),
+                                                    trace.as_ref() == Some(&r.trace),
                                                     label,
                                                 )
                                                 .truncate(),
@@ -1132,7 +1138,7 @@ impl eframe::App for Inspector {
                                             response.request_focus();
                                         }
                                         if response.clicked() {
-                                            self.trace = Some(r.trace.clone());
+                                            *trace = Some(r.trace.clone());
                                         }
                                     },
                                 );
@@ -1167,10 +1173,10 @@ impl eframe::App for Inspector {
                                 });
                             }
                             let pending =
-                                requested == Some(row.endpoint) || self.is_pending(row.endpoint);
+                                requested == Some(row.endpoint) || inflight.contains(&row.endpoint);
                             if pending {
                                 ui.label("計算中");
-                            } else if let Some(result) = self.published.get(&row.endpoint) {
+                            } else if let Some(result) = published.get(&row.endpoint) {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(RichText::new(&result.headline).strong())
                                         .on_hover_text(result.metadata(row.declared_kind));
