@@ -1069,6 +1069,26 @@ impl Body {
             && self.regularization_protected == other.regularization_protected
     }
 
+    /// Whether the ordinary native display tessellation sees the same immutable inputs.
+    /// Deliberately declines meshes, imported tolerances, splits and placed display copies.
+    /// The caller is still responsible for the tessellation and weld settings, preview
+    /// provenance, validity, and the result's own operation history.
+    #[doc(hidden)]
+    pub fn shares_plain_native_display_source(&self, other: &Body) -> bool {
+        std::sync::Arc::ptr_eq(&self.solid, &other.solid)
+            && self.mesh.is_none()
+            && other.mesh.is_none()
+            && self.boundary_tol.is_none()
+            && other.boundary_tol.is_none()
+            && self.splits.is_none()
+            && other.splits.is_none()
+            && self.display_of.is_none()
+            && other.display_of.is_none()
+            && self.size.is_finite()
+            && self.size > 0.0
+            && self.size.to_bits() == other.size.to_bits()
+    }
+
     /// The very same shape (shared solid or mesh), whatever its colour, paint or face splits.
     pub fn same_shape(&self, other: &Body) -> bool {
         std::sync::Arc::ptr_eq(&self.solid, &other.solid)
