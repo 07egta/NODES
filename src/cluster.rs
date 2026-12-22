@@ -22,6 +22,7 @@ pub mod boundary;
 
 use crate::engine;
 use crate::model::*;
+use crate::persistence::{Project, check_encoded_size};
 use crate::script::MAX_SCRIPT_BYTES;
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
@@ -1171,6 +1172,30 @@ pub fn group_nodes(graph: &mut Graph, ids: &[NodeId], name: &str) -> Result<Node
     result
 }
 
+/// GUI grouping commit: apply the grouping to a whole-project candidate and
+/// publish only when validation and the save-size budget both pass.
+pub fn group_nodes_in_project(
+    project: &mut Project,
+    ids: &[NodeId],
+    name: &str,
+) -> Result<NodeId, String> {
+    let mut candidate = project.clone();
+    let id = group_nodes(&mut candidate.graph, ids, name)?;
+    // Grouping removes the selected nodes, so prune their stale group
+    // memberships before validating or measuring the candidate. Otherwise a
+    // near-limit project can be rejected for bytes that the existing success
+    // path would immediately prune.
+    crate::annotations::prune(&mut candidate.graph);
+    candidate.validate()?;
+    if let Err(error) = check_encoded_size(&candidate) {
+        return Err(format!(
+            "部品にまとめると作品ファイルが上限（8 MB）を超えるためまとめられません。選択を減らすか、大きな値を削除してから再試行してください（{error}）"
+        ));
+    }
+    *project = candidate;
+    Ok(id)
+}
+
 fn group_inner(graph: &mut Graph, ids: &[NodeId], name: &str) -> Result<NodeId, String> {
     let set: BTreeSet<NodeId> = ids.iter().copied().collect();
     if set.is_empty() {
@@ -1595,6 +1620,93 @@ pub fn load_part(path: &Path, graph: &mut Graph) -> Result<u64, String> {
         .read_to_end(&mut bytes)
         .map_err(|e| format!("部品を読み込めませんでした: {e}"))?;
     import_part(graph, &bytes)
+}
+
+#[cfg(test)]
+mod group_size_tests {
+    use super::*;
+
+    fn pad_project_near_limit(project: &mut Project, reserve: usize) {
+        let max_script = crate::script::MAX_SCRIPT_BYTES;
+        let target = crate::persistence::MAX_PROJECT_BYTES.saturating_sub(reserve);
+        let before = serde_json::to_vec_pretty(project).unwrap().len() + 1;
+        assert!(before < target);
+        let count = (target - before).div_ceil(max_script - 1);
+        let mut padding = Vec::with_capacity(count);
+        for _ in 0..count {
+            let id = project.graph.add(NodeKind::Script, [0., -100.]).unwrap();
+            project.graph.node_mut(id).unwrap().script = "x".into();
+            padding.push(id);
+        }
+        let size = serde_json::to_vec_pretty(project).unwrap().len() + 1;
+        let mut needed = target.saturating_sub(size);
+        for id in padding {
+            if needed == 0 {
+                break;
+            }
+            let take = needed.min(max_script - 1);
+            project.graph.node_mut(id).unwrap().script = "x".repeat(take + 1);
+            needed -= take;
+        }
+        assert_eq!(needed, 0);
+        assert_eq!(
+            serde_json::to_vec_pretty(project).unwrap().len() + 1,
+            target
+        );
+    }
+
+    fn grouping_fixture(count: usize, reserve: usize) -> (Project, Vec<NodeId>) {
+        let mut graph = Graph::default();
+        let mut previous = None;
+        let mut selected = Vec::new();
+        let mut payload = "// linked worksheet revision\n".repeat(265);
+        payload.push('1');
+        for index in 0..count {
+            let id = graph.add(NodeKind::Add, [index as f32 * 220., 0.]).unwrap();
+            graph.node_mut(id).unwrap().script = payload.clone();
+            if let Some(previous) = previous {
+                graph.connect(previous, id, "a").unwrap();
+                graph.connect(previous, id, "b").unwrap();
+            }
+            selected.push(id);
+            previous = Some(id);
+        }
+        if reserve == 0 && !selected.is_empty() {
+            crate::annotations::add_group(&mut graph, &selected, "grouped").unwrap();
+        }
+        let mut project = Project::new("group size", graph);
+        if reserve > 0 {
+            pad_project_near_limit(&mut project, reserve);
+        }
+        project.validate().unwrap();
+        let size = crate::persistence::encode_normal_copy(&project)
+            .unwrap()
+            .len();
+        if reserve > 0 {
+            assert!(size < crate::persistence::MAX_PROJECT_BYTES);
+        }
+        (project, selected)
+    }
+
+    #[test]
+    fn grouping_rejected_near_limit_keeps_project_unchanged() {
+        let (mut project, selected) = grouping_fixture(128, 8);
+        let before = project.clone();
+        let error = group_nodes_in_project(&mut project, &selected, "near limit").unwrap_err();
+        assert!(error.contains("8 MB"), "{error}");
+        assert_eq!(project, before);
+    }
+
+    #[test]
+    fn grouping_normal_project_still_succeeds() {
+        let (mut project, selected) = grouping_fixture(12, 0);
+        let id = group_nodes_in_project(&mut project, &selected, "small part").unwrap();
+        assert!(project.graph.node(id).is_some());
+        assert_eq!(project.graph.clusters.len(), 1);
+        assert!(project.graph.groups.is_empty());
+        project.validate().unwrap();
+        assert!(crate::persistence::encode_normal_copy(&project).is_ok());
+    }
 }
 
 #[cfg(test)]
