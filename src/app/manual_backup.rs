@@ -28,6 +28,9 @@ impl NodesApp {
     /// Unlike Save/Save As, this never updates the active path, clears the
     /// dirty flag, advances the autosave clock or deletes a recovery slot.
     pub(super) fn manual_backup_to(&mut self, destination: &Path) -> bool {
+        if self.refuse_pending_open_overwrite(destination) {
+            return false;
+        }
         let protected = self
             .file_path
             .as_deref()
@@ -87,9 +90,9 @@ fn canonical_parent(path: &Path) -> Option<PathBuf> {
     .ok()
 }
 
-/// A manually retained copy must not become a managed rotation/checkpoint
-/// merely because its chosen filename was not occupied at publication time.
-fn managed_destination(destination: &Path) -> bool {
+/// A chosen save target must not occupy space reserved for managed rotation
+/// or recovery, even when the chosen filename is not already occupied.
+pub(super) fn managed_destination(destination: &Path) -> bool {
     let Some(parent) = canonical_parent(destination) else {
         return false;
     };
@@ -150,6 +153,12 @@ mod manual_backup_tests {
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
                 .as_nanos();
+            // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let nonce = format!(
+                "{nonce}-{}",
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            );
             let root = std::env::temp_dir().join(format!(
                 "nodes-manual-backup-{label}-{}-{nonce}",
                 std::process::id()

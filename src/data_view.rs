@@ -171,8 +171,13 @@ pub fn value_text(value: &Value) -> String {
             } else {
                 "開いた面"
             };
+            let (representation, notice) = if b.has_uncertified_boolean_recovery() {
+                ("B-rep", " · 補正処理あり・精度未確認")
+            } else {
+                ("厳密 B-rep", "")
+            };
             format!(
-                "厳密 B-rep · {} 面 / {} 稜線 · {status}",
+                "{representation} · {} 面 / {} 稜線 · {status}{notice}",
                 b.face_count(),
                 b.edge_count()
             )
@@ -909,6 +914,61 @@ mod tests {
         let sheet = BrepValue::new(patch_region(&Plane::XY, &region).unwrap(), &stop).unwrap();
         assert!(!sheet.native_is_closed());
         assert!(value_text(&Value::Brep(Arc::new(sheet))).ends_with("開いた面"));
+    }
+
+    #[test]
+    fn native_boolean_with_uncertified_recovery_explains_it_without_rejecting_the_body() {
+        use nodes::kernel_bridge::{self as kb, Bool, BrepValue};
+        use solidcraft_geom::Vec3;
+        use solidcraft_kernel as sk;
+        use std::sync::Arc;
+
+        let stop = || false;
+        let stock = sk::box_solid(Vec3::ZERO, Vec3::new(200., 100., 20.)).unwrap();
+        let stock = sk::chamfer(&stock, &[Vec3::new(100., 100., 0.)], 1.).unwrap();
+        let stock = sk::chamfer(&stock, &[Vec3::new(200., 50., 0.)], 1.).unwrap();
+        let hole = sk::cylinder(Vec3::new(150., 50., -1.), Vec3::Z, 20., 22.).unwrap();
+        let drilled = sk::boolean(&stock, &hole, sk::BoolOp::Cut)
+            .unwrap()
+            .unwrap();
+        let disc = sk::cylinder(Vec3::new(150., 50., 5.), Vec3::Z, 20., 3.).unwrap();
+        let before = sk::measure(&drilled).unwrap().volume;
+        let volume = sk::measure(&disc).unwrap().volume;
+        let a = BrepValue::new(drilled, &stop).unwrap();
+        let b = BrepValue::new(disc, &stop).unwrap();
+        let (value, observed) =
+            sk::capture_boolean_diagnostics(|| kb::boolean(&a, &b, Bool::Union, &stop));
+        let filled = value.unwrap();
+        assert!(
+            observed
+                .events
+                .iter()
+                .any(|e| e.strategy == sk::BooleanStrategy::GrownBoss)
+        );
+        assert!(filled.native_is_closed() && filled.body().validity().is_empty());
+        assert!(
+            (sk::measure(filled.body()).unwrap().volume - before - volume).abs() < volume * 1e-3
+        );
+        let v = Value::Brep(Arc::new(filled));
+        let row = value_text(&v);
+        assert!(
+            row.contains("補正処理あり・精度未確認"),
+            "accepted recovery still shown as exact"
+        );
+        assert!(row.contains("位相が閉じた形状") && !row.contains("厳密 B-rep"));
+        let ctx = egui::Context::default();
+        let tree = Tree::single(v);
+        let _ = viewer_frame(&ctx, &tree, vec![]);
+        let f = viewer_frame(&ctx, &tree, vec![]);
+        assert!(
+            visible_label(&f, &row).is_some(),
+            "recovery notice not visible"
+        );
+
+        let a = kb::box_solid(5., 5., 5., &stop).unwrap();
+        let b = kb::translate(&a, [2., 0., 0.], &stop).unwrap();
+        let plain = kb::boolean(&a, &b, Bool::Union, &stop).unwrap();
+        assert!(!value_text(&Value::Brep(Arc::new(plain))).contains("補正処理あり・精度未確認"));
     }
 
     #[test]

@@ -33,6 +33,12 @@ impl Fixture {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = (0..64)
             .find_map(|attempt| {
                 let path = std::env::temp_dir().join(format!(
@@ -149,6 +155,10 @@ impl Fixture {
     }
 
     fn click(&mut self, label: &str) -> egui::FullOutput {
+        self.click_with_drop(label, None)
+    }
+
+    fn click_with_drop(&mut self, label: &str, drop: Option<PathBuf>) -> egui::FullOutput {
         // The first modal frame registers its layer; use the following paint
         // output to locate the real localized button, not a fixed coordinate.
         self.frame(vec![], false, None);
@@ -162,7 +172,7 @@ impl Fixture {
             modifiers: egui::Modifiers::NONE,
         };
         self.frame(vec![button(true)], false, None);
-        self.frame(vec![button(false)], false, None)
+        self.frame(vec![button(false)], false, drop)
     }
 
     fn assert_kept(&self, edited: &Graph, path: Option<&Path>) {
@@ -361,4 +371,180 @@ fn deferred_untitled_save_retains_its_destination_through_close_and_drop() {
         }
         assert_eq!(std::fs::read(&f.source).unwrap(), f.original);
     }
+}
+
+#[test]
+fn untitled_save_cannot_overwrite_the_document_already_queued_to_open() {
+    let mut f = Fixture::new();
+    f.request_new();
+    f.frame(vec![], false, None);
+    assert!(f.app.file_path.is_none());
+    let edited = f.edit();
+    f.app.project.name = "開く作品".into();
+    let requested = f.root.0.join("開く作品.morph");
+    std::fs::rename(&f.other, &requested).unwrap();
+    f.other = requested;
+    let backup = f
+        .root
+        .0
+        .join(".nodes-backups/開く作品.morph/previous.morph");
+    let previous =
+        persistence::encode_normal_copy(&Project::new("前版", Graph::default())).unwrap();
+    std::fs::create_dir_all(backup.parent().unwrap()).unwrap();
+    std::fs::write(&backup, &previous).unwrap();
+
+    f.begin(Destination::Open);
+    f.click("保存して進む");
+    assert!(matches!(&f.app.after_save, Some(PendingAction::Open(path)) if path == &f.other));
+    assert!(
+        f.app
+            .file_picker
+            .as_ref()
+            .is_some_and(|p| p.task == FileTask::Save)
+    );
+    // Select a private directory, just as in the existing untitled-save
+    // fixture. The product picker, confirmation and writer still run.
+    f.app.file_picker = Some(FilePicker::new(
+        FileTask::Save,
+        f.root.0.clone(),
+        "開く作品.morph".into(),
+    ));
+    f.click("保存");
+    let confirmed = f.frame(vec![], false, None);
+    assert!(find_text(&confirmed, "このファイルの内容を置き換えますか？").is_some());
+    assert_eq!(std::fs::read(&f.other).unwrap(), f.other_bytes);
+    f.click("上書きする");
+    assert_eq!(
+        std::fs::read(&f.other).unwrap(),
+        f.other_bytes,
+        "Untitled Save overwrote the document already queued to open"
+    );
+    assert_eq!(std::fs::read(&backup).unwrap(), previous);
+    assert!(matches!(&f.app.confirm_action, Some(PendingAction::Open(path)) if path == &f.other));
+    assert!(f.app.file_picker.is_none() && f.app.after_save.is_none());
+    assert!(
+        f.app
+            .toast
+            .active()
+            .is_some_and(|t| t.error && t.message.contains("これから開く作品"))
+    );
+    f.assert_kept(&edited, None);
+
+    f.click("保存して進む");
+    assert!(matches!(&f.app.after_save, Some(PendingAction::Open(path)) if path == &f.other));
+    let fresh = f.root.0.join("別名の退避先.morph");
+    f.app.file_picker = Some(FilePicker::new(
+        FileTask::Save,
+        f.root.0.clone(),
+        "別名の退避先.morph".into(),
+    ));
+    assert!(!fresh.exists());
+    let out = f.click("保存");
+    f.assert_departed(Destination::Open, &out);
+    assert_eq!(persistence::load(&fresh).unwrap().graph, edited);
+    assert_eq!(std::fs::read(&f.other).unwrap(), f.other_bytes);
+    assert_eq!(std::fs::read(&backup).unwrap(), previous);
+    assert_eq!(std::fs::read(&f.source).unwrap(), f.original);
+}
+
+#[test]
+fn save_copy_cannot_overwrite_the_document_queued_by_a_same_frame_drop() {
+    let mut f = Fixture::new();
+    let edited = f.edit();
+    let backup = f.root.0.join(".nodes-backups/other.morph/previous.morph");
+    let previous =
+        persistence::encode_normal_copy(&Project::new("前版", Graph::default())).unwrap();
+    std::fs::create_dir_all(backup.parent().unwrap()).unwrap();
+    std::fs::write(&backup, &previous).unwrap();
+
+    f.app
+        .execute_command(CommandAction::SaveProjectCopy, &f.ctx);
+    assert_eq!(f.app.file_picker.as_ref().unwrap().task, FileTask::SaveCopy);
+    // Use the real picker and overwrite confirmation against the file queued
+    // to open, with only the private test directory injected.
+    f.app.file_picker = Some(FilePicker::new(
+        FileTask::SaveCopy,
+        f.root.0.clone(),
+        "other.morph".into(),
+    ));
+    f.click("コピーを保存");
+    assert!(f.app.file_picker.is_some());
+    assert_eq!(std::fs::read(&f.other).unwrap(), f.other_bytes);
+
+    // Deliver the OS drop in the same frame that approves overwrite. Before
+    // the guard, the queued Open target was replaced by this Save Copy.
+    f.click_with_drop("上書きする", Some(f.other.clone()));
+    assert_eq!(
+        std::fs::read(&f.other).unwrap(),
+        f.other_bytes,
+        "Save Copy overwrote the document queued to open"
+    );
+    assert_eq!(std::fs::read(&backup).unwrap(), previous);
+    assert!(matches!(&f.app.confirm_action, Some(PendingAction::Open(path)) if path == &f.other));
+    assert!(f.app.file_picker.is_none() && f.app.after_save.is_none());
+    assert!(
+        f.app
+            .toast
+            .active()
+            .is_some_and(|t| t.error && t.message.contains("これから開く作品"))
+    );
+    f.assert_kept(&edited, Some(&f.source));
+    // The modal becomes visible again here; egui spends its first frame sizing it.
+    let _ = f.frame(vec![], false, None);
+    assert!(find_text(&f.frame(vec![], false, None), "保存して進む").is_some());
+
+    // A copy to another path remains legitimate while the pending Open stays.
+    let copy = f.root.0.join("控え.morph");
+    assert!(!copy.exists());
+    assert!(f.app.save_copy_to(copy.clone()));
+    assert_eq!(persistence::load(&copy).unwrap().graph, edited);
+    assert!(f.app.file_picker.is_none());
+    assert!(matches!(&f.app.confirm_action, Some(PendingAction::Open(path)) if path == &f.other));
+    f.assert_kept(&edited, Some(&f.source));
+    assert_eq!(std::fs::read(&backup).unwrap(), previous);
+
+    // Backing out of the pending Open and opening Save Copy again still works.
+    f.click("戻る");
+    assert!(f.app.confirm_action.is_none());
+    f.app
+        .execute_command(CommandAction::SaveProjectCopy, &f.ctx);
+    let fresh = f.root.0.join("正常なコピー.morph");
+    f.app.file_picker = Some(FilePicker::new(
+        FileTask::SaveCopy,
+        f.root.0.clone(),
+        "正常なコピー.morph".into(),
+    ));
+    assert!(!fresh.exists());
+    f.click("コピーを保存");
+    assert_eq!(persistence::load(&fresh).unwrap().graph, edited);
+    assert!(f.app.file_picker.is_none());
+    f.assert_kept(&edited, Some(&f.source));
+    assert_eq!(std::fs::read(&f.other).unwrap(), f.other_bytes);
+    assert_eq!(std::fs::read(&backup).unwrap(), previous);
+}
+
+#[test]
+fn save_copy_drop_closes_the_snapshot_picker_and_direct_copy_is_refused() {
+    let mut f = Fixture::new();
+    let edited = f.edit();
+    f.app
+        .execute_command(CommandAction::SaveProjectCopy, &f.ctx);
+    assert_eq!(f.app.file_picker.as_ref().unwrap().task, FileTask::SaveCopy);
+
+    f.frame(vec![], false, Some(f.other.clone()));
+    assert!(matches!(&f.app.confirm_action, Some(PendingAction::Open(path)) if path == &f.other));
+    assert!(f.app.file_picker.is_none());
+    f.assert_kept(&edited, Some(&f.source));
+
+    assert!(!f.app.save_copy_to(f.other.clone()));
+    assert_eq!(std::fs::read(&f.other).unwrap(), f.other_bytes);
+    assert!(matches!(&f.app.confirm_action, Some(PendingAction::Open(path)) if path == &f.other));
+    assert!(f.app.file_picker.is_none() && f.app.after_save.is_none());
+    assert!(
+        f.app
+            .toast
+            .active()
+            .is_some_and(|t| t.error && t.message.contains("これから開く作品"))
+    );
+    f.assert_kept(&edited, Some(&f.source));
 }

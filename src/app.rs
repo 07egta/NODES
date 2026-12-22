@@ -45,7 +45,7 @@ mod cluster_editor;
 mod cold_open;
 mod evolution_ui;
 mod gui_ipc;
-mod ime_input;
+pub(crate) mod ime_input;
 mod keyboard_bindings;
 mod new_project;
 mod node_name_edit;
@@ -71,6 +71,8 @@ mod visual_regression_tests;
 mod work_plane_ui;
 
 mod design_study;
+#[cfg(test)]
+mod library_favorite_keyboard_tests;
 #[cfg(test)]
 mod save_filesystem_boundary_tests;
 #[path = "statusbar_metrics.rs"]
@@ -680,7 +682,7 @@ pub struct NodesApp {
     edits: EditTracker,
     last_autosave: Instant,
     recovery: Vec<PathBuf>,
-    recovery_inspection: Option<(PathBuf, String)>,
+    recovery_inspection: Option<RecoveryInspection>,
     recovery_slot: Option<persistence::RecoverySlot>,
     /// A recovered document must first be published at a new, unused path.
     recovered_copy: bool,
@@ -1290,6 +1292,18 @@ impl NodesApp {
     }
 
     fn save_copy_to(&mut self, path: PathBuf) -> bool {
+        // A copy must not replace the file reserved for a pending Open, even
+        // when the copy picker was opened before the drop queued that Open.
+        if self.refuse_pending_open_overwrite(&path) {
+            return false;
+        }
+        if manual_backup::managed_destination(&path) {
+            self.notify(
+                "自動管理されるバックアップ先には作品コピーを保存できません。別の場所を選んでください。",
+                true,
+            );
+            return false;
+        }
         // Do not let a copy overwrite the currently edited document, even if
         // it was reached through a different spelling or a directory symlink.
         if self
@@ -1394,14 +1408,54 @@ impl NodesApp {
         }
     }
     fn finish_save_picker(&mut self, path: PathBuf, ctx: &egui::Context) {
+        if self.refuse_pending_open_overwrite(&path) {
+            return;
+        }
         let action = self.after_save.take();
-        if self.save_to(path) {
+        let saved = if manual_backup::managed_destination(&path) {
+            self.refresh_dirty();
+            self.notify(
+                "自動バックアップ・復旧用の場所には保存できません。別の場所を指定してください。",
+                true,
+            );
+            false
+        } else {
+            self.save_to(path)
+        };
+        if saved {
             if let Some(action) = action {
                 self.perform(action, ctx);
             }
         } else if let Some(action) = action {
             self.confirm_action = Some(action);
         }
+    }
+
+    // Overwriting the document queued to open would invalidate that request
+    // before it can read the user's original document. Move a deferred Open
+    // back to the confirmation modal so the departure is never lost.
+    fn refuse_pending_open_overwrite(&mut self, path: &Path) -> bool {
+        const MESSAGE: &str = "これから開く作品には上書きできません。別の名前で保存してください。";
+        let confirmed = matches!(
+            self.confirm_action.as_ref(),
+            Some(PendingAction::Open(next)) if same_project_path(next, path)
+        );
+        let deferred = matches!(
+            self.after_save.as_ref(),
+            Some(PendingAction::Open(next)) if same_project_path(next, path)
+        );
+        if !confirmed && !deferred {
+            return false;
+        }
+        if deferred {
+            if confirmed {
+                self.after_save = None;
+            } else {
+                self.confirm_action = self.after_save.take();
+            }
+        }
+        self.notify(MESSAGE, true);
+        true
     }
 
     fn save_before_pending_action(&mut self, action: PendingAction, ctx: &egui::Context) {
@@ -1602,19 +1656,25 @@ impl NodesApp {
             .unwrap_or_else(|| PathBuf::from("."))
     }
     fn file_dialog(&mut self, ctx: &egui::Context) {
-        // An unaccepted backup belongs to the document for which it was opened.
-        if self
-            .file_picker
-            .as_ref()
-            .is_some_and(|picker| picker.task == FileTask::ManualBackup)
-            && (self.replaced_document_this_frame
-                || self.confirm_action.is_some()
-                || self.after_save.is_some()
-                || ctx.input(|i| i.viewport().close_requested()))
+        let close_requested = ctx.input(|i| i.viewport().close_requested());
+        let picker_task = self.file_picker.as_ref().map(|picker| picker.task);
+        // An unaccepted backup or Save Copy belongs to the document for which
+        // it was opened. A replacement or close discards the snapshot picker.
+        if matches!(
+            picker_task,
+            Some(FileTask::ManualBackup | FileTask::SaveCopy)
+        ) && (self.replaced_document_this_frame || close_requested)
         {
             self.file_picker = None;
             return;
         }
+        if picker_task == Some(FileTask::ManualBackup)
+            && (self.confirm_action.is_some() || self.after_save.is_some())
+        {
+            self.file_picker = None;
+            return;
+        }
+        let pending_departure = self.confirm_action.is_some() || self.after_save.is_some();
         let response = self
             .file_picker
             .as_mut()
@@ -1630,6 +1690,8 @@ impl NodesApp {
                     self.step_export = None;
                     self.stl_export.cancel_picker();
                 }
+                PickerEvent::Chosen(path)
+                    if !task.picks_existing() && self.refuse_pending_open_overwrite(&path) => {}
                 PickerEvent::Chosen(path) => match task {
                     FileTask::Open => self.request(PendingAction::Open(path), ctx),
                     FileTask::SaveCopy => {
@@ -1750,6 +1812,10 @@ impl NodesApp {
                     }
                 },
             }
+        } else if pending_departure && picker_task == Some(FileTask::SaveCopy) {
+            // Even with no picker event, a departure queued during this frame
+            // owns the input; do not leave the snapshot picker stacked over it.
+            self.file_picker = None;
         }
     }
     fn stage_3dm_export(&mut self, path: PathBuf) -> Result<(), String> {
@@ -3531,14 +3597,41 @@ impl NodesApp {
                     self.library_purpose = None;
                     ui.ctx().request_repaint();
                 }
-                let mut list = egui::ScrollArea::vertical().auto_shrink([false, false]);
+                let (fresh_activation, repeated_activation) = ctx.input(|input| {
+                    let mut fresh = false;
+                    let mut repeated = false;
+                    for event in &input.events {
+                        if let egui::Event::Key {
+                            key: egui::Key::Space | egui::Key::Enter,
+                            pressed: true,
+                            repeat,
+                            ..
+                        } = event
+                        {
+                            fresh |= !*repeat;
+                            repeated |= *repeat;
+                        }
+                    }
+                    (fresh, repeated)
+                });
+                let mut list = egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .animated(!fresh_activation);
                 if search_changed
                     || previous_purpose != self.library_purpose
                     || previous_filter != self.library_filter
                 {
                     list = list.vertical_scroll_offset(0.);
                 }
-                list.show(ui, |ui| {
+                #[cfg(test)]
+                let scroll_before = ui.ctx().input(|input| {
+                    (
+                        input.pointer.interact_pos(),
+                        input.raw_scroll_delta,
+                        input.smooth_scroll_delta,
+                    )
+                });
+                let _library_list = list.show(ui, |ui| {
                     let mut last = "";
                     for kind in ordered {
                         let spec = kind.spec();
@@ -3552,16 +3645,66 @@ impl NodesApp {
                         }
                         ui.horizontal(|ui| {
                             let starred = self.shelf.is_favorite(kind);
-                            if ui
-                                .small_button(if starred { "★" } else { "☆" })
-                                .on_hover_text(if starred {
-                                    "お気に入りから外す"
+                            let favorite_button = ui
+                                .push_id(
+                                    ("library-favorite", std::mem::discriminant(&kind)),
+                                    |ui| ui.small_button(if starred { "★" } else { "☆" }),
+                                )
+                                .inner;
+                            #[cfg(test)]
+                            ui.ctx().data_mut(|data| {
+                                data.insert_temp(
+                                    egui::Id::new((
+                                        "library-favorite-test-response",
+                                        std::mem::discriminant(&kind),
+                                    )),
+                                    (
+                                        favorite_button.id,
+                                        favorite_button.rect,
+                                        favorite_button.interact_rect,
+                                    ),
+                                );
+                            });
+                            let action = || {
+                                if starred {
+                                    format!("「{}」をお気に入りから外す", spec.label)
                                 } else {
-                                    "お気に入りに追加"
-                                })
-                                .clicked()
+                                    format!("「{}」をお気に入りに追加", spec.label)
+                                }
+                            };
+                            // Keep the compact star, but name its action when
+                            // reached via Tab as well as when hovered.
+                            if favorite_button.has_focus()
+                                && favorite_button
+                                    .interact_rect
+                                    .contains(favorite_button.rect.center())
                             {
-                                favorite = Some(kind);
+                                favorite_button.show_tooltip_text(action());
+                            } else {
+                                favorite_button.clone().on_hover_ui(|ui| {
+                                    ui.label(action());
+                                });
+                            }
+                            if favorite_button.clicked() {
+                                let keyboard_activation = favorite_button.has_focus()
+                                    && (fresh_activation || repeated_activation)
+                                    && !favorite_button.clicked_by(egui::PointerButton::Primary);
+                                if !keyboard_activation {
+                                    favorite = Some(kind);
+                                } else if fresh_activation {
+                                    if favorite_button.interact_rect.is_positive() {
+                                        favorite = Some(kind);
+                                    } else {
+                                        // A focused control can receive a synthetic click while
+                                        // entirely out of view. Reveal first, then require a new press.
+                                        ctx.input_mut(|input| input.smooth_scroll_delta.y = 0.);
+                                        favorite_button.scroll_to_me_animation(
+                                            Some(egui::Align::Center),
+                                            egui::style::ScrollAnimation::none(),
+                                        );
+                                        ctx.request_repaint();
+                                    }
+                                }
                             }
                             let (r, _) =
                                 ui.allocate_exact_size(egui::vec2(6., 17.), Sense::hover());
@@ -3595,6 +3738,24 @@ impl NodesApp {
                     if ui.small_button("新規作品…").clicked() {
                         self.open_new_project_dialog();
                     }
+                });
+                #[cfg(test)]
+                ui.ctx().data_mut(|data| {
+                    data.insert_temp(
+                        egui::Id::new("library-favorite-test-scroll"),
+                        (
+                            _library_list.inner_rect,
+                            _library_list.content_size,
+                            _library_list.state.offset,
+                        ),
+                    );
+                });
+                #[cfg(test)]
+                ui.ctx().data_mut(|data| {
+                    data.insert_temp(
+                        egui::Id::new("library-favorite-test-scroll-input-before"),
+                        scroll_before,
+                    );
                 });
                 if let Some(kind) = favorite {
                     self.toggle_favorite(kind);
@@ -6282,9 +6443,8 @@ impl NodesApp {
                 self.notify(format!("復旧できませんでした: {error}"), true);
             }
         } else if let Some(path) = inspect {
-            let summary = persistence::recovery_comparison_label(&path)
-                .unwrap_or_else(|error| format!("復旧できません: {error}"));
-            self.recovery_inspection = Some((path, summary));
+            let snapshot = persistence::inspect_recovery(&path);
+            self.recovery_inspection = Some(RecoveryInspection { path, snapshot });
             ctx.request_repaint();
         }
     }
@@ -6292,7 +6452,25 @@ impl NodesApp {
     fn restore_recovery(&mut self, path: &Path, ctx: &egui::Context) -> Result<(), String> {
         // Validate (including the recovery checksum) before mutating the
         // active document or any UI state.
-        let recovery = persistence::load_recovery(path)?;
+        let recovery = match self
+            .recovery_inspection
+            .as_mut()
+            .filter(|inspected| inspected.path == path)
+        {
+            Some(inspected) => {
+                let result = match &inspected.snapshot {
+                    Ok(snapshot) => snapshot.open_if_current(path),
+                    Err(_) => return Err("内容を確認し直してください。".into()),
+                };
+                if let Err(error) = &result {
+                    // Keep the row blocked until re-inspection, including if
+                    // this Open click happened during atomic checkpoint replacement.
+                    inspected.snapshot = Err(error.clone());
+                }
+                result?
+            }
+            None => persistence::load_recovery(path)?,
+        };
         self.install_document(recovery, None, true, ctx);
         self.recovery_inspection = None;
         Ok(())
@@ -6356,32 +6534,40 @@ impl NodesApp {
                 recovery_path().ok_or_else(|| "自動保存先が見つかりません。".to_string())?;
             self.recovery_slot = Some(persistence::RecoverySlot::new(&legacy_path)?);
         }
-        self.recovery_slot
-            .as_ref()
-            .ok_or_else(|| "自動保存先が見つかりません。".to_string())?
-            .save(&self.project)
+        let slot = self
+            .recovery_slot
+            .as_mut()
+            .ok_or_else(|| "自動保存先が見つかりません。".to_string())?;
+        let previous_read_only = recovery_previous_is_read_only(slot);
+        if slot.save_rotating(&self.project)? {
+            eprintln!(
+                "Emergency recovery snapshot warning: {}",
+                recovery_rotation_notice(previous_read_only)
+            );
+        }
+        Ok(())
     }
 
     fn save_recovery(&mut self) {
         if !self.dirty || self.last_autosave.elapsed() < RECOVERY_INTERVAL {
             return;
         }
+        let mut previous_read_only = false;
         let result = (|| {
             let legacy_path =
                 recovery_path().ok_or_else(|| "自動保存先が見つかりません。".to_string())?;
             if self.recovery_slot.is_none() {
                 self.recovery_slot = Some(persistence::RecoverySlot::new(&legacy_path)?);
             }
-            self.recovery_slot
+            let slot = self
+                .recovery_slot
                 .as_mut()
-                .ok_or_else(|| "自動保存先が見つかりません。".to_string())?
-                .save_rotating(&self.project)
+                .ok_or_else(|| "自動保存先が見つかりません。".to_string())?;
+            previous_read_only = recovery_previous_is_read_only(slot);
+            slot.save_rotating(&self.project)
         })();
         match result {
-            Ok(true) => self.notify(
-                "破損した復旧ファイルを保持し、新しい自動保存を作成しました。",
-                false,
-            ),
+            Ok(true) => self.notify(recovery_rotation_notice(previous_read_only), false),
             Ok(false) => {}
             Err(error) => self.notify(
                 format!("自動保存に失敗しました。手動で保存してください: {error}"),
@@ -6389,6 +6575,20 @@ impl NodesApp {
             ),
         }
         self.last_autosave = Instant::now();
+    }
+}
+
+fn recovery_previous_is_read_only(slot: &persistence::RecoverySlot) -> bool {
+    let fallback = slot.path().with_file_name("previous.morph");
+    std::fs::symlink_metadata(fallback)
+        .is_ok_and(|metadata| metadata.file_type().is_file() && metadata.permissions().readonly())
+}
+
+fn recovery_rotation_notice(previous_read_only: bool) -> &'static str {
+    if previous_read_only {
+        "読み取り専用の復旧ファイルを保持し、新しい自動保存を作成しました。"
+    } else {
+        "破損した復旧ファイルを保持し、新しい自動保存を作成しました。"
     }
 }
 
@@ -6451,6 +6651,12 @@ mod unexpected_exit_checkpoint_tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(std::env::temp_dir().join(format!(
             "nodes-unexpected-exit-{}-{nonce}",
             std::process::id()
@@ -6504,6 +6710,91 @@ mod unexpected_exit_checkpoint_tests {
         app.allow_close = true;
         eframe::App::on_exit(&mut app, None);
         assert_eq!(persistence::load(&recovery_file).unwrap(), latest);
+    }
+
+    #[test]
+    fn unexpected_exit_rotates_from_readonly_fallback_and_saves_latest_edit() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = Scratch(std::env::temp_dir().join(format!(
+            "nodes-unexpected-exit-readonly-{}-{nonce}",
+            std::process::id()
+        )));
+        std::fs::create_dir(&root.0).unwrap();
+        let original_path = root.0.join("original.morph");
+        let original = Project::new("Original", Graph::default());
+        persistence::save(&original_path, &original).unwrap();
+        let original_bytes = std::fs::read(&original_path).unwrap();
+        let legacy_path = root.0.join("recovery.morph");
+        let slot = persistence::RecoverySlot::new(&legacy_path).unwrap();
+        let first = Project::new("First", Graph::default());
+        let second = Project::new("Second", Graph::default());
+        slot.save(&first).unwrap();
+        slot.save(&second).unwrap();
+        let old_latest = slot.path().to_path_buf();
+        let old_previous = old_latest.with_file_name("previous.morph");
+        let old_files = [
+            old_latest.clone(),
+            old_previous.clone(),
+            old_latest.with_extension("morph.checksum"),
+            old_previous.with_extension("morph.checksum"),
+        ];
+        let old_bytes = old_files
+            .each_ref()
+            .map(|path| std::fs::read(path).unwrap());
+        let original_permissions = std::fs::metadata(&old_previous).unwrap().permissions();
+        let mut readonly = original_permissions.clone();
+        readonly.set_readonly(true);
+        std::fs::set_permissions(&old_previous, readonly).unwrap();
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx);
+        // Suppress normal profile settings writes while constructing the app.
+        let mut app = NodesApp::new(
+            &cc,
+            Some(original_path.clone()),
+            Some(root.0.join("unused.png")),
+        );
+        app.recovery_slot = Some(slot);
+        app.screenshot = None;
+        app.project = Project::new("Latest", Graph::default());
+        app.dirty = true;
+        app.last_autosave = Instant::now();
+        let latest = app.project.clone();
+
+        // The shutdown callback runs before the periodic autosave is due.
+        eframe::App::on_exit(&mut app, None);
+        let still_readonly = std::fs::metadata(&old_previous)
+            .unwrap()
+            .permissions()
+            .readonly();
+        std::fs::set_permissions(&old_previous, original_permissions).unwrap();
+
+        let new_slot = app.recovery_slot.as_ref().unwrap().path().to_path_buf();
+        assert_ne!(new_slot, old_latest);
+        assert!(still_readonly);
+        assert_eq!(
+            old_files
+                .each_ref()
+                .map(|path| std::fs::read(path).unwrap()),
+            old_bytes
+        );
+        assert_eq!(persistence::load_recovery(&old_latest).unwrap(), second);
+        assert_eq!(persistence::load_recovery(&old_previous).unwrap(), first);
+        assert_eq!(persistence::load_recovery(&new_slot).unwrap(), latest);
+        assert_eq!(std::fs::read(&original_path).unwrap(), original_bytes);
+        let candidates = persistence::list_recovery_paths(&legacy_path).unwrap();
+        assert!(candidates.contains(&old_latest));
+        assert!(candidates.contains(&old_previous));
+        assert!(candidates.contains(&new_slot));
     }
 }
 
@@ -7451,6 +7742,12 @@ mod import_path_ui_tests {
                 .duration_since(std::time::UNIX_EPOCH)
                 .expect("clock")
                 .as_nanos();
+            // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let nonce = format!(
+                "{nonce}-{}",
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            );
             let path = std::env::temp_dir().join(format!(
                 "nodes-import-path-{name}-{}-{nonce}",
                 std::process::id()
@@ -7562,11 +7859,16 @@ mod import_path_ui_tests {
     }
 }
 
+struct RecoveryInspection {
+    path: PathBuf,
+    snapshot: Result<persistence::RecoveryComparison, String>,
+}
+
 /// Returns (row to open, skip, row to inspect). Inspection is read-only.
 fn recovery_modal_choice(
     ctx: &egui::Context,
     recovery: &[PathBuf],
-    inspection: Option<&(PathBuf, String)>,
+    inspection: Option<&RecoveryInspection>,
 ) -> (Option<PathBuf>, bool, Option<PathBuf>) {
     let mut selected = None;
     let mut inspect = None;
@@ -7604,10 +7906,15 @@ fn recovery_modal_choice(
                     if ui.button("内容と世代差分を確認").clicked() {
                         inspect = Some(path.clone());
                     }
-                    if let Some((inspected, summary)) = inspection
-                        && inspected == path
+                    if let Some(inspected) = inspection
+                        && &inspected.path == path
                     {
-                        ui.label(theme::small(summary.clone()));
+                        let text = inspected
+                            .snapshot
+                            .as_ref()
+                            .map(|snapshot| snapshot.label.as_str())
+                            .unwrap_or_else(|error| error.as_str());
+                        ui.label(theme::small(text));
                     }
                 }
             });
@@ -7913,6 +8220,12 @@ mod export_3dm_ui_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(std::env::temp_dir().join(format!(
             "nodes-export-notice-{}-{nonce}",
             std::process::id()
@@ -8052,6 +8365,12 @@ mod export_3dm_project_drop_tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let stamp = format!(
+            "{stamp}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(
             std::env::temp_dir().join(format!("nodes-3dm-drop-{}-{stamp}", std::process::id())),
         );
@@ -8123,6 +8442,12 @@ mod export_3dm_project_drop_tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let stamp = format!(
+            "{stamp}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(
             std::env::temp_dir().join(format!("nodes-3dm-edit-{}-{stamp}", std::process::id())),
         );
@@ -8193,6 +8518,12 @@ mod import_relink_target_tests {
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos();
+            // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let stamp = format!(
+                "{stamp}-{}",
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            );
             let name = format!("nodes-relink-{}-{stamp}", std::process::id());
             let path = std::env::temp_dir().join(name);
             std::fs::create_dir_all(&path).unwrap();
@@ -8595,6 +8926,12 @@ mod save_shortcut_ui_tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(
             std::env::temp_dir().join(format!("nodes-undo-save-{}-{nonce}", std::process::id())),
         );
@@ -8727,6 +9064,12 @@ mod save_shortcut_ui_tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let stamp = format!(
+            "{stamp}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let scratch = Scratch(
             std::env::temp_dir().join(format!("nodes-mixed-drop-{}-{stamp}", std::process::id())),
         );
@@ -8811,6 +9154,12 @@ mod save_shortcut_ui_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(
             std::env::temp_dir().join(format!("nodes-pending-save-{}-{nonce}", std::process::id())),
         );
@@ -8875,6 +9224,12 @@ mod save_shortcut_ui_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(
             std::env::temp_dir().join(format!("nodes-recovery-ui-{}-{nonce}", std::process::id())),
         );
@@ -8925,6 +9280,12 @@ mod save_shortcut_ui_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(std::env::temp_dir().join(format!(
             "nodes-save-shortcut-{}-{nonce}",
             std::process::id()
@@ -9005,6 +9366,12 @@ mod save_shortcut_ui_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(std::env::temp_dir().join(format!(
             "nodes-gcode-draft-save-{}-{nonce}",
             std::process::id()
@@ -9193,6 +9560,12 @@ mod save_shortcut_ui_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = (0..64)
             .find_map(|attempt| {
                 let path = std::env::temp_dir().join(format!(
@@ -9311,6 +9684,12 @@ mod save_shortcut_ui_tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(std::env::temp_dir().join(format!(
             "nodes-shortcut-text-{}-{nonce}",
             std::process::id()
@@ -9406,6 +9785,12 @@ mod startup_recovery_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(
             std::env::temp_dir().join(format!("nodes-{label}-{}-{nonce}", std::process::id())),
         );
@@ -9438,6 +9823,114 @@ mod startup_recovery_tests {
         assert_eq!(app.recovery, vec![snapshot.clone()]);
         assert_eq!(std::fs::read(&project_path).unwrap(), original);
         assert_eq!(persistence::load(&snapshot).unwrap(), unsaved);
+    }
+
+    #[test]
+    fn recovery_preview_does_not_authorize_a_checkpoint_rewritten_in_place() {
+        use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape};
+
+        let root = scratch("confirmed-recovery-generation");
+        let original_path = root.0.join("現在の作品.morph");
+        let original = Project::new("現在の作品", Graph::default());
+        persistence::save(&original_path, &original).unwrap();
+        let original_bytes = std::fs::read(&original_path).unwrap();
+        let legacy = root.0.join("recovery.morph");
+        let slot = persistence::RecoverySlot::new(&legacy).unwrap();
+        let inspected = Project::new("確認した版", Graph::default());
+        let replacement = Project::new("後から書かれた版", Graph::default());
+        slot.save(&inspected).unwrap();
+        let candidate = slot.path().to_path_buf();
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app =
+            NodesApp::new_with_recovery_path(&cc, Some(original_path.clone()), None, Some(legacy));
+
+        fn text_pos(shape: &Shape, clip: Rect, text: &str, exact: bool) -> Option<Pos2> {
+            match shape {
+                Shape::Text(label) => {
+                    let content = label.galley.text();
+                    let hit = if exact {
+                        content == text
+                    } else {
+                        content.contains(text)
+                    };
+                    let pos = label.visual_bounding_rect().center();
+                    (hit && clip.contains(pos)).then_some(pos)
+                }
+                Shape::Vec(shapes) => shapes.iter().find_map(|s| text_pos(s, clip, text, exact)),
+                _ => None,
+            }
+        }
+        let run = |a: &mut NodesApp, events| {
+            ctx.run(
+                RawInput {
+                    focused: true,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1000., 760.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| a.recovery_dialog(ctx),
+            )
+        };
+        let find = |frame: &egui::FullOutput, text, exact| {
+            frame
+                .shapes
+                .iter()
+                .find_map(|s| text_pos(&s.shape, s.clip_rect, text, exact))
+        };
+        let click = |a: &mut NodesApp, title| {
+            let _ = run(a, vec![]);
+            let seen = run(a, vec![]);
+            let pos = find(&seen, title, true).expect("actual recovery modal button");
+            let _ = run(a, vec![Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                let _ = run(
+                    a,
+                    vec![Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    }],
+                );
+            }
+        };
+
+        assert_eq!(app.recovery, vec![candidate.clone()]);
+        click(&mut app, "内容と世代差分を確認");
+        assert!(find(&run(&mut app, vec![]), "確認した版", false).is_some());
+        slot.save(&replacement).unwrap();
+        let newer_bytes = std::fs::read(&candidate).unwrap();
+        assert!(
+            find(&run(&mut app, vec![]), "確認した版", false).is_some(),
+            "precondition: the on-screen preview is still the inspected bytes"
+        );
+        click(&mut app, "復旧ファイル 1 を開く");
+        assert_eq!(
+            app.project, original,
+            "opening installed a different generation than the visible preview"
+        );
+        assert_eq!(app.file_path.as_ref(), Some(&original_path));
+        assert!(!app.recovered_copy);
+        assert!(find(&run(&mut app, vec![]), "内容を確認し直してください", false).is_some());
+
+        // A repeated click still cannot authorize unseen bytes.
+        click(&mut app, "復旧ファイル 1 を開く");
+        assert_eq!(app.project, original);
+        assert_eq!(std::fs::read(&candidate).unwrap(), newer_bytes);
+        assert_eq!(persistence::load_recovery(&candidate).unwrap(), replacement);
+        assert_eq!(
+            persistence::load_recovery(&candidate.with_file_name("previous.morph")).unwrap(),
+            inspected
+        );
+
+        click(&mut app, "内容と世代差分を確認");
+        assert!(find(&run(&mut app, vec![]), "後から書かれた版", false).is_some());
+        click(&mut app, "復旧ファイル 1 を開く");
+        assert_eq!(app.project, replacement);
+        assert!(app.file_path.is_none() && app.recovered_copy);
+        assert_eq!(std::fs::read(&original_path).unwrap(), original_bytes);
+        assert_eq!(std::fs::read(&candidate).unwrap(), newer_bytes);
     }
 
     #[test]
@@ -9479,6 +9972,12 @@ mod project_name_limit_ui_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = Scratch(
             std::env::temp_dir().join(format!("nodes-project-name-{}-{nonce}", std::process::id())),
         );
@@ -10298,6 +10797,12 @@ mod inspector_name_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let dir = std::env::temp_dir().join(format!(
             "nodes-inspector-name-{}-{nonce}",
             std::process::id(),

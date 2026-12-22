@@ -170,6 +170,16 @@ pub fn capture_boolean_diagnostics<T>(run: impl FnOnce() -> T) -> (T, BooleanDia
     (result, report)
 }
 
+/// Observe one call without hiding accepted events from an enclosing
+/// diagnostic scope. The call's own discarded attempts remain isolated.
+pub fn observe_boolean_diagnostics<T>(run: impl FnOnce() -> T) -> (T, BooleanDiagnostics) {
+    let (value, observed) = capture_boolean_diagnostics(run);
+    if REPORT.with(|cell| cell.try_borrow().is_ok_and(|r| r.is_some())) {
+        merge(observed.clone());
+    }
+    (value, observed)
+}
+
 pub(crate) fn record(event: BooleanFallback) {
     REPORT.with(|cell| {
         if let Ok(mut report) = cell.try_borrow_mut()
@@ -212,6 +222,30 @@ pub(crate) fn merge(report: BooleanDiagnostics) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn observation_preserves_parent_order_without_leaking_discarded_attempts() {
+        let (_, parent) = capture_boolean_diagnostics(|| {
+            record(BooleanFallback::new(BooleanStrategy::PlanarFallback));
+            let (_, observed) = observe_boolean_diagnostics(|| {
+                let (_, discarded) = capture_boolean_diagnostics(|| {
+                    record(BooleanFallback::new(BooleanStrategy::ToolNudge));
+                    reject("discarded child".into());
+                });
+                assert_eq!(discarded.events.len(), 1);
+                reject("retained attempt context".into());
+                record(BooleanFallback::new(BooleanStrategy::GrownBoss));
+            });
+            assert_eq!(observed.events.iter().map(|event| event.strategy).collect::<Vec<_>>(), [BooleanStrategy::GrownBoss]);
+            record(BooleanFallback::new(BooleanStrategy::ToolReseam));
+        });
+        assert_eq!(
+            parent.events.iter().map(|e| e.strategy).collect::<Vec<_>>(),
+            [BooleanStrategy::PlanarFallback, BooleanStrategy::GrownBoss, BooleanStrategy::ToolReseam]
+        );
+        assert_eq!(parent.rejected, ["retained attempt context"]);
+        assert!(capture_boolean_diagnostics(|| {}).1.events.is_empty());
+    }
 
     #[test]
     fn nested_attempts_are_committed_explicitly_and_do_not_leak() {

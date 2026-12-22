@@ -15,6 +15,12 @@ impl Scratch {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let stamp = format!(
+            "{stamp}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let root = std::env::temp_dir().join(format!(
             "nodes-recovery-lifecycle-{}-{stamp}",
             std::process::id()
@@ -104,6 +110,74 @@ fn checkpoint(app: &mut NodesApp, x: f32) {
     app.save_recovery();
     let slot = app.recovery_slot.as_ref().expect("published slot");
     assert_eq!(persistence::load(slot.path()).unwrap(), version(x));
+}
+
+#[test]
+fn live_autosave_rotates_from_readonly_previous_with_appropriate_notice() {
+    for (read_only, expected_notice) in [
+        (
+            true,
+            "読み取り専用の復旧ファイルを保持し、新しい自動保存を作成しました。",
+        ),
+        (
+            false,
+            "破損した復旧ファイルを保持し、新しい自動保存を作成しました。",
+        ),
+    ] {
+        let root = Scratch::new();
+        let slot = persistence::RecoverySlot::new(&root.0.join("recovery.morph")).unwrap();
+        slot.save(&version(10.)).unwrap();
+        slot.save(&version(20.)).unwrap();
+        let latest = slot.path().to_path_buf();
+        let previous = latest.with_file_name("previous.morph");
+        let old_files = [
+            latest.clone(),
+            previous.clone(),
+            latest.with_extension("morph.checksum"),
+            previous.with_extension("morph.checksum"),
+        ];
+        let old_bytes = old_files.each_ref().map(|path| fs::read(path).unwrap());
+        let permissions = fs::metadata(&previous).unwrap().permissions();
+        if read_only {
+            let mut readonly = permissions.clone();
+            readonly.set_readonly(true);
+            fs::set_permissions(&previous, readonly).unwrap();
+        } else {
+            fs::write(&previous, b"damaged recovery payload").unwrap();
+        }
+
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = NodesApp::new_with_recovery_path(&cc, None, None, None);
+        app.toast = Default::default();
+        app.recovery_slot = Some(slot);
+        app.project = version(30.);
+        app.dirty = true;
+        app.last_autosave = Instant::now() - RECOVERY_INTERVAL;
+        app.save_recovery();
+        let still_readonly =
+            fs::metadata(&previous).is_ok_and(|metadata| metadata.permissions().readonly());
+        if read_only {
+            fs::set_permissions(&previous, permissions).unwrap();
+        }
+
+        let new = app.recovery_slot.as_ref().unwrap().path().to_path_buf();
+        assert_ne!(new, latest);
+        assert_eq!(persistence::load_recovery(&new).unwrap(), version(30.));
+        assert_eq!(persistence::load_recovery(&latest).unwrap(), version(20.));
+        if read_only {
+            assert!(still_readonly);
+            assert_eq!(
+                old_files.each_ref().map(|path| fs::read(path).unwrap()),
+                old_bytes
+            );
+            assert_eq!(persistence::load_recovery(&previous).unwrap(), version(10.));
+        } else {
+            assert_eq!(fs::read(&previous).unwrap(), b"damaged recovery payload");
+        }
+        let notice = app.toast.active().expect("autosave rotation notice");
+        assert!(!notice.error);
+        assert_eq!(notice.message, expected_notice);
+    }
 }
 
 fn write_case(root: &Path, case: &str) {

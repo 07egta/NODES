@@ -514,16 +514,18 @@ impl StlExportUi {
         Ok(summary)
     }
 
+    fn reusable_quick_destination(&self) -> Option<&Path> {
+        self.project_destination
+            .as_deref()
+            .filter(|p| has_extension(p, self.options.format.extension()))
+    }
+
     /// Re-exports to the remembered file (hot reload for the slicer). Opens the picker if none.
     pub fn quick(&mut self, sources: &StlSources) -> Option<UiRequest> {
         if self.split_overwrite.is_some() {
             return None;
         }
-        let reusable = self
-            .project_destination
-            .clone()
-            .filter(|p| has_extension(p, self.options.format.extension()));
-        match reusable {
+        match self.reusable_quick_destination().map(Path::to_path_buf) {
             Some(base) => {
                 match self.export_key(sources) {
                     Ok(key) => self.review_split_destination(sources, &base, key, true),
@@ -613,6 +615,23 @@ impl StlExportUi {
         if !self.open {
             return None;
         }
+        if self.split_overwrite.is_some() {
+            // The key that selected the base filename must not also approve
+            // replacing the numbered destinations in this separate review.
+            ctx.input_mut(|input| {
+                input.events.retain(|event| {
+                    !matches!(
+                        event,
+                        egui::Event::Key {
+                            key: egui::Key::Enter,
+                            pressed: true,
+                            repeat: true,
+                            ..
+                        }
+                    )
+                });
+            });
+        }
         let mut open = true;
         let mut request: Option<UiRequest> = None;
         egui::Window::new("メッシュを書き出す")
@@ -660,10 +679,18 @@ impl StlExportUi {
             ui.separator();
             let (approve, cancel) = ui
                 .horizontal(|ui| {
-                    (
-                        ui.button("上書きして書き出す").clicked(),
-                        ui.button("キャンセル").clicked(),
-                    )
+                    let approve = ui.button("上書きして書き出す");
+                    #[cfg(test)]
+                    {
+                        let recorded = (approve.id, approve.has_focus(), approve.clicked());
+                        ui.ctx().data_mut(|data| {
+                            data.insert_temp(
+                                egui::Id::new("stl_split_overwrite_test_response"),
+                                recorded,
+                            );
+                        });
+                    }
+                    (approve.clicked(), ui.button("キャンセル").clicked())
                 })
                 .inner;
             if approve {
@@ -726,10 +753,11 @@ impl StlExportUi {
             {
                 action = Some(Action::Export);
             }
-            if ui
-                .add_enabled(ready, egui::Button::new("すぐ書き出し"))
-                .on_hover_text("Ctrl+Shift+E · この作品で直前に書き出したファイルを上書きします。保存先がなければ選択画面を開きます。")
-                .clicked()
+            if self.reusable_quick_destination().is_some()
+                && ui
+                    .add_enabled(ready, egui::Button::new("すぐ書き出し"))
+                    .on_hover_text("Ctrl+Shift+E · 直前の保存先を使います。確認が必要なときは書き出す前に表示します。")
+                    .clicked()
             {
                 action = Some(Action::Quick);
             }
@@ -746,6 +774,17 @@ impl StlExportUi {
                 action = Some(Action::PickSlicer);
             }
         });
+        if let Some(path) = self.reusable_quick_destination() {
+            let label = if self.options.split_bodies {
+                "分割ファイルの名前の元"
+            } else {
+                "再書き出し先の候補"
+            };
+            ui.add(egui::Label::new(format!("{label}: {}", display_name(path))).truncate())
+                .on_hover_text(path.display().to_string());
+        } else {
+            ui.label(theme::small("Ctrl+Shift+E で保存先を選べます。"));
+        }
         if let Some((text, error)) = &self.status {
             let color = if *error {
                 theme::error()
@@ -1001,6 +1040,221 @@ mod tests {
     }
 
     #[test]
+    fn actual_glb_picker_rejects_stl_name_and_saves_japanese_filename() {
+        use crate::file_picker::{FilePicker, PickerEvent};
+
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let token = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("nodes-glb-picker-{}-{token}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let scratch = Scratch(dir);
+        let directory = scratch.0.join("書き出し先");
+        std::fs::create_dir(&directory).unwrap();
+
+        let mut inputs = sources(1, 10.);
+        inputs.start_dir = directory.clone();
+        inputs.output_follows_selection = false;
+        let mut dialog = StlExportUi::new();
+        dialog.load_settings_from(None);
+        dialog.config = None;
+        dialog.open_tutorial_stl();
+        dialog.options.format = OutputFormat::StlBinary;
+        dialog.options.split_bodies = false;
+        let stl = directory.join("元のモデル.stl");
+        dialog.export_to(&inputs, &stl);
+        let original = std::fs::read(&stl).unwrap();
+        assert_eq!(original.len(), 84 + 50);
+
+        dialog.options.format = OutputFormat::Glb;
+        let Some(UiRequest::Pick {
+            task,
+            directory: selected,
+            ..
+        }) = dialog.quick(&inputs)
+        else {
+            panic!("a new file chooser is required on format change")
+        };
+        assert_eq!(task, FileTask::ExportGlb);
+        assert_eq!(selected, directory);
+        let mut picker = FilePicker::new(task, selected, "元のモデル.stl".into());
+        let ctx = egui::Context::default();
+        let mut frame = |modifiers, events| {
+            let mut event = None;
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1100., 720.),
+                    )),
+                    events,
+                    modifiers,
+                    ..Default::default()
+                },
+                |ctx| event = picker.show(ctx),
+            );
+            event
+        };
+        let key = |key, pressed, modifiers| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers,
+        };
+        let none = egui::Modifiers::NONE;
+        assert!(frame(none, vec![]).is_none());
+        assert!(frame(none, vec![]).is_none());
+        assert!(frame(none, vec![key(egui::Key::Enter, true, none)]).is_none());
+        assert!(frame(none, vec![key(egui::Key::Enter, false, none)]).is_none());
+        assert_eq!(std::fs::read(&stl).unwrap(), original);
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
+
+        let select_all = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..none
+        };
+        assert!(frame(select_all, vec![key(egui::Key::A, true, select_all)]).is_none());
+        assert!(
+            frame(
+                none,
+                vec![
+                    key(egui::Key::A, false, none),
+                    egui::Event::Paste("完成 01".into())
+                ]
+            )
+            .is_none()
+        );
+        let Some(PickerEvent::Chosen(glb)) = frame(none, vec![key(egui::Key::Enter, true, none)])
+        else {
+            panic!("a corrected extensionless filename should be accepted");
+        };
+        assert_eq!(glb, directory.join("完成 01.glb"));
+        assert!(
+            !glb.exists(),
+            "choosing a filename must not write by itself"
+        );
+        dialog.finish_picker(&inputs, &glb);
+        let encoded = std::fs::read(&glb).unwrap();
+        assert_eq!(&encoded[..4], b"glTF");
+        assert_eq!(
+            u32::from_le_bytes(encoded[8..12].try_into().unwrap()) as usize,
+            encoded.len()
+        );
+        let reloaded = nodes::gltf_io::Document::decode(&encoded, &|| false)
+            .unwrap()
+            .to_mesh(&|| false)
+            .unwrap();
+        assert_eq!(reloaded.triangles.len(), 1);
+        assert_eq!(reloaded.vertices.len(), 3);
+        assert_eq!(std::fs::read(&stl).unwrap(), original);
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn quick_export_candidate_tracks_the_file_format_and_split_mode() {
+        fn collect(shape: &egui::Shape, labels: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => labels.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(children) => children.iter().for_each(|s| collect(s, labels)),
+                _ => {}
+            }
+        }
+
+        fn labels(dialog: &mut StlExportUi, sources: &StlSources) -> Vec<String> {
+            let ctx = egui::Context::default();
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(950.0, 700.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        assert!(dialog.body(ui, sources).is_none());
+                    });
+                },
+            );
+            let mut text = Vec::new();
+            for shape in output.shapes {
+                collect(&shape.shape, &mut text);
+            }
+            text
+        }
+
+        let mut inputs = sources(1, 10.);
+        inputs.output_follows_selection = false;
+        let serial = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = inputs
+            .start_dir
+            .join(format!("nodes-quick-name-{}-{serial}", std::process::id()));
+        std::fs::create_dir(&directory).unwrap();
+        inputs.start_dir = directory.clone();
+        let saved = directory.join("元のモデル.stl");
+        let mut dialog = StlExportUi::new();
+        dialog.load_settings_from(None);
+        dialog.config = None;
+        dialog.open_tutorial_stl();
+        dialog.options.format = OutputFormat::StlBinary;
+        dialog.options.split_bodies = false;
+        dialog.export_to(&inputs, &saved);
+        let bytes = std::fs::read(&saved).unwrap();
+
+        let single = labels(&mut dialog, &inputs);
+        assert!(
+            single
+                .iter()
+                .any(|x| x == "再書き出し先の候補: 元のモデル.stl"),
+            "quick button must show the active format's exact saved candidate"
+        );
+
+        dialog.options.split_bodies = true;
+        let split = labels(&mut dialog, &inputs);
+        assert!(
+            split
+                .iter()
+                .any(|x| x == "分割ファイルの名前の元: 元のモデル.stl")
+        );
+        assert!(!split.iter().any(|x| x.starts_with("再書き出し先の候補")));
+
+        dialog.options.split_bodies = false;
+        dialog.options.format = OutputFormat::Glb;
+        let switched = labels(&mut dialog, &inputs);
+        assert!(
+            switched
+                .iter()
+                .any(|x| x == "Ctrl+Shift+E で保存先を選べます。")
+        );
+        assert!(
+            !switched
+                .iter()
+                .any(|x| x.starts_with("再書き出し先の候補") || x == "すぐ書き出し")
+        );
+        assert!(matches!(
+            dialog.quick(&inputs),
+            Some(UiRequest::Pick { task: FileTask::ExportGlb, directory: path, .. }) if path == directory
+        ));
+        assert_eq!(std::fs::read(&saved).unwrap(), bytes);
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
     fn export_settings_are_lazy_and_loaded_only_once() {
         let mut dialog = StlExportUi::new();
         assert!(!dialog.settings_loaded);
@@ -1015,6 +1269,12 @@ mod tests {
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let serial = format!(
+            "{serial}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let dir =
             std::env::temp_dir().join(format!("nodes-export-lazy-{}-{serial}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
@@ -1171,6 +1431,122 @@ mod split_overwrite_tests {
         ui.open_dialog();
         ui.options.split_bodies = true;
         ui
+    }
+
+    #[test]
+    fn split_review_waits_for_a_fresh_enter_before_writing_files() {
+        let dir = Temp::new("fresh-enter");
+        let base = dir.0.join("part.stl");
+        let first = dir.0.join("part_01.stl");
+        let second = dir.0.join("part_02.stl");
+        let unrelated = dir.0.join("別の作品.stl");
+        for (path, bytes) in [
+            (&first, b"old first".as_slice()),
+            (&second, b"old second".as_slice()),
+            (&unrelated, b"do not replace".as_slice()),
+        ] {
+            std::fs::write(path, bytes).unwrap();
+        }
+        let src = split_sources(&dir.0);
+        let mut dialog = split_ui();
+        assert!(dialog.pick_request(&src).is_some());
+        let ctx = egui::Context::default();
+        let key = |key, pressed| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let frame = |dialog: &mut StlExportUi, events, showing| {
+            let mut repeated_enter = false;
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1024., 720.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    repeated_enter |= ctx.input(|input| {
+                        input.events.iter().any(|event| {
+                            matches!(
+                                event,
+                                egui::Event::Key {
+                                    key: egui::Key::Enter,
+                                    pressed: true,
+                                    repeat: true,
+                                    ..
+                                }
+                            )
+                        })
+                    });
+                    if showing {
+                        assert!(dialog.show(ctx, &src).is_none());
+                    }
+                },
+            );
+            let approve = ctx.data(|data| {
+                data.get_temp::<(egui::Id, bool, bool)>(egui::Id::new(
+                    "stl_split_overwrite_test_response",
+                ))
+            });
+            (repeated_enter, approve)
+        };
+        // Keep the Enter that chose the unnumbered base down during the dialog handoff.
+        assert!(!frame(&mut dialog, vec![key(egui::Key::Enter, true)], false).0);
+        dialog.finish_picker(&src, &base);
+        assert_eq!(
+            dialog.split_overwrite.as_ref().unwrap().existing,
+            [first.clone(), second.clone()]
+        );
+        for _ in 0..3 {
+            frame(&mut dialog, vec![], true);
+        }
+        let mut confirm = None;
+        for _ in 0..10 {
+            frame(&mut dialog, vec![key(egui::Key::Tab, true)], true);
+            let (_, approve) = frame(&mut dialog, vec![key(egui::Key::Tab, false)], true);
+            let (id, has_focus, clicked) =
+                approve.expect("split review must paint its actual Approve button");
+            assert!(!clicked);
+            if has_focus && ctx.memory(|mem| mem.focused()) == Some(id) {
+                assert!(ctx.read_response(id).unwrap().sense.senses_click());
+                confirm = Some(id);
+                break;
+            }
+        }
+        let confirm = confirm.expect("Tab must focus the actual numbered overwrite action");
+        let (repeated, repeat_response) =
+            frame(&mut dialog, vec![key(egui::Key::Enter, true)], true);
+        assert!(repeated);
+        assert_eq!(repeat_response.map(|r| r.0), Some(confirm));
+        assert!(
+            dialog.split_overwrite.is_some()
+                && std::fs::read(&first).unwrap() == b"old first"
+                && std::fs::read(&second).unwrap() == b"old second",
+            "held Enter must not save the numbered output files: response={repeat_response:?}, notice={:?}",
+            dialog.notice
+        );
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(confirm));
+        frame(&mut dialog, vec![key(egui::Key::Enter, false)], true);
+        let (repeat, response) = frame(&mut dialog, vec![key(egui::Key::Enter, true)], true);
+        assert!(!repeat);
+        assert!(
+            dialog.split_overwrite.is_none(),
+            "fresh Enter must approve: response={response:?}, focused={:?}, notice={:?}",
+            ctx.memory(|memory| memory.focused()),
+            dialog.notice
+        );
+        for path in [&first, &second] {
+            let bytes = std::fs::read(path).unwrap();
+            let mesh = nodes::import::parse_stl(&bytes, &|| false).unwrap();
+            assert_eq!(mesh.triangles.len(), 1);
+        }
+        assert!(!base.exists());
+        assert_eq!(std::fs::read(unrelated).unwrap(), b"do not replace");
     }
 
     #[test]

@@ -150,12 +150,14 @@ pub struct BrepValue {
     closed: bool,
     native_closed: bool,
     recovered_boolean_preview: bool,
+    uncertified_boolean_recovery: bool,
 }
 
 impl PartialEq for BrepValue {
     fn eq(&self, other: &Self) -> bool {
         self.native_closed == other.native_closed
             && self.recovered_boolean_preview == other.recovered_boolean_preview
+            && self.uncertified_boolean_recovery == other.uncertified_boolean_recovery
             && self.closed == other.closed
             && (Arc::ptr_eq(&self.preview, &other.preview) || self.preview == other.preview)
     }
@@ -191,6 +193,7 @@ impl BrepValue {
             closed,
             native_closed,
             recovered_boolean_preview: false,
+            uncertified_boolean_recovery: false,
         })
     }
     pub fn body(&self) -> &Body {
@@ -209,6 +212,10 @@ impl BrepValue {
     /// Does not prove surface/edge consistency or absence of self-intersection.
     pub fn native_is_closed(&self) -> bool {
         self.native_closed
+    }
+    /// An evaluation-time notice; absence is not an exactness certificate.
+    pub fn has_uncertified_boolean_recovery(&self) -> bool {
+        self.uncertified_boolean_recovery
     }
     /// Whether the display/STL mesh itself is watertight.
     pub fn mesh_is_watertight(&self) -> bool {
@@ -322,7 +329,7 @@ pub fn boundary_edges(m: &Mesh) -> Vec<(u32, u32)> {
 pub fn display_mesh(body: &Body, stop: Stop) -> R<Mesh> {
     let size = body.size();
     let raw = kernel("メッシュ化", stop, || {
-        body.tessellate(tol::body_chord(body))
+        body.tessellate_for_preview(tol::body_chord(body))
     })?;
     weld_tessellation(&raw, size, stop)
 }
@@ -1543,7 +1550,17 @@ pub fn boolean(a: &BrepValue, b: &BrepValue, op: Bool, stop: Stop) -> R<BrepValu
     };
     require_closed_brep(what, a, stop)?;
     require_closed_brep(what, b, stop)?;
-    match kernel(what, stop, || sk::boolean(a.body(), b.body(), kop))? {
+    let (accepted, recovery_notice) = kernel(what, stop, || {
+        let (result, observation) =
+            sk::observe_boolean_diagnostics(|| sk::boolean(a.body(), b.body(), kop));
+        result.map(|accepted| {
+            (
+                accepted,
+                sk::boolean_checked::recovery_not_certified(&observation),
+            )
+        })
+    })?;
+    match accepted {
         Some(body) => {
             require_brep_topology(what, &body, stop)?;
             let mut result = brep(body, stop)?;
@@ -1558,6 +1575,7 @@ pub fn boolean(a: &BrepValue, b: &BrepValue, op: Bool, stop: Stop) -> R<BrepValu
                 result.recovered_boolean_preview = true;
             }
             require_closed_preview(what, &result, stop)?;
+            result.uncertified_boolean_recovery = recovery_notice;
             Ok(result)
         }
         None => Err(format!(
@@ -3724,7 +3742,7 @@ impl Map2 for P3 {
 /// their parameter comes from double-double plane distances and is clamped to
 /// that edge.
 fn triangle_triangle(t1: [P3; 3], t2: [P3; 3]) -> Option<(P3, P3)> {
-    use crate::robust_geometry::{OrientPlane, PlaneEstimate};
+    use crate::robust_geometry::OrientPlane;
     use std::cmp::Ordering::{Equal, Greater, Less};
     // Exact sides of `t`'s corners against `plane`; `None` for non-finite
     // corners. Each plane's minors are prepared once for its three queries.
@@ -3734,33 +3752,6 @@ fn triangle_triangle(t1: [P3; 3], t2: [P3; 3]) -> Option<(P3, P3)> {
     };
     let separated = |s: [std::cmp::Ordering; 3]| {
         s.iter().all(|&x| x == Greater) || s.iter().all(|&x| x == Less)
-    };
-    // The part of `t` on the plane of `other`, from exact sides `s`.
-    let crossing = |t: [P3; 3], s: [std::cmp::Ordering; 3], other: [P3; 3]| -> Option<(P3, P3)> {
-        // Estimated distances only place a point inside an edge whose ends
-        // are already certified to lie strictly on opposite sides.
-        // Each corner's distance is estimated at most once.
-        let plane = PlaneEstimate::new(other[0], other[1], other[2]);
-        let mut dist = [None; 3];
-        let mut dist_at = |k: usize| *dist[k].get_or_insert_with(|| plane.value(t[k]));
-        let mut pts = [[0.; 3]; 3];
-        let mut count = 0;
-        for k in 0..3 {
-            let (a, b) = (k, (k + 1) % 3);
-            let (pa, pb) = (t[a], t[b]);
-            let (sa, sb) = (s[a], s[b]);
-            if sa == Equal {
-                pts[count] = pa;
-                count += 1;
-            } else if sb != Equal && sa != sb {
-                let (da, db) = (dist_at(a), dist_at(b));
-                let u = da / (da - db);
-                let u = if u.is_finite() { u.clamp(0., 1.) } else { 0.5 };
-                pts[count] = add(pa, scale(sub(pb, pa), u));
-                count += 1;
-            }
-        }
-        (count == 2).then_some((pts[0], pts[1]))
     };
     // Boxes strictly apart on one axis: the triangles cannot even touch.
     // Exact comparisons of represented coordinates; NaN compares false and
@@ -3784,8 +3775,64 @@ fn triangle_triangle(t1: [P3; 3], t2: [P3; 3]) -> Option<(P3, P3)> {
     if !closed_crossing_overlaps(t1, s1, t2, s2) {
         return None;
     }
-    let (a0, a1) = crossing(t1, s1, t2)?;
-    let (b0, b1) = crossing(t2, s2, t1)?;
+    crossing_segment(t1, s1, t2, s2)
+}
+
+/// The part of `t` on the plane of `other`, from the exact sides `s` of `t`'s
+/// corners against that plane.
+///
+/// Estimated distances only place a point inside an edge whose ends are
+/// already certified to lie strictly on opposite sides. The needed corner
+/// distances are independent and computed up front, so they overlap instead
+/// of waiting on each other.
+fn plane_crossing(t: [P3; 3], s: [std::cmp::Ordering; 3], other: [P3; 3]) -> Option<(P3, P3)> {
+    use crate::robust_geometry::PlaneEstimate;
+    use std::cmp::Ordering::Equal;
+    let plane = PlaneEstimate::new(other[0], other[1], other[2]);
+    // A corner's distance is needed when it and a neighbour lie strictly on
+    // opposite sides: for a straddling triangle that is every corner.
+    let needed = |k: usize| {
+        let opposite = s[k].reverse();
+        s[k] != Equal && (s[(k + 1) % 3] == opposite || s[(k + 2) % 3] == opposite)
+    };
+    let dist = if s.contains(&Equal) {
+        let dist_at = |k: usize| if needed(k) { plane.value(t[k]) } else { 0. };
+        [dist_at(0), dist_at(1), dist_at(2)]
+    } else {
+        [plane.value(t[0]), plane.value(t[1]), plane.value(t[2])]
+    };
+    let mut pts = [[0.; 3]; 3];
+    let mut count = 0;
+    for k in 0..3 {
+        let (a, b) = (k, (k + 1) % 3);
+        let (pa, pb) = (t[a], t[b]);
+        let (sa, sb) = (s[a], s[b]);
+        if sa == Equal {
+            pts[count] = pa;
+            count += 1;
+        } else if sb != Equal && sa != sb {
+            let (da, db) = (dist[a], dist[b]);
+            let u = da / (da - db);
+            let u = if u.is_finite() { u.clamp(0., 1.) } else { 0.5 };
+            pts[count] = add(pa, scale(sub(pb, pa), u));
+            count += 1;
+        }
+    }
+    (count == 2).then_some((pts[0], pts[1]))
+}
+
+/// The rounded crossing segment of two triangles whose closed pieces on the
+/// planes' common line are certified to meet. Kept out of line so the
+/// rejection paths of [`triangle_triangle`] stay small.
+#[inline(never)]
+fn crossing_segment(
+    t1: [P3; 3],
+    s1: [std::cmp::Ordering; 3],
+    t2: [P3; 3],
+    s2: [std::cmp::Ordering; 3],
+) -> Option<(P3, P3)> {
+    let (a0, a1) = plane_crossing(t1, s1, t2)?;
+    let (b0, b1) = plane_crossing(t2, s2, t1)?;
     // Both pieces lie on the planes' common line; measure along the longer
     // piece instead of a rounded cross product of two nearly parallel normals.
     let (da, db) = (sub(a1, a0), sub(b1, b0));
