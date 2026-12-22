@@ -244,7 +244,8 @@ fn transformation(out: &mut Out, xf: Xf) -> R<u64> {
         return Err("IGES 組立インスタンスの変換行列が特異（縮退）しています".into());
     }
     let (ux, uy, uz) = (mul(x, 1.0 / sx), mul(y, 1.0 / sy), mul(z, 1.0 / sz));
-    if [dot(ux, uy), dot(ux, uz), dot(uy, uz)].iter().any(|cos| !cos.is_finite() || cos.abs() > XFORM_AXIS_COS_TOL) {
+    let tol = rounding_tol(min);
+    if [dot(ux, uy), dot(ux, uz), dot(uy, uz)].iter().any(|cos| !cos.is_finite() || cos.abs() > tol) {
         return Err("IGES 組立インスタンスの合成変換行列が非直交です（せん断を含む変換は正確に表現できないため未対応）".into());
     }
     let scale = xf.scale();

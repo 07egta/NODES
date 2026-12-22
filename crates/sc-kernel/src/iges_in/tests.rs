@@ -1085,3 +1085,109 @@ fn surface_point_rejects_oversized_control_net() {
     let error = t.surface_point(1, &Xf::ID, 0.0, 0.0).unwrap_err();
     assert!(error.contains("too large"), "{error}");
 }
+
+/// The origin, Z and X directions of the first STEP placement among `lines`.
+fn first_placement(lines: &[String]) -> ([f64; 3], [f64; 3], [f64; 3]) {
+    let placement = lines.iter().find(|l| l.starts_with("AXIS2_PLACEMENT_3D")).expect("no placement");
+    let field = |k: usize| -> [f64; 3] {
+        let reference = placement.split('#').nth(k).expect("placement reference");
+        let id: usize = reference.trim_end_matches(|c: char| !c.is_ascii_digit()).parse().expect("reference");
+        let body = lines[id - 1].split('(').nth(2).expect("placement values").trim_end_matches(')');
+        let v: Vec<f64> = body.split(',').map(|x| x.parse().expect("placement number")).collect();
+        [v[0], v[1], v[2]]
+    };
+    (field(1), field(2), field(3))
+}
+
+fn close(a: [f64; 3], b: [f64; 3]) -> bool {
+    norm(sub(a, b)) < 1e-12
+}
+
+/// A plane's normal is a covector: it is placed by the inverse transpose `C⁻ᵀ` of the linear
+/// part, which for an invertible `C` is the cofactor matrix. A 90° rotation about +Z carries a
+/// local +X normal to world +Y; applying the cofactor's transpose (`C⁻¹`) instead — the bug this
+/// guards — gives -Y. The axis-swap case carries a local +Z normal to world +X. Type 108 planes
+/// use the normal directly, Type 190 planes through a direction entity (123).
+#[test]
+fn iges_type124_plane_normals_follow_the_inverse_transpose() {
+    // Right-handed rotation: local x -> world y, local y -> -world x, local z -> z;
+    // the translation is (10, 20, 30).
+    let rotation = "0.,-1.,0.,10.,1.,0.,0.,20.,0.,0.,1.,30.";
+    // Right-handed cyclic swap: local x -> y, y -> z, z -> x.
+    let swap = "0.,0.,1.,0.,1.,0.,0.,0.,0.,1.,0.,0.";
+    let plane = |matrix: &str, normal: &str, typ: i64| -> ([f64; 3], [f64; 3]) {
+        let mut ents: Vec<(i64, i64, String, i64)> = vec![(124, 0, matrix.into(), 0)];
+        let surface = if typ == 108 {
+            ents.push((108, 0, format!("{normal},0."), 1));
+            3
+        } else {
+            ents.push((116, 0, "0.,0.,0.,0".into(), 0));
+            ents.push((123, 0, normal.into(), 0));
+            ents.push((190, 0, "3,5".into(), 1));
+            7
+        };
+        let f = parse(&iges_file_placed(&ents)).unwrap();
+        let mut t = translator(&f);
+        t.surface(surface, &Xf::ID).unwrap();
+        let (o, z, _) = first_placement(&t.o.lines);
+        (o, z)
+    };
+    for typ in [108i64, 190i64] {
+        let (o, z) = plane(rotation, "1.,0.,0.", typ);
+        assert!(close(o, [10.0, 20.0, 30.0]), "Type {typ}: origin {o:?}");
+        assert!(close(z, [0.0, 1.0, 0.0]), "Type {typ}: a 90° Z rotation takes +X to +Y, not {z:?}");
+        let (_, z) = plane(swap, "0.,0.,1.", typ);
+        assert!(close(z, [1.0, 0.0, 0.0]), "Type {typ}: the axis swap takes +Z to +X, not {z:?}");
+    }
+    // A per-axis scale is the documented extension: lines and planes stay exact, and the normal
+    // is still the inverse transpose. C = Rz(90°)·diag(2, 3, 1) takes the normal (1, 0, 1) to
+    // (0, 1, 2); the cofactor's transpose (C⁻¹) would give (0, -1, 3).
+    let scaled = "0.,-3.,0.,0.,2.,0.,0.,0.,0.,0.,1.,0.";
+    for typ in [108i64, 190i64] {
+        let (_, z) = plane(scaled, "1.,0.,1.", typ);
+        let want = unit([0.0, 1.0, 2.0]).unwrap();
+        assert!(close(z, want), "Type {typ}: non-uniform inverse transpose gave {z:?}, want {want:?}");
+    }
+}
+
+/// A rotation written with six or seven decimals is orthonormal only to that rounding: its axis
+/// cosines are off by 1e-7 to 1e-6 and its axis lengths by a similar fraction, which the fixed
+/// 1e-8 cosine and 1e-9 uniform-scale tolerances refused. The tolerance now follows the axis
+/// length and the written decimals, so such a matrix imports (the NURBS patches and lines of a
+/// box sew into a closed solid) and still counts as uniformly scaled for the analytic readers.
+#[test]
+fn iges_type124_decimal_rounded_rotations_are_accepted() {
+    // A general rotation (Z 50°, Y 40°, X 30°) written to seven and to six decimals.
+    let seven = "0.4924039,-0.456826,0.7408431,0.,0.5868241,0.8028723,0.1050405,0.,-0.6427876,0.3830222,0.6634139,0.";
+    let six = "0.492404,-0.456826,0.740843,0.,0.586824,0.802872,0.10504,0.,-0.642788,0.383022,0.663414,0.";
+    for (label, matrix) in [("seven decimals", seven), ("six decimals", six)] {
+        let imp = iges_import(&box_with_124(0, matrix)).unwrap_or_else(|e| panic!("{label}: {e}"));
+        assert!(imp.warnings.is_empty(), "{label}: {:?}", imp.warnings);
+        let [body] = imp.bodies.as_slice() else { panic!("{label}: expected one body, warnings {:?}", imp.warnings) };
+        assert!(body.closed, "{label}");
+        let m = measure(&body.body).unwrap();
+        assert!(rel(m.volume, 6000.0) < 1e-3, "{label}: volume {}", m.volume);
+    }
+    // The analytic readers apply one scale to radii and so need a uniformly scaled frame; the
+    // rounding of a real rotation must not look like an anisotropic scale.
+    let seven = [[0.4924039, -0.456826, 0.7408431, 0.0], [0.5868241, 0.8028723, 0.1050405, 0.0], [-0.6427876, 0.3830222, 0.6634139, 0.0]];
+    let six = [[0.492404, -0.456826, 0.740843, 0.0], [0.586824, 0.802872, 0.10504, 0.0], [-0.642788, 0.383022, 0.663414, 0.0]];
+    for matrix in [seven, six] {
+        assert!(Xf(matrix).is_uniform_scale(), "decimal rounding was read as an anisotropic scale: {matrix:?}");
+    }
+}
+
+/// The rounding tolerance is bounded: a shear an order of magnitude above it is still refused,
+/// and so is a real per-axis scale on an analytic conic, which would become an ellipse.
+#[test]
+fn iges_type124_shear_and_anisotropy_are_still_rejected() {
+    // Columns (1, 0, 0) and (0.001, 1, 0): a 1e-3 shear, far above six decimals of rounding.
+    let shear = "1.,0.001,0.,0.,0.,1.,0.,0.,0.,0.,1.,0.";
+    let error = iges_import(&box_with_124(0, shear)).unwrap_err().to_string();
+    assert!(error.contains("非直交") && error.contains("せん断"), "{error}");
+    // 1.001 per axis is not rounding either: the circle (Type 100) is refused, not distorted.
+    let anisotropic = "1.,0.,0.,0.,0.,1.001,0.,0.,0.,0.,1.,0.";
+    let input = transformed_circular_sector(&[(0, anisotropic, 0)], [30.0, 50.0], [20.0, 40.0]);
+    let error = iges_import(&input).unwrap_err().to_string();
+    assert!(error.contains("非一様") && error.contains("Type 100"), "{error}");
+}

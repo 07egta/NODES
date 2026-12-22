@@ -5,6 +5,23 @@
 //!
 //! Files are untrusted: sizes, entity counts, references and recursion are bounded; anything
 //! that cannot be read becomes a warning.
+//!
+//! Transformation matrices (Type 124) are checked before any geometry is placed. Forms 0 and 1
+//! are the right- and left-handed defining matrices; the three axes must be mutually orthogonal
+//! and the determinant must have the sign the form declares, while any other form (including
+//! 10-12, the special Node coordinate systems) and shear are refused. Orthogonality is judged
+//! with a tolerance scaled by the axis lengths, because IGES writes decimal numbers: a rotation
+//! rounded to six or seven decimals is accepted, a real shear is not.
+//!
+//! One scale factor per axis is a deliberate, non-standard extension of the defining matrix, and
+//! it is accepted only where the geometry stays exact. Lines (110) and planes (108, 190) are
+//! mapped point by point, with normals through the inverse transpose; B-spline curves and
+//! surfaces (126, 128) are mapped through their control points. All of those keep their shape
+//! under a per-axis scale. Analytic families whose image would belong to a different family —
+//! circles and conic arcs (100, 104), cylinders and cones (192, 194), spheres (196), tori (198)
+//! and surfaces of revolution (120) — would become ellipses or elliptical sections, so they are
+//! refused with an explanation instead of being approximated. Assembly placements hand the
+//! non-uniform operator to the STEP side unchanged.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -49,15 +66,31 @@ fn cross(a: V3, b: V3) -> V3 {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
-/// Cosine tolerance between the three Type 124 matrix axes. IGES writes decimal numbers, so a
-/// rotated frame may be rounded; a real shear is far outside this.
-const XFORM_AXIS_COS_TOL: f64 = 1e-8;
+/// A Type 124 entry is decimal text. Writers keep six or seven decimals, so even a pure rotation
+/// arrives orthonormal only to that quantum: an entry may be off by half a unit in its last
+/// place, and an axis of length `L` therefore tilts by about `quantum / L` relative to the axes
+/// it must be square to. A fixed 1e-8 cosine rejected such files, so the tolerance below is
+/// scaled by the shortest axis instead of being absolute.
+const XFORM_ROUNDING_QUANTUM: f64 = 1e-6;
+/// Margin over the rounding bound: two axes, three entries each. A six-decimal rotation of unit
+/// axes measured at most 1.4e-6 of tilt, and seven decimals an order less.
+const XFORM_ROUNDING_SLACK: f64 = 4.0;
+/// Smallest orthogonality tolerance, for long axes that carry relatively less rounding.
+const XFORM_AXIS_COS_FLOOR: f64 = 1e-8;
+/// Largest orthogonality tolerance: a shear this small is below what six decimals of a defining
+/// matrix can resolve, while a real shear is orders of magnitude larger and still refused.
+const XFORM_AXIS_COS_CEIL: f64 = 1e-4;
 /// Relative floor between the longest and shortest scale axis of a transform.
 const XFORM_AXIS_SPREAD: f64 = 1e-12;
 /// Absolute floor for a transform axis length (below it the determinant and geometry underflow).
 const XFORM_AXIS_FLOOR: f64 = 1e-150;
-/// Relative tolerance for calling an orthogonal-column transform uniformly scaled.
-const XFORM_UNIFORM_SCALE_TOL: f64 = 1e-9;
+
+/// The orthogonality (cosine) tolerance for a matrix whose shortest axis is `min_len` long: the
+/// same decimal rounding that tilts an axis by `quantum / min_len` also changes its length by
+/// that fraction, so one bound serves both the shear and the uniform-scale checks.
+fn rounding_tol(min_len: f64) -> f64 {
+    (XFORM_ROUNDING_SLACK * XFORM_ROUNDING_QUANTUM / min_len.max(XFORM_AXIS_FLOOR)).clamp(XFORM_AXIS_COS_FLOOR, XFORM_AXIS_COS_CEIL)
+}
 
 /// Check a Type 124 defining matrix. IGES 5.3 defines Form 0 as the right-handed and Form 1 as
 /// the left-handed defining matrix: their three axes must be finite, nonzero, mutually
@@ -84,8 +117,8 @@ fn validate_type124(t: i64, form: i64, m: &[[f64; 4]; 3]) -> R<()> {
         return Err(format!("entity {t}: IGES Type 124 変換行列が特異（縮退 / singular）しています（軸の長さが 0・非有限、または極端に不均一です）"));
     }
     let axes = [0, 1, 2].map(|i| mul(cols[i], 1.0 / norms[i]));
-    let orthogonal =
-        [dot(axes[0], axes[1]), dot(axes[0], axes[2]), dot(axes[1], axes[2])].iter().all(|cos| cos.is_finite() && cos.abs() <= XFORM_AXIS_COS_TOL);
+    let tol = rounding_tol(min);
+    let orthogonal = [dot(axes[0], axes[1]), dot(axes[0], axes[2]), dot(axes[1], axes[2])].iter().all(|cos| cos.is_finite() && cos.abs() <= tol);
     if !orthogonal {
         return Err(format!("entity {t}: IGES Type 124 変換行列が非直交（せん断 / shear を含む変換は正確に表現できないため未対応）です"));
     }
@@ -140,22 +173,30 @@ impl Xf {
         let norms = cols.map(|c| c[0].hypot(c[1]).hypot(c[2]));
         let max = norms.iter().copied().fold(0.0_f64, f64::max);
         let min = norms.iter().copied().fold(f64::INFINITY, f64::min);
-        if !(max.is_finite() && min.is_finite() && max > 0.0 && min > 0.0) || (max - min) > max * XFORM_UNIFORM_SCALE_TOL {
+        if !(max.is_finite() && min.is_finite() && max > 0.0 && min > 0.0) {
+            return false;
+        }
+        let tol = rounding_tol(min);
+        if (max - min) > max * tol {
             return false;
         }
         let axes = [0, 1, 2].map(|i| mul(cols[i], 1.0 / norms[i]));
-        [dot(axes[0], axes[1]), dot(axes[0], axes[2]), dot(axes[1], axes[2])].iter().all(|cos| cos.is_finite() && cos.abs() <= XFORM_AXIS_COS_TOL)
+        [dot(axes[0], axes[1]), dot(axes[0], axes[2]), dot(axes[1], axes[2])].iter().all(|cos| cos.is_finite() && cos.abs() <= tol)
     }
-    /// The world direction of a local plane normal: inverse-transpose of the linear part.
-    /// The positive scale of the cofactor is dropped; its sign is kept so reflections flip the
-    /// normal as an orthogonal reflection does.
+    /// The world direction of a local plane normal: the inverse transpose of the linear part,
+    /// `C⁻ᵀ n`. For an invertible `C` that is the cofactor matrix `K = det(C)·C⁻ᵀ` applied to
+    /// `n`, and the columns of `K` are the cross products of the columns of `C`. Applying `K`'s
+    /// transpose instead would be `C⁻¹ n`, which for a rotation turns a normal backwards (a +X
+    /// normal under a 90° turn about +Z would come out -Y instead of +Y). The positive scale is
+    /// dropped; the determinant's sign is kept so reflections flip the normal as an orthogonal
+    /// reflection does.
     fn normal(&self, n: V3) -> V3 {
         let m = &self.0;
-        let r0 = [m[0][0], m[0][1], m[0][2]];
-        let r1 = [m[1][0], m[1][1], m[1][2]];
-        let r2 = [m[2][0], m[2][1], m[2][2]];
-        let det = dot(r0, cross(r1, r2));
-        let v = add(add(mul(cross(r1, r2), n[0]), mul(cross(r2, r0), n[1])), mul(cross(r0, r1), n[2]));
+        let c0 = [m[0][0], m[1][0], m[2][0]];
+        let c1 = [m[0][1], m[1][1], m[2][1]];
+        let c2 = [m[0][2], m[1][2], m[2][2]];
+        let det = dot(c0, cross(c1, c2));
+        let v = add(add(mul(cross(c1, c2), n[0]), mul(cross(c2, c0), n[1])), mul(cross(c0, c1), n[2]));
         if det < 0.0 { mul(v, -1.0) } else { v }
     }
 }
