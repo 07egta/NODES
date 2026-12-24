@@ -337,3 +337,16 @@ Rhino 9 (archive 90) の既知の空 V9 テーブルと、平面 NURBS B-rep の
 | static_aabb2d_index | 2.1.0 | MIT OR Apache-2.0 |
 
 ライセンスは crates.io のメタデータと `Cargo.toml` の `license` 欄で確認した。GPL/LGPL/AGPL の依存はない。Cargo.lock の差分はこの 2 件の追加と、本体パッケージへの依存 1 行だけである。
+
+## SolidCraft 用プラグイン（plugins/solidcraft）
+
+確認日: 2026-12-24 UTC。本体の `Cargo.toml` / `Cargo.lock` には新しいパッケージを足していない。プラグインと組み立て道具は、それぞれ独立した workspace と `Cargo.lock` を持つ。
+
+| 直接依存 | 使う場所 | 理由 | license 宣言 |
+|---|---|---|---|
+| clipper2-rust =1.3.0 | プラグイン | 模様の 2D 演算（本体と同じ版） | BSL-1.0 |
+| wit-bindgen 0.63 | プラグイン（wasm のみ） | SolidCraft のプラグイン用インターフェース | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` |
+| walrus 0.29 / wit-component 0.264 | 組み立て道具のみ | wasm をコンポーネントに変換 | `MIT/Apache-2.0` / `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` |
+| zip 9.10.1 / serde_json 1 | 組み立て道具のみ | 配布 zip とライセンス一覧の作成 | `MIT` / `MIT OR Apache-2.0` |
+
+`cargo metadata` で両方の依存の license 宣言を確認し、宣言の欠落と、GPL 系しか選べないものは 0 件だった。GPL 系の語を含むのは `r-efi`（UEFI 向け。`MIT OR Apache-2.0 OR LGPL-2.1-or-later`）だけで、本体と同じく MIT を選ぶ。配布物には入らない。組み込んだ全クレートの一覧と同梱ライセンス文は、組み立て時に `THIRD-PARTY-LICENSES.txt` として zip に入る。`plugin.wit` は SolidCraft（`MIT OR Apache-2.0`）から複製した。rapier3d-f64 は wasm では使わない（物理エンジンを含めると SolidCraft の上限 16 MiB を超えるため）。
