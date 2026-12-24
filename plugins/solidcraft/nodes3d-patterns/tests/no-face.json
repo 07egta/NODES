@@ -1,0 +1,10 @@
+{
+  "entry": "pattern",
+  "params": {
+    "place": "face"
+  },
+  "expect": {
+    "error": "invalid_input",
+    "message": "面を 1 つ選んで"
+  }
+}

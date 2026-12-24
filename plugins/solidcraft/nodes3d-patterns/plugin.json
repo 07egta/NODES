@@ -1,0 +1,605 @@
+{
+  "id": "nodes3d-patterns",
+  "name": "NODES3D パターン",
+  "version": "0.1.0",
+  "description": "六角・ボロノイ・麻の葉・七宝などの模様を NODES3D のノードグラフで計算し、穴あき板・彫り込み・浮き彫りにします。自分のグラフ (.morph) も使えます。",
+  "capabilities": [
+    "commands@0.2",
+    "folders@0.1"
+  ],
+  "$defs": {
+    "angle": {
+      "type": "number",
+      "title": "回転",
+      "default": 0,
+      "minimum": -360,
+      "maximum": 360,
+      "unit": "deg",
+      "description": "模様全体を回す角度。"
+    },
+    "place": {
+      "type": "string",
+      "title": "作る場所",
+      "default": "plate",
+      "oneOf": [
+        {
+          "const": "plate",
+          "title": "新しい板"
+        },
+        {
+          "const": "face",
+          "title": "選んだ面"
+        }
+      ],
+      "x-solidcraft-section": "作る場所"
+    },
+    "face": {
+      "type": "array",
+      "title": "面",
+      "description": "模様を付ける平らな面。",
+      "maxItems": 1,
+      "x-solidcraft-selection": {
+        "version": 1,
+        "accept": [
+          "face"
+        ]
+      },
+      "x-solidcraft-visible-when": {
+        "field": "place",
+        "eq": "face"
+      }
+    },
+    "shape": {
+      "type": "string",
+      "title": "板の形",
+      "default": "rectangle",
+      "oneOf": [
+        {
+          "const": "rectangle",
+          "title": "長方形"
+        },
+        {
+          "const": "circle",
+          "title": "円"
+        }
+      ],
+      "x-solidcraft-visible-when": {
+        "field": "place",
+        "eq": "plate"
+      }
+    },
+    "width": {
+      "type": "number",
+      "title": "幅（円は直径）",
+      "default": 120,
+      "minimum": 1,
+      "maximum": 2000,
+      "unit": "mm",
+      "x-solidcraft-visible-when": {
+        "field": "place",
+        "eq": "plate"
+      }
+    },
+    "height": {
+      "type": "number",
+      "title": "奥行き",
+      "default": 80,
+      "minimum": 1,
+      "maximum": 2000,
+      "unit": "mm",
+      "description": "長方形の板だけで使います。",
+      "x-solidcraft-visible-when": {
+        "all": [
+          {
+            "field": "place",
+            "eq": "plate"
+          },
+          {
+            "field": "shape",
+            "eq": "rectangle"
+          }
+        ]
+      }
+    },
+    "thickness": {
+      "type": "number",
+      "title": "厚み",
+      "default": 3,
+      "minimum": 0.05,
+      "maximum": 500,
+      "unit": "mm",
+      "x-solidcraft-visible-when": {
+        "field": "place",
+        "eq": "plate"
+      }
+    },
+    "margin": {
+      "type": "number",
+      "title": "縁の余白",
+      "default": 5,
+      "minimum": 0.5,
+      "maximum": 500,
+      "unit": "mm",
+      "description": "外周と、面にある穴のまわりに残す幅。"
+    },
+    "edge": {
+      "type": "string",
+      "title": "端のます",
+      "default": "clip",
+      "oneOf": [
+        {
+          "const": "clip",
+          "title": "切りそろえる"
+        },
+        {
+          "const": "whole",
+          "title": "はみ出すますは省く"
+        }
+      ]
+    },
+    "operation": {
+      "type": "string",
+      "title": "仕上げ",
+      "default": "through",
+      "oneOf": [
+        {
+          "const": "through",
+          "title": "貫通"
+        },
+        {
+          "const": "cut",
+          "title": "へこませる"
+        },
+        {
+          "const": "raise",
+          "title": "盛り上げる"
+        },
+        {
+          "const": "sketch",
+          "title": "スケッチだけ"
+        }
+      ],
+      "x-solidcraft-section": "仕上げ"
+    },
+    "depth": {
+      "type": "number",
+      "title": "深さ・高さ",
+      "default": 1,
+      "minimum": 0.01,
+      "maximum": 500,
+      "unit": "mm",
+      "x-solidcraft-visible-when": {
+        "field": "operation",
+        "in": [
+          "cut",
+          "raise"
+        ]
+      }
+    },
+    "area": {
+      "type": "string",
+      "title": "模様にする部分",
+      "default": "cells",
+      "oneOf": [
+        {
+          "const": "cells",
+          "title": "ます・丸の中"
+        },
+        {
+          "const": "lines",
+          "title": "線（ますの間）"
+        }
+      ],
+      "description": "貫通で「線」を選ぶと、ますが切り離されるため作れません。"
+    }
+  },
+  "runtime": {
+    "module": "nodes3d-patterns.wasm",
+    "permissions": {
+      "command_groups": [
+        "file"
+      ]
+    },
+    "commands": [
+      "plugin.preview",
+      "sketch.create",
+      "sketch.inspect",
+      "sketch.cancel",
+      "sketch.insert_svg",
+      "sketch.line",
+      "sketch.circle.center",
+      "sketch.finish",
+      "solid.extrude",
+      "model.faces"
+    ],
+    "entries": [
+      {
+        "name": "pattern",
+        "effect": "edit",
+        "input_schema": {
+          "type": "object",
+          "x-solidcraft-field-order": "declared",
+          "x-solidcraft-sections": "collapsible",
+          "title": "模様を作る",
+          "description": "NODES3D のノードグラフで模様を計算し、穴あき板・彫り込み・浮き彫りにします。",
+          "x-solidcraft-icon": "icons/pattern.svg",
+          "x-solidcraft-submit-label": "作る",
+          "properties": {
+            "pattern": {
+              "type": "string",
+              "title": "模様",
+              "default": "hexagon",
+              "oneOf": [
+                {
+                  "const": "hexagon",
+                  "title": "六角（ハニカム）",
+                  "x-solidcraft-icon": "icons/hexagon.svg"
+                },
+                {
+                  "const": "triangle",
+                  "title": "三角",
+                  "x-solidcraft-icon": "icons/triangle.svg"
+                },
+                {
+                  "const": "voronoi",
+                  "title": "ボロノイ",
+                  "x-solidcraft-icon": "icons/voronoi.svg"
+                },
+                {
+                  "const": "penrose",
+                  "title": "ペンローズ",
+                  "x-solidcraft-icon": "icons/penrose.svg"
+                },
+                {
+                  "const": "asanoha",
+                  "title": "麻の葉",
+                  "x-solidcraft-icon": "icons/asanoha.svg"
+                },
+                {
+                  "const": "shippo",
+                  "title": "七宝",
+                  "x-solidcraft-icon": "icons/shippo.svg"
+                },
+                {
+                  "const": "truchet",
+                  "title": "トルシェ",
+                  "x-solidcraft-icon": "icons/truchet.svg"
+                },
+                {
+                  "const": "sunflower",
+                  "title": "ひまわり（丸）",
+                  "x-solidcraft-icon": "icons/sunflower.svg"
+                },
+                {
+                  "const": "radial",
+                  "title": "放射（丸）",
+                  "x-solidcraft-icon": "icons/radial.svg"
+                },
+                {
+                  "const": "gradient",
+                  "title": "大小の丸",
+                  "x-solidcraft-icon": "icons/gradient.svg"
+                }
+              ],
+              "x-solidcraft-section": "模様"
+            },
+            "size": {
+              "type": "number",
+              "title": "大きさ",
+              "default": 12,
+              "minimum": 0.5,
+              "maximum": 1000,
+              "unit": "mm",
+              "description": "ます・丸どうしの間隔。",
+              "x-solidcraft-defaults": [
+                {
+                  "when": {
+                    "field": "pattern",
+                    "eq": "asanoha"
+                  },
+                  "value": 24
+                },
+                {
+                  "when": {
+                    "field": "pattern",
+                    "eq": "shippo"
+                  },
+                  "value": 16
+                },
+                {
+                  "when": {
+                    "field": "pattern",
+                    "eq": "triangle"
+                  },
+                  "value": 16
+                },
+                {
+                  "when": {
+                    "field": "pattern",
+                    "eq": "penrose"
+                  },
+                  "value": 14
+                },
+                {
+                  "when": {
+                    "field": "pattern",
+                    "eq": "sunflower"
+                  },
+                  "value": 7
+                },
+                {
+                  "when": {
+                    "field": "pattern",
+                    "eq": "radial"
+                  },
+                  "value": 8
+                },
+                {
+                  "when": {
+                    "field": "pattern",
+                    "eq": "gradient"
+                  },
+                  "value": 8
+                }
+              ]
+            },
+            "web": {
+              "type": "number",
+              "title": "線の太さ",
+              "default": 1.5,
+              "minimum": 0.05,
+              "maximum": 100,
+              "unit": "mm",
+              "description": "ますとますの間に残す幅。",
+              "x-solidcraft-visible-when": {
+                "field": "pattern",
+                "in": [
+                  "hexagon",
+                  "triangle",
+                  "voronoi",
+                  "penrose",
+                  "asanoha",
+                  "shippo",
+                  "truchet"
+                ]
+              }
+            },
+            "dot": {
+              "type": "number",
+              "title": "丸の直径",
+              "default": 4,
+              "minimum": 0.2,
+              "maximum": 1000,
+              "unit": "mm",
+              "description": "大きさが変わる模様では、いちばん大きい丸。",
+              "x-solidcraft-visible-when": {
+                "field": "pattern",
+                "in": [
+                  "sunflower",
+                  "radial",
+                  "gradient"
+                ]
+              },
+              "x-solidcraft-defaults": [
+                {
+                  "when": {
+                    "field": "pattern",
+                    "eq": "gradient"
+                  },
+                  "value": 6
+                },
+                {
+                  "when": {
+                    "field": "pattern",
+                    "eq": "radial"
+                  },
+                  "value": 6
+                }
+              ]
+            },
+            "dot_min": {
+              "type": "number",
+              "title": "いちばん小さい丸",
+              "default": 1.2,
+              "minimum": 0.2,
+              "maximum": 1000,
+              "unit": "mm",
+              "x-solidcraft-visible-when": {
+                "field": "pattern",
+                "eq": "gradient"
+              }
+            },
+            "seed": {
+              "type": "integer",
+              "title": "並びの番号",
+              "description": "変えると、同じ大きさのまま別の並びになります。",
+              "default": 1,
+              "minimum": 0,
+              "maximum": 65535,
+              "x-solidcraft-visible-when": {
+                "field": "pattern",
+                "in": [
+                  "voronoi",
+                  "penrose",
+                  "truchet"
+                ]
+              }
+            },
+            "angle": {
+              "$ref": "#/$defs/angle"
+            },
+            "place": {
+              "$ref": "#/$defs/place"
+            },
+            "face": {
+              "$ref": "#/$defs/face"
+            },
+            "shape": {
+              "$ref": "#/$defs/shape"
+            },
+            "width": {
+              "$ref": "#/$defs/width"
+            },
+            "height": {
+              "$ref": "#/$defs/height"
+            },
+            "thickness": {
+              "$ref": "#/$defs/thickness"
+            },
+            "margin": {
+              "$ref": "#/$defs/margin"
+            },
+            "edge": {
+              "$ref": "#/$defs/edge"
+            },
+            "operation": {
+              "$ref": "#/$defs/operation"
+            },
+            "depth": {
+              "$ref": "#/$defs/depth"
+            },
+            "area": {
+              "$ref": "#/$defs/area"
+            }
+          }
+        },
+        "slots": [
+          {
+            "kind": "ribbon",
+            "name": "Model",
+            "label": "NODES3D パターン"
+          }
+        ]
+      },
+      {
+        "name": "graph",
+        "effect": "edit",
+        "input_schema": {
+          "type": "object",
+          "x-solidcraft-field-order": "declared",
+          "x-solidcraft-sections": "collapsible",
+          "title": "自分のグラフから作る",
+          "description": "NODES3D で作った作品 (.morph) を計算し、「出力」の曲線を模様にします。",
+          "x-solidcraft-icon": "icons/graph.svg",
+          "x-solidcraft-submit-label": "作る",
+          "properties": {
+            "folder": {
+              "type": "string",
+              "title": "作品のフォルダー",
+              "format": "directory",
+              "x-solidcraft-grant": "read",
+              "x-solidcraft-section": "グラフ"
+            },
+            "file": {
+              "type": "string",
+              "title": "ファイル名",
+              "description": "例: 模様.morph（.morph は省略できます）"
+            },
+            "json": {
+              "type": "string",
+              "title": "または .morph の中身",
+              "description": "ファイルの代わりに、作品の JSON をそのまま渡します。"
+            },
+            "role": {
+              "type": "string",
+              "title": "曲線の使い方",
+              "default": "lines",
+              "oneOf": [
+                {
+                  "const": "lines",
+                  "title": "線に太さを付ける"
+                },
+                {
+                  "const": "shapes",
+                  "title": "閉じた曲線の中を抜く"
+                }
+              ]
+            },
+            "web": {
+              "type": "number",
+              "title": "線の太さ",
+              "default": 1.5,
+              "minimum": 0.05,
+              "maximum": 100,
+              "unit": "mm",
+              "x-solidcraft-visible-when": {
+                "field": "role",
+                "eq": "lines"
+              }
+            },
+            "scale": {
+              "type": "number",
+              "title": "倍率",
+              "default": 1,
+              "minimum": 0.001,
+              "maximum": 1000
+            },
+            "align": {
+              "type": "string",
+              "title": "位置合わせ",
+              "default": "center",
+              "oneOf": [
+                {
+                  "const": "center",
+                  "title": "模様の中心を合わせる"
+                },
+                {
+                  "const": "origin",
+                  "title": "グラフの原点を合わせる"
+                }
+              ]
+            },
+            "angle": {
+              "$ref": "#/$defs/angle"
+            },
+            "place": {
+              "$ref": "#/$defs/place"
+            },
+            "face": {
+              "$ref": "#/$defs/face"
+            },
+            "shape": {
+              "$ref": "#/$defs/shape"
+            },
+            "width": {
+              "$ref": "#/$defs/width"
+            },
+            "height": {
+              "$ref": "#/$defs/height"
+            },
+            "thickness": {
+              "$ref": "#/$defs/thickness"
+            },
+            "margin": {
+              "$ref": "#/$defs/margin"
+            },
+            "edge": {
+              "$ref": "#/$defs/edge"
+            },
+            "operation": {
+              "$ref": "#/$defs/operation"
+            },
+            "depth": {
+              "$ref": "#/$defs/depth"
+            },
+            "area": {
+              "$ref": "#/$defs/area"
+            }
+          }
+        },
+        "slots": [
+          {
+            "kind": "ribbon",
+            "name": "Model",
+            "label": "NODES3D グラフ"
+          }
+        ]
+      }
+    ],
+    "limits": {
+      "fuel": 100000000000,
+      "memory_mib": 128,
+      "deadline_ms": 30000
+    }
+  }
+}

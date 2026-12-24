@@ -1,0 +1,19 @@
+{
+  "entry": "pattern",
+  "params": {
+    "pattern": "voronoi",
+    "size": 14,
+    "seed": 7,
+    "shape": "circle",
+    "width": 100
+  },
+  "expect": {
+    "model": {
+      "body_count": 1,
+      "total": {
+        "volume_mm3": 8117.165
+      }
+    },
+    "tolerance": 1e-06
+  }
+}

@@ -20,6 +20,7 @@
 //!   1 MiB cap). Ids are renumbered on import so parts can move between works.
 pub mod boundary;
 
+use crate::clock::Instant;
 use crate::engine;
 use crate::model::*;
 use crate::script::MAX_SCRIPT_BYTES;
@@ -30,7 +31,7 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub const MAX_CLUSTER_DEPTH: usize = 4;
 pub const MAX_CLUSTER_INPUTS: usize = 8;

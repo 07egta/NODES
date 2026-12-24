@@ -1,0 +1,17 @@
+{
+  "entry": "pattern",
+  "params": {
+    "pattern": "gradient",
+    "operation": "sketch"
+  },
+  "expect": {
+    "model": {
+      "body_count": 0
+    },
+    "reply": {
+      "result": {
+        "pattern": "gradient"
+      }
+    }
+  }
+}

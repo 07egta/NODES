@@ -1,0 +1,12 @@
+{
+  "entry": "pattern",
+  "params": {
+    "pattern": "hexagon",
+    "size": 1,
+    "web": 0.2
+  },
+  "expect": {
+    "error": "invalid_input",
+    "message": "mm 以上"
+  }
+}

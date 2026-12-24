@@ -1,0 +1,19 @@
+{
+  "entry": "graph",
+  "params": {
+    "json": "{\"schema_version\":1,\"name\":\"六角\",\"graph\":{\"nodes\":[{\"id\":0,\"kind\":\"hex_panels\",\"name\":\"六角パネル\",\"position\":[20,30],\"params\":{\"nx\":13,\"ny\":11,\"size\":6.9282,\"fill\":1},\"inputs\":{},\"preview\":false},{\"id\":1,\"kind\":\"output\",\"name\":\"出力\",\"position\":[280,30],\"params\":{},\"inputs\":{\"geometry\":0},\"preview\":true}],\"next_id\":2},\"pan\":[24,80],\"zoom\":0.8}",
+    "web": 1.2,
+    "width": 80,
+    "height": 80,
+    "angle": 15
+  },
+  "expect": {
+    "model": {
+      "body_count": 1,
+      "total": {
+        "volume_mm3": 7312.317
+      }
+    },
+    "tolerance": 1e-06
+  }
+}
