@@ -1,4 +1,4 @@
-# Unified local NODES MCP server (Issue #1031)
+# Unified local NODES3D MCP server (Issue #1031)
 
 ## Scope and provenance
 
@@ -48,7 +48,7 @@ Run cargo fmt --all -- --check; cargo check --locked --workspace --all-targets; 
 - Audited #1162 at e02d30184cf3ab5da3c5972cd2e74d738884cc54 against the official 2026-07-28 stdio, cancellation, versioning, tools and 2025-11-25 lifecycle/base specification. The previous Check run 47837650731 was queued when inspected; no pass is inferred. Main at the audit was db4e2d07ffa13e790e50d19e52a29ba082d2fdcd.
 - Reject malformed cancellation notification parameters (missing/invalid requestId, non-string reason, non-object metadata), without emitting any notification response or changing active cancellation state. Do not allow malformed initialized metadata to advance a legacy session. Preserve ID correlation and reuse of a completed modern request ID. Legacy clients themselves must use unique IDs within their session; this server does not retain an unbounded history of legacy IDs.
 - Added one deterministic notification-validation unit test and two actual-child-process regression tests (14 subprocess cases in total). These tests are authored, not executed. No GUI, configuration generator, individual graph operation, workflow, or dependency was changed.
-- Official OpenCode documentation confirms auto, legacy, and 2026-07-28 local modes. For a model-free connection smoke check, in a disposable project with a hand-written test configuration (mcp.servers, local absolute nodes-agent path, --empty, pool=false), run opencode --version and opencode mcp list for each mode. Require the NODES test server to be reported connected; this alone does not prove tool execution or cancellation. Complete the real client tool-call, cancellation and shutdown gate separately on Linux and Windows, recording exact binary/source SHA, client version and evidence. Do not treat the subprocess fixture as OpenCode itself.
+- Official OpenCode documentation confirms auto, legacy, and 2026-07-28 local modes. For a model-free connection smoke check, in a disposable project with a hand-written test configuration (mcp.servers, local absolute nodes-agent path, --empty, pool=false), run opencode --version and opencode mcp list for each mode. Require the NODES3D test server to be reported connected; this alone does not prove tool execution or cancellation. Complete the real client tool-call, cancellation and shutdown gate separately on Linux and Windows, recording exact binary/source SHA, client version and evidence. Do not treat the subprocess fixture as OpenCode itself.
 - Keep #1162 as the sole candidate; #809/#943/#1120/#1122 are overlapping, not additional merge prerequisites. Keep draft and #1031 open. No local cargo/rustfmt/OpenCode or direct GitHub clone DNS in this environment; exact updated SHA checks must be observed, not inferred.
 
 

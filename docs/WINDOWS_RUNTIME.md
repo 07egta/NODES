@@ -65,7 +65,7 @@ PEの通常/遅延DLLインポート検査、展開ファイルのSHA-256、
 
 ## 設定だけを初期状態に戻す（明示操作）
 
-NODESを全て終了してから、PowerShellで展開先またはインストール先から次を実行します。
+NODES3Dを全て終了してから、PowerShellで展開先またはインストール先から次を実行します。
 
 ```powershell
 $p = Start-Process -FilePath .\NODES.exe -ArgumentList '--reset-settings' -Wait -PassThru
@@ -77,7 +77,7 @@ Get-ChildItem -LiteralPath "$env:LOCALAPPDATA\NODES" -Directory -Filter 'setting
 settings.txt は元のバイトのまま settings-backup-... ディレクトリに移動されます。
 次回起動は既定設定を使用します。過去のバックアップ、recovery.morph、
 favorites.json、保存済み作品は変更しません。設定ファイル以外の復旧は対象外です。
-元に戻したい場合はNODESを終了し、新しいsettings.txtを別名で保存した上で
+元に戻したい場合はNODES3Dを終了し、新しいsettings.txtを別名で保存した上で
 バックアップのsettings.txtを元の位置にコピーしてください。
 アクセス拒否や通常ファイルでない設定パスでは処理を中止します。
 起動時に勝手に設定を削除したり、別インスタンスを終了したりしません。

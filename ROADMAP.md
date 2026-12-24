@@ -1,4 +1,4 @@
-# NODES 開発ロードマップ
+# NODES3D 開発ロードマップ
 
 更新: 2026-11-27 JST。実際の保存地点と直近の検証は [STATUS](docs/development/STATUS.md)、結果は [TEST_RESULTS](TEST_RESULTS.md) を参照。
 

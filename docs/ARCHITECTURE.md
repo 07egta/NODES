@@ -1,6 +1,6 @@
-# NODES architecture
+# NODES3D architecture
 
-更新: 2026-11-27 JST。現在の実装を記す。目標機能は [ROADMAP](../ROADMAP.md)、検証範囲は [TEST_RESULTS](../TEST_RESULTS.md) に分ける。crate名と実行ファイル名は既存互換のため `morphlet` / `NODES`、画面上の製品名はNODES。
+更新: 2026-11-27 JST。現在の実装を記す。目標機能は [ROADMAP](../ROADMAP.md)、検証範囲は [TEST_RESULTS](../TEST_RESULTS.md) に分ける。crate名と実行ファイル名は既存互換のため `morphlet` / `NODES`、画面上の製品名はNODES3D。
 
 ## 構成
 
@@ -42,7 +42,7 @@ Rustのライブラリがデータモデルと計算を提供し、同じpackage
 - SingleItem: matched branchごとにちょうど1個を要求する。
 - Custom: Script/Cluster固有の規則。
 
-新しいkernelは原則としてordinalの枝照合。元のevolve/allノードは既存graphの結果を変えないため、明示的なmatching設定が無い場合に従来のsame-path/broadcast規則を維持する。枝の選択方針はNODESの仕様であり、GH1/GH2全般の一致を保証しない。
+新しいkernelは原則としてordinalの枝照合。元のevolve/allノードは既存graphの結果を変えないため、明示的なmatching設定が無い場合に従来のsame-path/broadcast規則を維持する。枝の選択方針はNODES3Dの仕様であり、GH1/GH2全般の一致を保証しない。
 
 ## 評価と非同期UI
 

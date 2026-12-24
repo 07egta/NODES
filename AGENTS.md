@@ -1,4 +1,4 @@
-# NODES development instructions
+# NODES3D development instructions
 
 ## Implementation language
 
@@ -49,8 +49,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the current validation commands.
 
 ## SolidCraftからの内部実装の再利用
 
-SolidCraftの幾何処理など、NODESに必要な内部実装を再利用できます。
-[既存のカーネル統合PR #48](https://github.com/07egta/NODES/pull/48) と、対象ブランチにある橋渡し実装を先に確認し、同じ機能の重複を避けます。取り込む際は、再利用した範囲、上流リビジョン、ライセンス、変更点、NODESで実行した検証をPRまたは開発資料に残します。
+SolidCraftの幾何処理など、NODES3Dに必要な内部実装を再利用できます。
+[既存のカーネル統合PR #48](https://github.com/07egta/NODES/pull/48) と、対象ブランチにある橋渡し実装を先に確認し、同じ機能の重複を避けます。取り込む際は、再利用した範囲、上流リビジョン、ライセンス、変更点、NODES3Dで実行した検証をPRまたは開発資料に残します。
 
 ## OMEGA ∞ 並行開発
 
@@ -77,3 +77,4 @@ SolidCraftの幾何処理など、NODESに必要な内部実装を再利用で�
 
 - 2026-12-08: NODESをGrasshopper代替からAI・生成デザイン・精密CAD・シミュレーション・デジタル製造を統合する独立型ソフトへ発展させる方針を [docs/PRODUCT_DIRECTION.md](docs/PRODUCT_DIRECTION.md) に記録する。既存のPRの検証・統合を優先し、OSS活用は出典・ライセンス・実測を伴わせる。収益化は検討事項であり、料金・課金開始・ライセンス変更の決定ではない。
 - 2026-12-08: 開いているPRをすべてマージしていき、アプリとして完成させる。サブエージェントは10体ほどを継続して使ってよい。
+- 2026-12-24: アプリ名を NODES から **NODES3D**（大文字）に変更する。画面と利用者向け文書はNODES3Dと書く。既存の環境と作品を壊さないため、実行ファイル・配布物の名前（`NODES.exe` など）、設定フォルダー、保存・復旧ファイルの識別子、crate名 `nodes`、リポジトリのURLは変えない。
