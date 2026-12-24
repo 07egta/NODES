@@ -283,7 +283,7 @@ impl Setup {
                     let view = files::destination(&path, self.client);
                     self.destination_snapshot = Some((path.clone(), view));
                 }
-                ui.label("NODES MCP 接続先（選択した設定ファイルの確認結果）");
+                ui.label("NODES3D MCP 接続先（選択した設定ファイルの確認結果）");
                 if let Some((_, view)) = self
                     .destination_snapshot
                     .as_ref()
@@ -301,7 +301,7 @@ impl Setup {
             Err(e) => {
                 self.destination_snapshot = None;
                 Recovery::from_config(&e).show(ui);
-                ui.label("NODES MCP 接続先：不明（設定先を特定できません）");
+                ui.label("NODES3D MCP 接続先：不明（設定先を特定できません）");
             }
         }
         ui.label("表示は確認時点の設定で、実際に接続中の相手や有効な設定を保証しません。設定変更後は再確認してください。");
@@ -309,7 +309,7 @@ impl Setup {
         ui.label("別の設定スコープ、親フォルダーの .opencode、管理者ポリシーが優先される場合があります。クライアントを閉じ、同名の nodes が別設定にないことを確認してください。");
 
         ui.separator();
-        ui.heading("2. NODES MCP の起動設定");
+        ui.heading("2. NODES3D MCP の起動設定");
         ui.label("MCP 実行ファイル（信頼できる絶対パス、引用符なし）");
         if ui.text_edit_singleline(&mut self.server).changed() {
             self.invalidate();
@@ -428,7 +428,7 @@ impl eframe::App for Setup {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_check(ctx);
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.heading("NODES 外部 AI 接続（試験版）");
+            ui.heading("NODES3D 外部 AI 接続（試験版）");
             ui.label("新規登録はローカル stdio MCP・既定はプロジェクト単位。既存設定は下で確認できます。MCP サーバーや CAD 本体は変更しません。");
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.add_enabled_ui(self.checking.is_none(), |ui| {
@@ -450,7 +450,7 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        "NODES AI 接続",
+        "NODES3D AI 接続",
         options,
         Box::new(|cc| {
             let mut fonts = egui::FontDefinitions::default();

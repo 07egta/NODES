@@ -1,6 +1,7 @@
-﻿NODES Windows x64 開発版：はじめに
+﻿NODES3D Windows x64 開発版：はじめに
 
-NODES は、ノードをつないで形や数値を作るデスクトップ CAD です。
+NODES3D は、ノードをつないで形や数値を作るデスクトップ CAD です。
+旧名は NODES です。実行ファイル名は NODES.exe のままです。
 アプリを使うだけなら Rhino、Rust、C++ Build Tools は不要です。
 
 初回起動

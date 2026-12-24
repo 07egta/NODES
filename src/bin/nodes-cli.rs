@@ -36,7 +36,7 @@ const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 const PREVIEW_ITEMS: usize = 8;
 const MAX_ERROR_CHARS: usize = 2048;
 const HELP: &str = "\
-NODES offline console CLI
+NODES3D offline console CLI
 Usage:
   nodes-cli version (or --version)
   nodes-cli catalog

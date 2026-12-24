@@ -1153,7 +1153,7 @@ impl NavPreset {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Standard => "NODES 標準",
+            Self::Standard => "NODES3D 標準",
             Self::Trackpad => "トラックパッド",
             Self::Mouse => "マウス（中ボタン中心）",
         }
@@ -1392,7 +1392,7 @@ impl SettingsSnapshot {
                     concat!(
                         "設定を読み込めないため既定の設定で開始します。\n",
                         "元の設定は変更していません。保存できない場合は、",
-                        "NODES を閉じて設定ファイルを別名に退避してください。\n{}: {}"
+                        "NODES3D を閉じて設定ファイルを別名に退避してください。\n{}: {}"
                     ),
                     path.display(),
                     error

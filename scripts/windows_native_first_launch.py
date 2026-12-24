@@ -13,7 +13,7 @@ import sys
 import time
 import unittest
 
-TITLE = "NODES \u00b7 Geometry Studio"
+TITLE = "NODES3D \u00b7 Geometry Studio"
 
 
 def snapshot(local):

@@ -1,4 +1,4 @@
-# NODES 日本語用語集 / Japanese–English glossary
+# NODES3D 日本語用語集 / Japanese–English glossary
 
 対象: 3D ビュー、ノードキャンバス、選択、計測。日本語優先。英語は表示用の対訳であって保存ID・コマンドIDではない。既存名称を一括置換せず、文脈が一致する箇所から変更する。
 

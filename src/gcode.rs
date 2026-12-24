@@ -1067,7 +1067,7 @@ fn emit_ring(
 
 fn write_start(w: &mut Writer, s: &GcodeSettings) -> Result<(), String> {
     let h = s.layer_height_mm;
-    w.line("; NODES 花瓶モード G-code（未検証）")?;
+    w.line("; NODES3D 花瓶モード G-code（未検証）")?;
     w.line(&format!("; 機種: {}", s.printer.name_ja))?;
     w.line("; 開始・終了の G-code は一般的な例です。機種の説明書と照らして確認してください。")?;
     if s.preset.is_bambu() {

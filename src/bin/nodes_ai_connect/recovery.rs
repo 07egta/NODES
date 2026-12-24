@@ -27,7 +27,7 @@ impl Recovery {
         // Only recognize existing fixed diagnostics. Unknown OS/parser errors
         // stay unknown; their contents are never passed to an egui widget.
         match error {
-            "nodes-cli / NODES GUI は MCP サーバーではありません。" => {
+            "nodes-cli / NODES3D GUI は MCP サーバーではありません。" => {
                 Self::ServerExecutable
             }
             "既存のプロジェクトフォルダーを絶対パスで指定してください。"
@@ -262,7 +262,7 @@ mod tests {
             ),
             ("JSON の構文が不正です。", Recovery::ConfigInvalid, "構文"),
             (
-                "nodes-cli / NODES GUI は MCP サーバーではありません。",
+                "nodes-cli / NODES3D GUI は MCP サーバーではありません。",
                 Recovery::ServerExecutable,
                 "絶対パス",
             ),

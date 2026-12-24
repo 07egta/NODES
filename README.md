@@ -1,6 +1,8 @@
-# NODES
+# NODES3D
 
 **ノードをつないで、形を作る。** 日本語を中心にした、独立型デスクトップのパラメトリックCADです。Rhino・Grasshopperのインストールやログインは不要で、基本のモデリング、保存、書き出しはオフラインで利用できます。
+
+旧名は NODES です（2026年12月に改名）。実行ファイル名 `NODES.exe`、設定の保存場所、`.morph` ファイルは変わらないので、これまでの環境と作品をそのまま使えます。
 
 現在のΩ開発は [feat/nodes-omega-geometry](https://github.com/07egta/NODES/tree/feat/nodes-omega-geometry) と [Draft PR #16](https://github.com/07egta/NODES/pull/16) で進めています。以前の統合成果・関連PRの履歴も保全しています。**開発版であり、Grasshopperの完全互換版ではありません。** 最新の実行結果、既知の制限、再開手順は [TEST_RESULTS.md](https://github.com/07egta/NODES/blob/main/TEST_RESULTS.md) と [開発チェックポイント](docs/development/STATUS.md) を参照してください。
 
@@ -115,4 +117,4 @@ Windowsの生成先は `target\release\NODES.exe` です。`--locked` は同梱�
 - [依存関係の監査範囲と未確認事項](docs/DEPENDENCIES.md)
 - [第三者ライセンス・出典](docs/THIRD_PARTY_NOTICES.md)
 
-本アプリのソースはMITまたはApache-2.0の選択式ライセンスです。フォントと依存ライブラリにはそれぞれのライセンスが適用されます。新しい依存関係を追加する際は、ライセンスと再配布条件を確認してください。NODESは公開資料と数学を根拠にした独立実装であり、Rhino/Grasshopperの本体や非公開SDKを同梱しません。
+本アプリのソースはMITまたはApache-2.0の選択式ライセンスです。フォントと依存ライブラリにはそれぞれのライセンスが適用されます。新しい依存関係を追加する際は、ライセンスと再配布条件を確認してください。NODES3Dは公開資料と数学を根拠にした独立実装であり、Rhino/Grasshopperの本体や非公開SDKを同梱しません。

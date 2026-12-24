@@ -20,8 +20,8 @@ const MAX_ENTITIES: u64 = 1_000_000;
 const RHINO_3DM_MAGIC: &[u8] = b"3D Geometry File Format ";
 const RHINO9_ARCHIVE_VERSION: u64 = 90;
 const RHINO_HEADER_SEARCH_BYTES: usize = 33_554_432;
-const RHINO9_ARCHIVE_GUIDANCE: &str = "Rhino 9 のネイティブ 3DM（archive 90）を検出しました。現在の NODES は、この形式に含まれる新しいテーブル（セクション スタイルなど）をまだ読み取れません。形式の回避策として、Rhino の「名前を付けて保存」で「Rhino 8 互換ファイル（archive 80）」を選んで別名で保存し、そのコピーを読み込んでください。これは形式を変える回避策であり、archive 80 に保存し直しても、NODES が読み込めるジオメトリの範囲を保証するものではありません。";
-const RHINO9_NONEMPTY_V9_DATA_GUIDANCE: &str = "この Rhino 9 ファイルには、セクション スタイルやマークアップなど、NODES がまだ読み取れない V9 データが含まれています。元ファイルには手を加えず、Rhino 8 互換形式で別名のコピーを保存して読み込んでください。";
+const RHINO9_ARCHIVE_GUIDANCE: &str = "Rhino 9 のネイティブ 3DM（archive 90）を検出しました。現在の NODES3D は、この形式に含まれる新しいテーブル（セクション スタイルなど）をまだ読み取れません。形式の回避策として、Rhino の「名前を付けて保存」で「Rhino 8 互換ファイル（archive 80）」を選んで別名で保存し、そのコピーを読み込んでください。これは形式を変える回避策であり、archive 80 に保存し直しても、NODES3D が読み込めるジオメトリの範囲を保証するものではありません。";
+const RHINO9_NONEMPTY_V9_DATA_GUIDANCE: &str = "この Rhino 9 ファイルには、セクション スタイルやマークアップなど、NODES3D がまだ読み取れない V9 データが含まれています。元ファイルには手を加えず、Rhino 8 互換形式で別名のコピーを保存して読み込んでください。";
 const RHINO9_UNSUPPORTED_TABLE_TYPES: [u32; 3] = [0x1000_0027, 0x1000_0028, 0x1000_0029];
 
 /// Returns the absolute start of a genuine Rhino archive-90 header.
