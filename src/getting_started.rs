@@ -17,7 +17,7 @@ pub fn show(ctx: &egui::Context, open: &mut bool, scale: &mut f32) -> (Option<Ac
     let mut action = None;
     let mut scale_committed = false;
     let available = ctx.content_rect().size();
-    egui::Window::new("NODES の使い方")
+    egui::Window::new("NODES3D の使い方")
         .open(open)
         .collapsible(false)
         .resizable(false)
@@ -132,7 +132,7 @@ pub fn show(ctx: &egui::Context, open: &mut bool, scale: &mut f32) -> (Option<Ac
                             ctx.set_zoom_factor(*scale);
                         }
                     });
-                    ui.label(theme::small(concat!("NODES ", env!("CARGO_PKG_VERSION"))));
+                    ui.label(theme::small(concat!("NODES3D ", env!("CARGO_PKG_VERSION"))));
                 });
         });
     if action.is_some() {

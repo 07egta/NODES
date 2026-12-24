@@ -1817,7 +1817,7 @@ impl GcodeJob {
         };
 
         // Start.
-        t.line("; NODES で作成した G-code（実機では未検証です）")?;
+        t.line("; NODES3D で作成した G-code（実機では未検証です）")?;
         t.line(&format!("; 機種: {}", pr.spec.name_ja))?;
         t.line("; 開始・終了の G-code は一般的な例です。機種の説明書と照らして確認し、初回は印刷を見守ってください。")?;
         if pr.spec.firmware == Firmware::Bambu {

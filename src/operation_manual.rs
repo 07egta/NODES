@@ -63,7 +63,7 @@ pub fn show(ctx: &egui::Context, open: &mut bool) {
         return;
     }
     let available = ctx.content_rect().size();
-    egui::Window::new("NODES 操作マニュアル（オフライン）")
+    egui::Window::new("NODES3D 操作マニュアル（オフライン）")
         .open(open)
         .resizable(true)
         .default_size([740.0, 590.0])

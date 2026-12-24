@@ -1068,7 +1068,7 @@ pub(super) fn map(tree: &Tree, expression: &str) -> Result<Tree, String> {
         for (expected, (actual, value)) in slots.iter().enumerate() {
             if *actual != expected {
                 return Err(format!(
-                    "出力枝 {} の要素indexに空きがあります。{} の位置に Null が必要ですが、NODES の現行データ型では表現できません。",
+                    "出力枝 {} の要素indexに空きがあります。{} の位置に Null が必要ですが、NODES3D の現行データ型では表現できません。",
                     super::path_text(&path),
                     expected
                 ));

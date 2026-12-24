@@ -2228,7 +2228,7 @@ impl NodesApp {
             // Put a reference marker there, never the graph or its parameters.
             static NEXT_MARKER: AtomicU64 = AtomicU64::new(0);
             let marker = format!(
-                "NODES: ノードをコピーしました（アプリ内のみ） [{}-{}]",
+                "NODES3D: ノードをコピーしました（アプリ内のみ） [{}-{}]",
                 std::process::id(),
                 NEXT_MARKER.fetch_add(1, Ordering::Relaxed),
             );
@@ -2898,7 +2898,7 @@ impl NodesApp {
                             ui.painter().circle_filled(p, 2.6, theme::teal());
                         }
                         ui.label(
-                            RichText::new("NODES")
+                            RichText::new("NODES3D")
                                 .strong()
                                 .size(18.)
                                 .color(theme::ink()),
@@ -3224,7 +3224,7 @@ impl NodesApp {
                                 ui.close();
                             }
                             ui.separator();
-                            if ui.button("NODES について").clicked() {
+                            if ui.button("NODES3D について").clicked() {
                                 self.about_open = true;
                                 ui.close();
                             }
@@ -7908,7 +7908,7 @@ fn safe_name(name: &str) -> String {
         .take(70)
         .collect();
     if result.trim().is_empty() {
-        "NODES".into()
+        "NODES3D".into()
     } else {
         result
     }
@@ -7921,7 +7921,7 @@ mod export_3dm_ui_tests {
     fn default_3dm_file_name_ends_with_the_3dm_extension() {
         assert_eq!(export_3dm_file_name("作品"), "作品.3dm");
         assert!(export_3dm_file_name("a/b:c").ends_with(".3dm"));
-        assert_eq!(export_3dm_file_name(""), "NODES.3dm");
+        assert_eq!(export_3dm_file_name(""), "NODES3D.3dm");
     }
 
     #[test]
@@ -11884,7 +11884,7 @@ mod tests {
     #[test]
     fn file_name_is_path_safe() {
         assert_eq!(safe_name("a/b:c*"), "abc");
-        assert_eq!(safe_name(""), "NODES");
+        assert_eq!(safe_name(""), "NODES3D");
     }
     #[test]
     fn export_never_silently_drops_a_failed_output() {

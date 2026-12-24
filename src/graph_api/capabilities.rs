@@ -165,7 +165,7 @@ fn grasshopper_outputs(kind: NodeKind, count: usize) -> Json {
         NodeKind::Point => (
             "https://grasshopperdocs.com/components/grasshoppervector/constructPoint.html",
             json!([{"name": "Point", "id": "Pt", "type": "Point"}]),
-            "NODES additionally exposes XYZ projections; GH1 separates point deconstruction.",
+            "NODES3D additionally exposes XYZ projections; GH1 separates point deconstruction.",
         ),
         NodeKind::ConstructVector => (
             "https://grasshopperdocs.com/components/grasshoppervector/vectorXYZ.html",
@@ -173,7 +173,7 @@ fn grasshopper_outputs(kind: NodeKind, count: usize) -> Json {
                 {"name": "Vector", "id": "V", "type": "Vector"},
                 {"name": "Length", "id": "L", "type": "Number"}
             ]),
-            "NODES uses Point tuples and XYZ projections; GH1 Length is not a declared port.",
+            "NODES3D uses Point tuples and XYZ projections; GH1 Length is not a declared port.",
         ),
         NodeKind::SetDispatch => (
             "https://grasshopperdocs.com/components/grasshoppersets/dispatch.html",
@@ -181,7 +181,7 @@ fn grasshopper_outputs(kind: NodeKind, count: usize) -> Json {
                 {"name": "List A", "id": "A", "type": "Generic Data"},
                 {"name": "List B", "id": "B", "type": "Generic Data"}
             ]),
-            "NODES keeps an extra side-selected primary; named A/B require the tagged graph.",
+            "NODES3D keeps an extra side-selected primary; named A/B require the tagged graph.",
         ),
         _ => {
             return json!({

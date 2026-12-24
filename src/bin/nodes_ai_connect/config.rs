@@ -83,7 +83,7 @@ impl Launch {
                 name.eq_ignore_ascii_case("nodes-cli") || name.eq_ignore_ascii_case("NODES")
             })
         {
-            return Err("nodes-cli / NODES GUI は MCP サーバーではありません。".into());
+            return Err("nodes-cli / NODES3D GUI は MCP サーバーではありません。".into());
         }
         // All clients interpret at least some interpolation patterns. Reject
         // them rather than silently changing a literal path or argument.

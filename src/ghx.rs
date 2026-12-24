@@ -732,7 +732,7 @@ fn scalar_default(e: &Element) -> Res<Option<f64>> {
             // Compare in i128 so the saturating f64 -> i64 boundary cannot
             // mistake i64::MAX rounded to 2^63 for an exact conversion.
             if converted as i128 != i128::from(integer) {
-                return Err("GHX int64 cannot be represented exactly as a NODES number".into());
+                return Err("GHX int64 cannot be represented exactly as a NODES3D number".into());
             }
             converted
         }
@@ -760,7 +760,7 @@ fn set_number(graph: &mut Graph, id: NodeId, key: &str, value: f64) -> Res<()> {
         || value > spec.max
         || (spec.integer && value.fract() != 0.0)
     {
-        return Err(format!("numeric value out of NODES range: {key}"));
+        return Err(format!("numeric value out of NODES3D range: {key}"));
     }
     n.params.insert(key.into(), value);
     Ok(())

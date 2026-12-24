@@ -491,7 +491,7 @@ pub fn spec(k: NodeKind) -> &'static NodeSpec {
         CurveExtremes => spec!(
             "曲線の最高点・最低点",
             "curve extremes highest lowest x-tremez plane normal",
-            "Grasshopper 1 Extremes互換: 平面法線方向の最高点(H)と最低点(L)。mode=0/1で選択。mode=2/3はNODES拡張の正規化曲線パラメータ。基準平面は原点と法線で指定。複数同値極値は最小パラメータを採用、全区間平坦時は始点を採用。解析保証は折れ線と低次数非有理NURBSに限り、それ以外は明示エラー。",
+            "Grasshopper 1 Extremes互換: 平面法線方向の最高点(H)と最低点(L)。mode=0/1で選択。mode=2/3はNODES3D拡張の正規化曲線パラメータ。基準平面は原点と法線で指定。複数同値極値は最小パラメータを採用、全区間平坦時は始点を採用。解析保証は折れ線と低次数非有理NURBSに限り、それ以外は明示エラー。",
             Any,
             [
                 C,
