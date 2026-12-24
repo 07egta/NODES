@@ -2,13 +2,14 @@
 //! read-only execution snapshot; this module neither edits wires nor serializes
 //! a second graph format. In particular, input binding order is not sorted.
 use super::{checked_tree, same_output};
+use crate::clock::Instant;
 use crate::data_tree;
 use crate::model::{DataType, MAX_NODES, MAX_TOTAL_WEIGHT, NodeId, Tree};
 use crate::multi_port::{PortId, PortRef};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const MAX_PORTS: usize = 65_536;
 const MAX_BINDINGS: usize = 262_144;

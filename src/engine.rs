@@ -5,6 +5,7 @@ mod outputs;
 pub mod port_eval;
 pub use outputs::{NodeResult, Outputs};
 
+use crate::clock::Instant;
 use crate::data_tree as dt;
 use crate::model::*;
 use std::borrow::Cow;
@@ -12,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 mod expression_cache;
 mod scheduler;
