@@ -183,7 +183,10 @@ fn notify_launch_failure(log: Option<&Path>, software: bool) {
     };
     let message = format!("NODES3D を起動または実行できませんでした。\n{guidance}\n{detail}");
     let message: Vec<u16> = message.encode_utf16().chain(Some(0)).collect();
-    let caption: Vec<u16> = "NODES3D - 起動エラー".encode_utf16().chain(Some(0)).collect();
+    let caption: Vec<u16> = "NODES3D - 起動エラー"
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
     // SAFETY: Both buffers are live, NUL-terminated UTF-16 for the duration
     // of the synchronous Win32 call. A null HWND selects no owner window.
     unsafe {
