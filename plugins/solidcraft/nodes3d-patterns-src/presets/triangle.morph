@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "name": "三角",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "tri_panels",
+        "name": "三角パネル",
+        "position": [
+          20,
+          30
+        ],
+        "params": {
+          "nx": 18,
+          "ny": 10,
+          "size": 12,
+          "fill": 1
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 1,
+        "kind": "output",
+        "name": "出力",
+        "position": [
+          280,
+          30
+        ],
+        "params": {},
+        "inputs": {
+          "geometry": 0
+        },
+        "preview": true
+      }
+    ],
+    "next_id": 2
+  },
+  "pan": [
+    24,
+    80
+  ],
+  "zoom": 0.8
+}

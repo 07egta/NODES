@@ -1,0 +1,10 @@
+{
+  "entry": "graph",
+  "params": {
+    "json": "{\"schema_version\":1,\"name\":\"箱\",\"graph\":{\"nodes\":[{\"id\":0,\"kind\":\"box\",\"name\":\"箱\",\"position\":[0,0],\"params\":{\"width\":10,\"depth\":10,\"height\":10},\"inputs\":{},\"preview\":false},{\"id\":1,\"kind\":\"output\",\"name\":\"出力\",\"position\":[200,0],\"params\":{},\"inputs\":{\"geometry\":0},\"preview\":true}],\"next_id\":2}}"
+  },
+  "expect": {
+    "error": "invalid_input",
+    "message": "曲線がありません"
+  }
+}

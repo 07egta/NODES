@@ -1,0 +1,21 @@
+{
+  "entry": "pattern",
+  "params": {
+    "pattern": "asanoha",
+    "size": 24,
+    "operation": "raise",
+    "area": "lines",
+    "depth": 0.8,
+    "width": 90,
+    "height": 60
+  },
+  "expect": {
+    "model": {
+      "body_count": 1,
+      "total": {
+        "volume_mm3": 17593.094
+      }
+    },
+    "tolerance": 1e-06
+  }
+}

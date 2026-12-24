@@ -1,0 +1,33 @@
+{
+  "entry": "pattern",
+  "params": {
+    "pattern": "sunflower",
+    "size": 7,
+    "dot": 4,
+    "edge": "whole",
+    "place": "face",
+    "face": [
+      {
+        "type": "face",
+        "body": "Part",
+        "index": 0,
+        "point": [
+          5,
+          30,
+          10
+        ]
+      }
+    ],
+    "margin": 4
+  },
+  "design": "designs/plate-with-hole.json",
+  "expect": {
+    "model": {
+      "body_count": 1,
+      "total": {
+        "volume_mm3": 42894.868
+      }
+    },
+    "tolerance": 1e-06
+  }
+}
