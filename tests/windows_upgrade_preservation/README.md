@@ -27,7 +27,7 @@ python $qa compare before.json installed.json removed.json
 ## 合格条件と非対象
 
 - 各段階で同一プロフィール、同一プロジェクト一覧、実 settings.txt / favorites.json / .morph のサイズと SHA256 が一致する。
-- 旧版のみ→両版→新版のみ。対象ファイル・manifest・リンクの欠損または残留は失敗。旧、新それぞれの NODES.exe が自身の manifest と一致し、.lnk が正しい exe を指し、引数が空であること。両版時の旧リンクと、旧削除後の新リンクの target、arguments、working directory、icon は保持されること。リンクのバイト同一性は要求しない。
+- 旧版のみ→両版→新版のみ。対象ファイル・manifest・リンクの欠損または残留は失敗。旧、新それぞれの NODES3D.exe が自身の manifest と一致し、.lnk が正しい exe を指し、引数が空であること。両版時の旧リンクと、旧削除後の新リンクの target、arguments、working directory、icon は保持されること。リンクのバイト同一性は要求しない。
 - 異なる source SHA でなく同一ソースの test1/test2 は不可。version がない/同じ場合は製品 version 更新 NOT_VERIFIED。順序や真正性は取得手順で確認する。
 - 比較 JSON は証拠の整合性の検証であって、OS の実動作・GUI の復元・署名・作品の意味的互換性・クラッシュ復旧を保証しない。証拠にはパスとハッシュが含まれるので個人PCの証拠は公開しない。通常のPCでのアンインストール試験は行わない。
 

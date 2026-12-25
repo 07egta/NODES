@@ -18,16 +18,18 @@ SetCompressor zlib
 !endif
 !include "${PAYLOAD_INCLUDE}"
 
+; The install folder and registry identifiers keep the former name (NODES) so that
+; builds from before and after the December 2026 rename can be installed side by side.
 !define ARP "Software\Microsoft\Windows\CurrentVersion\Uninstall\07egta.NODES.${BUILD_ID}"
 !define PROG "Software\Classes\07egta.NODES.Morph"
 !define OPENWITH "Software\Classes\.morph\OpenWithProgids"
-!define SHORTCUT "NODES (${BUILD_ID}).lnk"
+!define SHORTCUT "NODES3D (${BUILD_ID}).lnk"
 
-Name "NODES (${BUILD_ID})"
+Name "NODES3D (${BUILD_ID})"
 OutFile "${OUTPUT}"
 InstallDir "$LOCALAPPDATA\Programs\NODES\${BUILD_ID}"
-!define MUI_ICON "${PAYLOAD}\NODES.ico"
-!define MUI_UNICON "${PAYLOAD}\NODES.ico"
+!define MUI_ICON "${PAYLOAD}\NODES3D.ico"
+!define MUI_UNICON "${PAYLOAD}\NODES3D.ico"
 ShowInstDetails show
 ShowUninstDetails show
 
@@ -60,7 +62,7 @@ Function .onInit
     Abort
 FunctionEnd
 
-Section "NODES" SEC_APP
+Section "NODES3D" SEC_APP
   SetShellVarContext current
   SetRegView 64
   ClearErrors
@@ -72,18 +74,18 @@ Section "NODES" SEC_APP
   IfErrors failed
   SetOutPath "$INSTDIR"
   IfErrors failed
-  CreateShortcut "$SMPROGRAMS\${SHORTCUT}" "$INSTDIR\NODES.exe" "" "$INSTDIR\NODES.ico"
+  CreateShortcut "$SMPROGRAMS\${SHORTCUT}" "$INSTDIR\NODES3D.exe" "" "$INSTDIR\NODES3D.ico"
   IfErrors failed
 
-  ; Offer NODES in Open With; never modify UserChoice or the default extension value.
-  WriteRegStr HKCU "${PROG}" "" "NODES project"
-  WriteRegStr HKCU "${PROG}\DefaultIcon" "" '"$INSTDIR\NODES.ico",0'
-  WriteRegStr HKCU "${PROG}\shell\open\command" "" '"$INSTDIR\NODES.exe" "%1"'
+  ; Offer NODES3D in Open With; never modify UserChoice or the default extension value.
+  WriteRegStr HKCU "${PROG}" "" "NODES3D project"
+  WriteRegStr HKCU "${PROG}\DefaultIcon" "" '"$INSTDIR\NODES3D.ico",0'
+  WriteRegStr HKCU "${PROG}\shell\open\command" "" '"$INSTDIR\NODES3D.exe" "%1"'
   WriteRegStr HKCU "${OPENWITH}" "07egta.NODES.Morph" ""
-  WriteRegStr HKCU "${ARP}" "DisplayName" "NODES (${BUILD_ID})"
+  WriteRegStr HKCU "${ARP}" "DisplayName" "NODES3D (${BUILD_ID})"
   WriteRegStr HKCU "${ARP}" "Publisher" "07egta"
   WriteRegStr HKCU "${ARP}" "InstallLocation" "$INSTDIR"
-  WriteRegStr HKCU "${ARP}" "DisplayIcon" "$INSTDIR\NODES.ico"
+  WriteRegStr HKCU "${ARP}" "DisplayIcon" "$INSTDIR\NODES3D.ico"
   WriteRegStr HKCU "${ARP}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegStr HKCU "${ARP}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
   WriteRegDWORD HKCU "${ARP}" "NoModify" 1
@@ -109,7 +111,7 @@ FunctionEnd
 
 ; Compare an installed project with the exact embedded original.
 ; Only delete a byte-for-byte match. Missing/unreadable/changed files are kept.
-; The caller must keep NODES closed; this is not a concurrent-edit transaction.
+; The caller must keep NODES3D closed; this is not a concurrent-edit transaction.
 Function un.RemoveUnchangedExample
   Pop $0
   ClearErrors
@@ -170,7 +172,7 @@ Section "Uninstall"
   IfErrors busy
   Delete "$SMPROGRAMS\${SHORTCUT}"
   ReadRegStr $0 HKCU "${PROG}\shell\open\command" ""
-  StrCmp $0 '"$INSTDIR\NODES.exe" "%1"' 0 preserve
+  StrCmp $0 '"$INSTDIR\NODES3D.exe" "%1"' 0 preserve
     DeleteRegValue HKCU "${OPENWITH}" "07egta.NODES.Morph"
     DeleteRegKey HKCU "${PROG}"
   preserve:
@@ -181,6 +183,6 @@ Section "Uninstall"
   Goto done
   busy:
     SetErrorLevel 5
-    Abort "NODES を終了してから再試行してください。"
+    Abort "NODES3D を終了してから再試行してください。"
   done:
 SectionEnd

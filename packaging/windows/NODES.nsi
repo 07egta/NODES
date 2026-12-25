@@ -1,6 +1,8 @@
 Unicode true
-Name "NODES"
-OutFile "NODES-Setup-x64.exe"
+; Shown names and file names are NODES3D. The install folder, the uninstall key and
+; the file class keep the former name, so this replaces an installed NODES in place.
+Name "NODES3D"
+OutFile "NODES3D-Setup-x64.exe"
 RequestExecutionLevel user
 InstallDir "$LOCALAPPDATA\Programs\NODES"
 SetCompressor zlib
@@ -34,7 +36,11 @@ Section
   SetOutPath "$INSTDIR"
   SetOverwrite on
   ClearErrors
-  File "${PAYLOAD}\NODES.exe"
+  File "${PAYLOAD}\NODES3D.exe"
+  IfErrors failed
+  ; The same application before the December 2026 rename. Fails while it is running.
+  Delete "$INSTDIR\NODES.exe"
+  IfErrors failed
   File "${PAYLOAD}\nodes-cli.exe"
   !ifdef NODES_INCLUDE_AGENT
     File "${PAYLOAD}\nodes-agent.exe"
@@ -55,23 +61,24 @@ Section
   SetOutPath "$INSTDIR"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   IfErrors failed
-  WriteRegStr HKCU "${CLASS}" "" "NODES Project"
-  WriteRegStr HKCU "${CLASS}\DefaultIcon" "" "$INSTDIR\NODES.exe,0"
-  WriteRegStr HKCU "${CLASS}\shell\open\command" "" '$"$INSTDIR\NODES.exe$" $"%1$"'
+  WriteRegStr HKCU "${CLASS}" "" "NODES3D Project"
+  WriteRegStr HKCU "${CLASS}\DefaultIcon" "" "$INSTDIR\NODES3D.exe,0"
+  WriteRegStr HKCU "${CLASS}\shell\open\command" "" '"$INSTDIR\NODES3D.exe" "%1"'
   WriteRegStr HKCU "Software\Classes\.morph\OpenWithProgids" "NODES.Project" ""
-  WriteRegStr HKCU "${UNKEY}" "DisplayName" "NODES"
+  WriteRegStr HKCU "${UNKEY}" "DisplayName" "NODES3D"
   WriteRegStr HKCU "${UNKEY}" "InstallLocation" "$INSTDIR"
-  WriteRegStr HKCU "${UNKEY}" "DisplayIcon" "$INSTDIR\NODES.exe"
-  WriteRegStr HKCU "${UNKEY}" "UninstallString" '$"$INSTDIR\Uninstall.exe$"'
+  WriteRegStr HKCU "${UNKEY}" "DisplayIcon" "$INSTDIR\NODES3D.exe"
+  WriteRegStr HKCU "${UNKEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegDWORD HKCU "${UNKEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNKEY}" "NoRepair" 1
-  CreateShortCut "$SMPROGRAMS\NODES.lnk" "$INSTDIR\NODES.exe"
+  CreateShortCut "$SMPROGRAMS\NODES3D.lnk" "$INSTDIR\NODES3D.exe"
+  Delete "$SMPROGRAMS\NODES.lnk"
   IfErrors failed
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
   Goto done
 failed:
   SetErrorLevel 1
-  Abort "Installation failed. Close NODES and retry."
+  Abort "Installation failed. Close NODES3D and retry."
 done:
 SectionEnd
 
@@ -83,7 +90,7 @@ FunctionEnd
 
 Section "Uninstall"
   ClearErrors
-  Delete "$INSTDIR\NODES.exe"
+  Delete "$INSTDIR\NODES3D.exe"
   Delete "$INSTDIR\nodes-cli.exe"
   !ifdef NODES_INCLUDE_AGENT
     Delete "$INSTDIR\nodes-agent.exe"
@@ -96,7 +103,7 @@ Section "Uninstall"
   Delete "$INSTDIR\SHA256SUMS.txt"
   ; Distribution assets deliberately retained rather than recursively deleting
   ; potentially user-modified examples or arbitrary files.
-  Delete "$SMPROGRAMS\NODES.lnk"
+  Delete "$SMPROGRAMS\NODES3D.lnk"
   DeleteRegValue HKCU "Software\Classes\.morph\OpenWithProgids" "NODES.Project"
   DeleteRegKey HKCU "${CLASS}"
   DeleteRegKey HKCU "${UNKEY}"
@@ -106,6 +113,6 @@ Section "Uninstall"
   Goto done
 failed:
   SetErrorLevel 1
-  Abort "Close NODES before uninstalling."
+  Abort "Close NODES3D before uninstalling."
 done:
 SectionEnd

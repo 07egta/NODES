@@ -51,13 +51,13 @@ function Verify-Payload([string]$Directory, [string]$Setup) {
 }
 function Verify-Association([string]$Directory) {
     $actual = (Get-Item -LiteralPath $prog).GetValue('')
-    $expected = '"{0}\NODES.exe" "%1"' -f $Directory
+    $expected = '"{0}\NODES3D.exe" "%1"' -f $Directory
     Assert-True ($actual -ceq $expected) 'Wrong file association command'
     Assert-True ((Get-Item -LiteralPath $openWith).GetValueNames() -contains '07egta.NODES.Morph') 'Missing OpenWith entry'
 }
 function Verify-Registration([string]$Directory, [string]$Id) {
     $key = Join-Path $arp "07egta.NODES.$Id"
-    $shortcut = Join-Path $shortcutRoot "NODES ($Id).lnk"
+    $shortcut = Join-Path $shortcutRoot "NODES3D ($Id).lnk"
     Assert-True ((Get-ItemProperty -LiteralPath $key).InstallLocation -ieq $Directory) 'Wrong install location'
     Assert-True (Test-Path -LiteralPath $shortcut -PathType Leaf) 'Missing Start Menu shortcut'
 }
@@ -67,7 +67,7 @@ function Verify-Removed([string]$Directory, [string]$Id, [string]$Setup) {
         Assert-True (-not (Test-Path -LiteralPath (Join-Path $Directory $name))) "Uninstall left $name"
     }
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $arp "07egta.NODES.$Id"))) 'Uninstall registry remains'
-    Assert-True (-not (Test-Path -LiteralPath (Join-Path $shortcutRoot "NODES ($Id).lnk"))) 'Shortcut remains'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $shortcutRoot "NODES3D ($Id).lnk"))) 'Shortcut remains'
 }
 
 foreach ($path in @($first,$second,$sentinel,$projectSentinel,$prog)) {
@@ -84,7 +84,7 @@ Invoke-Setup $FirstSetup
 Verify-Payload $first $FirstSetup
 Verify-Association $first
 Verify-Registration $first $FirstId
-& scripts/test-windows-startup.ps1 -Exe (Join-Path $first 'NODES.exe') -Evidence (Join-Path $Evidence 'installed-startup') -SkipGui
+& scripts/test-windows-startup.ps1 -Exe (Join-Path $first 'NODES3D.exe') -Evidence (Join-Path $Evidence 'installed-startup') -SkipGui
 # Duplicate install must refuse to overwrite the first slot.
 Invoke-Setup $FirstSetup 2
 Verify-Payload $first $FirstSetup

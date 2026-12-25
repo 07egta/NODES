@@ -62,7 +62,7 @@ manifest 同一性、x64 PE と実行ファイル一覧、署名**証拠**のハ
    Windows 実行の結果は NOT_RUN/PASS/FAIL とし、失敗時は作業ディレクトリを
    残す。通常の PC では使用せず snapshot を戻す。手動で registry を削除しない。
 4. 別のクリーン snapshot で、Python/開発ツールなし・ネット切断のまま、
-   ZIP を日本語/空白パスに展開し Explorer から NODES.exe を起動。
+   ZIP を日本語/空白パスに展開し Explorer から NODES3D.exe を起動。
    画面が表示され、空グラフを作成、サンプル .morph を開き、保存し、再度開き、
    STL 出力できることを確認。新旧を別フォルダに配置し旧作品を新版で開く。
    旧フォルダ削除後の新版起動、作品保存先の保持を確認。

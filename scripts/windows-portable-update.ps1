@@ -49,6 +49,12 @@ function Assert-Relative([string]$Name) {
         }
     }
 }
+# Packages from before the December 2026 rename ship NODES.exe. Installed ones must
+# stay valid, or an updated user could not roll back.
+function Gui-Name($Manifest) {
+    if (@($Manifest.files | Where-Object { $_.path -ceq 'NODES3D.exe' }).Count) { return 'NODES3D.exe' }
+    return 'NODES.exe'
+}
 function Hash-File([string]$Path) {
     return (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLowerInvariant()
 }
@@ -163,7 +169,7 @@ function Verify-Slot([string]$Directory, [string]$Source, [string]$ManifestHash)
         $size += $item.Length
         if ($size -gt $maxTotal -or $seen.Count -gt $maxEntries) { throw 'Manifest size/count limit' }
     }
-    $expected = @('NODES.exe','nodes-cli.exe')
+    $expected = @((Gui-Name $m),'nodes-cli.exe')
     if ($m.agent_available) { $expected += 'nodes-agent.exe' }
     Assert-PeInventory $m $expected
     if ($seen.Contains('nodes-agent.exe') -ne $m.agent_available) { throw 'Agent inventory mismatch' }
@@ -311,13 +317,13 @@ function Test-AgentProtocol([string]$Directory, [string]$Scratch, [string]$Syste
         $process.Dispose()
     }
 }
-function Test-Launch([string]$Directory, [bool]$Agent) {
+function Test-Launch([string]$Directory, [bool]$Agent, [string]$Gui) {
     $scratch = Join-Path $root ('.probe-' + [Guid]::NewGuid().ToString('N'))
     [IO.Directory]::CreateDirectory($scratch) | Out-Null
     try {
         $empty = Join-Path $scratch 'empty.txt'
         [IO.File]::WriteAllBytes($empty, [byte[]]@())
-        $cases = @(@{name='NODES.exe'; arg='--node-catalog'; probe='gui'; input=$empty},
+        $cases = @(@{name=$Gui; arg='--node-catalog'; probe='gui'; input=$empty},
                    @{name='nodes-cli.exe'; arg='catalog'; probe='cli'; input=$empty})
         if ($Agent) { $cases += @{name='nodes-agent.exe'; arg='--empty'; probe='eof'; input=$empty} }
         # Like packaged_smoke.py, do not let developer runtimes mask missing
@@ -340,7 +346,7 @@ function Test-Launch([string]$Directory, [bool]$Agent) {
                 if (-not $process.WaitForExit(40000)) { $process.Kill(); $process.WaitForExit(); throw "Startup timeout: $exe" }
                 if ($process.ExitCode -ne 0) { throw "Startup failed: $exe (exit $($process.ExitCode)); check runtime dependencies" }
                 if ((Get-Item -LiteralPath $stdout).Length -gt 32MB) { throw 'Oversized startup output' }
-                if ($case.name -eq 'NODES.exe') {
+                if ($case.probe -eq 'gui') {
                     try {
                         $raw = Get-Content -Raw -LiteralPath $stdout -Encoding UTF8
                         if ([string]::IsNullOrWhiteSpace($raw)) { throw 'Empty catalog' }
@@ -412,7 +418,7 @@ try {
         if (-not $state -or -not $state.previous) { throw 'No previous verified slot' }
         $activePath = Slot-Directory $state.previous
         $m = Verify-Slot $activePath $state.previous.source $state.previous.manifest_sha256
-        Test-Launch $activePath $m.agent_available
+        Test-Launch $activePath $m.agent_available (Gui-Name $m)
         Write-State $state.previous $state.active
     } else {
         if (-not $Archive -or $ExpectedSha256 -notmatch '^[0-9a-fA-F]{64}$' -or $ExpectedSource -cnotmatch '^[0-9a-f]{40}$') {
@@ -433,21 +439,21 @@ try {
         try {
             Expand-VerifiedZip ([IO.Path]::GetFullPath($Archive)) $stage $archiveHash
             $m = Verify-Slot $stage $ExpectedSource ''
-            Test-Launch $stage $m.agent_available
+            Test-Launch $stage $m.agent_available (Gui-Name $m)
             $entry = @{slot=$slot; source=$ExpectedSource; archive_sha256=$archiveHash; manifest_sha256=(Hash-File (Join-Path $stage 'MANIFEST.json'))}
             if (-not (Test-Path -LiteralPath $activePath)) {
                 [IO.Directory]::Move($stage, $activePath)
             }
             # Verify and launch from the final absolute path before activating it.
             $m = Verify-Slot $activePath $ExpectedSource $entry.manifest_sha256
-            Test-Launch $activePath $m.agent_available
+            Test-Launch $activePath $m.agent_available (Gui-Name $m)
             $previous = if ($state) { $state.active } else { $null }
             Write-State $entry $previous
         } finally { if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force } }
     }
     [pscustomobject]@{
         channel = $Channel; version = $m.version; source = $m.source; directory = $activePath
-        gui = Join-Path $activePath 'NODES.exe'; cli = Join-Path $activePath 'nodes-cli.exe'
+        gui = Join-Path $activePath (Gui-Name $m); cli = Join-Path $activePath 'nodes-cli.exe'
         agent = if ($m.agent_available) { Join-Path $activePath 'nodes-agent.exe' } else { $null }
         pe_imports = $m.pe_imports
         interactive_gui_verified = $false

@@ -7,6 +7,7 @@ No GUI, codecs or production binary are tested here.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -121,14 +122,14 @@ def uninstall(directory, work):
     copied = Path(tempfile.mkdtemp(dir=work)) / "Uninstall.exe"
     shutil.copyfile(directory / "Uninstall.exe", copied)
     command(f'"{copied}" /S _?={directory}', cwd=work)
-    absent([directory / "NODES.exe", directory / "nodes-cli.exe",
+    absent([directory / "NODES3D.exe", directory / "nodes-cli.exe",
             directory / "Uninstall.exe"], "uninstall")
 
 
 def compile_legacy(nsis, work, version):
     folder = work / f"legacy-{version}"
     payload = folder / "payload"
-    for name in ("NODES.exe", "nodes-cli.exe", "LICENSE-MIT", "LICENSE-APACHE",
+    for name in ("NODES3D.exe", "nodes-cli.exe", "LICENSE-MIT", "LICENSE-APACHE",
                  "BUILD-INFO.txt", "README.md", "SHA256SUMS.txt",
                  "licenses/notice.txt", "docs/guide.txt"):
         write(payload / name, f"synthetic {name} version {version}".encode())
@@ -140,7 +141,7 @@ def compile_legacy(nsis, work, version):
     shutil.copyfile(REPO / "packaging/windows/NODES.nsi", script)
     command([str(nsis), "/INPUTCHARSET", "UTF8", f"/DPAYLOAD={payload}", str(script)],
             cwd=folder)
-    setup = folder / "NODES-Setup-x64.exe"
+    setup = folder / "NODES3D-Setup-x64.exe"
     require(setup.is_file(), "Legacy compiler output missing")
     return setup, payload
 
@@ -155,10 +156,15 @@ def legacy(nsis, work, root, outside):
     saved = [write(examples / name, data) for name, data in EDITED.items()]
     saved.extend([write(root / "利用者作品.morph", b"user root project"),
                   write(examples / "nested/自作.morphpart", b"user part")])
+    # Leftovers of an install from before the rename to NODES3D.
+    programs = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs"
+    former = [write(root / "NODES.exe", b"former binary"), write(programs / "NODES.lnk", b"former shortcut")]
     expected = outside | snapshot(saved)
     command([str(two), "/S"])
     unchanged(expected, "legacy reinstall in place")
-    require(digest(root / "NODES.exe") == digest(payload / "NODES.exe"),
+    absent(former, "former name after update")
+    require((programs / "NODES3D.lnk").is_file(), "Start Menu shortcut missing")
+    require(digest(root / "NODES3D.exe") == digest(payload / "NODES3D.exe"),
             "App binary did not update")
     require((examples / "new.morph").read_bytes() == b"new sample", "New sample missing")
     uninstall(root, work)
@@ -172,13 +178,19 @@ def legacy(nsis, work, root, outside):
 def candidate_packages(nsis, work, source):
     synthetic = work / "synthetic-source"
     for name in ("README.md", "LICENSE-MIT", "LICENSE-APACHE", "Cargo.lock",
-                 "docs/USER_GUIDE_JA.md", "docs/DEPENDENCIES.md", "docs/WINDOWS_RUNTIME.md",
+                 "docs/USER_GUIDE_JA.md", "docs/OFFLINE_MANUAL_JA.md", "docs/DEPENDENCIES.md",
+                 "docs/WINDOWS_RUNTIME.md", "scripts/windows-portable-update.ps1",
+                 "docs/development/DISTRIBUTION_CHANNELS_1039_1057_1058.md",
                  "licenses/notice.txt", "examples/interop/ai-vase.json"):
         write(synthetic / name, name.encode())
+    write(synthetic / "Cargo.toml", b'[package]\nversion = "0.1.0"\n')
+    metadata = write(work / "metadata.json", json.dumps({
+        "packages": [{"name": "nodes", "id": "fixture", "targets": [{"name": "nodes-cli", "kind": ["bin"]}]}],
+        "workspace_members": ["fixture"]}).encode())
     for name, data in SAMPLES.items():
         write(synthetic / "examples" / name, data)
     bins = work / "binaries"
-    for name in ("NODES.exe", "nodes-cli.exe"):
+    for name in ("NODES3D.exe", "nodes-cli.exe"):
         write(bins / name, distribution.synthetic_pe())
     original_root = distribution.ROOT
     setups = []
@@ -187,8 +199,8 @@ def candidate_packages(nsis, work, source):
         for i in (1, 2):
             build = f"{source[:12]}-test{i}"
             package = work / build
-            distribution.prepare(bins, package, build, source)
-            setup = package / f"NODES-{build}-Setup-x64.exe"
+            distribution.prepare(bins, package, build, source, metadata)
+            setup = package / f"NODES3D-{build}-Setup-x64.exe"
             command([str(nsis), "/INPUTCHARSET", "UTF8", f"/DBUILD_ID={build}",
                      f"/DPAYLOAD={package / 'payload'}", f"/DOUTPUT={setup}",
                      f"/DPAYLOAD_INCLUDE={package / 'payload.nsh'}",
@@ -215,12 +227,12 @@ def candidate(nsis, work, root, outside, source):
     unchanged(expected, "candidate duplicate refusal")
     command([str(second_setup), "/S"])
     unchanged(expected, "candidate side-by-side install")
-    second_hash = digest(second / "NODES.exe")
+    second_hash = digest(second / "NODES3D.exe")
     uninstall(first, work)
     absent([first / "examples/clean.morph", first / "examples/missing.morph",
             first / "examples/untouched-empty.morph", first / "MANIFEST.json"], "candidate remove unchanged payload")
     unchanged(expected, "candidate uninstall retains edited project")
-    require(digest(second / "NODES.exe") == second_hash, "Other build changed")
+    require(digest(second / "NODES3D.exe") == second_hash, "Other build changed")
     # An occupied slot must not be reused. This is a safe refusal, not a successful reinstall.
     command([str(first_setup), "/S"], expected=2)
     unchanged(expected, "candidate occupied-slot reinstall refusal")

@@ -23,12 +23,14 @@ def fingerprint(text):
 
 def slot(source):
     build = source[:12]
+    # The old build is from before the rename to NODES3D, the new one from after it.
+    brand = "NODES" if source == OLD else "NODES3D"
     root = ntpath.join(LOCAL, "Programs", "NODES", build)
     return {"source": source, "build_id": build, "version": None,
             "manifest": fingerprint(source), "exe": fingerprint(build),
-            "link": ntpath.join(PROGRAMS, f"NODES ({build}).lnk"),
-            "shortcut": {"target": ntpath.join(root, "NODES.exe"), "arguments": "",
-                         "working_directory": root, "icon": ntpath.join(root, "NODES.ico") + ",0"}}
+            "link": ntpath.join(PROGRAMS, f"{brand} ({build}).lnk"),
+            "shortcut": {"target": ntpath.join(root, f"{brand}.exe"), "arguments": "",
+                         "working_directory": root, "icon": ntpath.join(root, f"{brand}.ico") + ",0"}}
 
 
 def stages():
