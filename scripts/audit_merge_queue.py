@@ -295,7 +295,7 @@ def inspect(api, p, base, run_index):
             artifacts = list(api.pages(f"actions/runs/{run['id']}/artifacts", "artifacts"))
             names = {a["name"] for a in artifacts if not a["expired"]}
             exact = {"linux", "windows"} <= good and {
-                f"NODES-linux-x64-{candidate}", f"NODES-windows-x64-{candidate}"} <= names
+                f"NODES3D-linux-x64-{candidate}", f"NODES3D-windows-x64-{candidate}"} <= names
     if not exact:
         reasons.append("exact_candidate_check_missing" if proof_attempted or not reasons
                        else "exact_candidate_check_not_attempted_due_to_hold")

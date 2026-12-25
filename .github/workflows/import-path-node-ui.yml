@@ -39,4 +39,4 @@ jobs:
       - name: Formatting
         run: cargo fmt --all -- --check
       - name: Import path node interaction fixture
-        run: cargo test --locked --bin NODES import_path_ui_tests -- --nocapture
+        run: cargo test --locked --bin NODES3D import_path_ui_tests -- --nocapture

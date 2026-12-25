@@ -39,8 +39,8 @@ jobs:
       - name: Formatting
         run: cargo fmt --all -- --check
       - name: Resize integration fixtures
-        run: cargo test --locked --bin NODES viewport_resize_tests -- --nocapture
+        run: cargo test --locked --bin NODES3D viewport_resize_tests -- --nocapture
       - name: Viewport cache regression fixtures
-        run: cargo test --locked --bin NODES viewport_cache_tests -- --nocapture
+        run: cargo test --locked --bin NODES3D viewport_cache_tests -- --nocapture
       - name: Clippy
         run: cargo clippy --locked --all-targets -- -D warnings

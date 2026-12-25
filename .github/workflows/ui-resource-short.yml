@@ -29,7 +29,7 @@ jobs:
         run: |
           cargo fmt --all -- --check
           if ($LASTEXITCODE -ne 0) { throw "Formatting failed" }
-          cargo test --locked --bin NODES ui_resource_fixture_tests -- --nocapture --test-threads=1
+          cargo test --locked --bin NODES3D ui_resource_fixture_tests -- --nocapture --test-threads=1
           if ($LASTEXITCODE -ne 0) { throw "UI fixture failed" }
       - name: Observe Windows short-lived UI host process (control only)
         shell: pwsh

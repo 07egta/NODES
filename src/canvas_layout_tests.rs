@@ -232,7 +232,7 @@ fn fitted_selection_renders_inside_native_canvas_at_simulated_dpi() {
     }
 }
 
-/// Run with cargo test --release --locked --bin NODES benchmark_selection_layout -- --ignored --nocapture
+/// Run with cargo test --release --locked --bin NODES3D benchmark_selection_layout -- --ignored --nocapture
 /// CPU command latency only, excluding project cloning, drawing, and Undo storage.
 #[test]
 #[ignore = "manual release benchmark for large canvas selection layout"]

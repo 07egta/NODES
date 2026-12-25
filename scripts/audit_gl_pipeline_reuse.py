@@ -2,7 +2,7 @@
 """Developer-only audit of native Glow/OpenGL pipeline creation calls.
 
 Capture a single-window session (same GPU, driver, build mode and scenario):
-  apitrace trace --api gl --output nodes.trace NODES.exe
+  apitrace trace --api gl --output nodes.trace NODES3D.exe
   apitrace dump --verbose --color=never nodes.trace > nodes.txt
 Use an unfiltered UTF-8 dump (PowerShell 7 or cmd redirection). Identify the
 swap call just before and just after the measured scenario. Run:

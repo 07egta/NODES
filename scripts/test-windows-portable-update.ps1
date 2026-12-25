@@ -32,7 +32,7 @@ function Repack([string]$Destination, [bool]$Tamper, [bool]$Traversal, [string]$
             $reader = [IO.StreamReader]::new($archiveIn.GetEntry('MANIFEST.json').Open())
             try { $manifest = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
             if ($GuiReplacement) {
-                $records = @($manifest.files | Where-Object { $_.path -ceq 'NODES.exe' })
+                $records = @($manifest.files | Where-Object { $_.path -ceq 'NODES3D.exe' })
                 if ($records.Count -ne 1) { throw 'Missing fixture manifest GUI record' }
                 $records[0].bytes = (Get-Item -LiteralPath $GuiReplacement).Length
                 $records[0].sha256 = (Get-FileHash -LiteralPath $GuiReplacement -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -61,7 +61,7 @@ function Repack([string]$Destination, [bool]$Tamper, [bool]$Traversal, [string]$
                 if ($AlternateTimestamp) { $new.LastWriteTime = [DateTimeOffset]::new(2001,1,1,0,0,0,[TimeSpan]::Zero) }
                 $write = $new.Open()
                 try {
-                    if ($GuiReplacement -and $entry.FullName -ceq 'NODES.exe') {
+                    if ($GuiReplacement -and $entry.FullName -ceq 'NODES3D.exe') {
                         $write.Write($guiBytes, 0, $guiBytes.Length)
                     } elseif (($GuiReplacement -or $MissingImports -or $AgentReplacement) -and $entry.FullName -ceq 'MANIFEST.json') {
                         $write.Write($manifestBytes, 0, $manifestBytes.Length)
@@ -76,7 +76,7 @@ function Repack([string]$Destination, [bool]$Tamper, [bool]$Traversal, [string]$
             }
             if ($AgentReplacement) {
                 $new = $out.CreateEntry('nodes-agent.exe', [IO.Compression.CompressionLevel]::NoCompression)
-                $new.ExternalAttributes = $archiveIn.GetEntry('NODES.exe').ExternalAttributes
+                $new.ExternalAttributes = $archiveIn.GetEntry('NODES3D.exe').ExternalAttributes
                 $write = $new.Open()
                 try { $write.Write($agentBytes, 0, $agentBytes.Length) } finally { $write.Dispose() }
             }
@@ -208,7 +208,7 @@ try {
     Expect-Failure { & $updater @common -Action Install -Archive $lockedZip -ExpectedSource $Source -ExpectedSha256 $lockedHash }
 } finally { $stateLock.Dispose() }
 if ((Get-FileHash -LiteralPath $state).Hash -cne $firstStateHash -or
-    -not (Test-Path -LiteralPath (Join-Path $orphan 'NODES.exe') -PathType Leaf)) {
+    -not (Test-Path -LiteralPath (Join-Path $orphan 'NODES3D.exe') -PathType Leaf)) {
     throw 'Pointer failure did not preserve the prior state and retain the verified orphan slot'
 }
 $afterLock = & $updater @common -Action Status

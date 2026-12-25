@@ -22,4 +22,4 @@ jobs:
       - name: Format
         run: cargo fmt --all -- --check
       - name: CAD selection property fixtures
-        run: cargo test --locked --bin NODES cad_selection_properties::tests -- --nocapture
+        run: cargo test --locked --bin NODES3D cad_selection_properties::tests -- --nocapture

@@ -12,6 +12,7 @@ import statistics
 import subprocess
 import tempfile
 import time
+import tomllib
 
 WARMUP = 1
 RUNS = 7
@@ -99,6 +100,12 @@ def save(path, data):
         stream.write('\n')
 
 
+def gui_binary(root):
+    '''NODES3D, or NODES in checkouts from before the December 2026 rename.'''
+    manifest = tomllib.loads((Path(root) / 'Cargo.toml').read_text(encoding='utf-8'))
+    return manifest['package'].get('default-run', 'NODES')
+
+
 def capture(repo, output, gui, environment_label):
     repo, output = repo.resolve(), output.resolve()
     if output == repo or repo in output.parents:
@@ -144,22 +151,22 @@ def capture(repo, output, gui, environment_label):
         if linux_memory:
             cargo += ['--example', 'feather_memory_benchmark']
         if gui:
-            cargo += ['--bin', 'NODES']
+            cargo += ['--bin', gui_binary(repo)]
         out, err = run(cargo, repo, env)
         (output / 'build.log').write_text(out + err, encoding='utf-8')
-        cmd = ['cargo', 'test', '--release', '--locked', '--bin', 'NODES', '--no-run', '--message-format=json']
+        cmd = ['cargo', 'test', '--release', '--locked', '--bin', gui_binary(repo), '--no-run', '--message-format=json']
         out, err = run(cmd, repo, env)
         (output / 'canvas-build.log').write_text(out + err, encoding='utf-8')
         binaries = [j['executable'] for j in map(json.loads, out.splitlines())
                     if j.get('reason') == 'compiler-artifact' and j.get('executable')
-                    and j['target']['name'] == 'NODES' and j['profile']['test']]
+                    and j['target']['name'] == gui_binary(repo) and j['profile']['test']]
         if len(binaries) != 1:
             raise ValueError('expected one canvas test executable')
         ext = '.exe' if os.name == 'nt' else ''
         release = Path(tmp) / 'release'
         cov = release / 'examples' / ('coverage_perf' + ext)
         feather = release / 'examples' / ('feather_memory_benchmark' + ext)
-        app = release / ('NODES' + ext)
+        app = release / (gui_binary(repo) + ext)
         report['binaries'] = {p.name: digest(p) for p in [cov, Path(binaries[0])] + ([feather] if linux_memory else []) + ([app] if gui else [])}
         for index in range(-WARMUP, RUNS):
             folder = output / (f'warmup-{abs(index)}' if index < 0 else f'run-{index}')

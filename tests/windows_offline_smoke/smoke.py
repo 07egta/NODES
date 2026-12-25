@@ -10,7 +10,7 @@ import sys
 import uuid
 import zipfile
 
-EXES = ("NODES.exe", "nodes-cli.exe")
+EXES = ("NODES3D.exe", "nodes-cli.exe")
 
 
 def require(ok, message):

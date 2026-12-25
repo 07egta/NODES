@@ -29,6 +29,6 @@ jobs:
       - name: Check code formatting
         run: cargo fmt --all -- --check
       - name: Verify targeted screen-size and restore fixtures
-        run: cargo test --locked --bin NODES app::sidebar_width::tests -- --nocapture
+        run: cargo test --locked --bin NODES3D app::sidebar_width::tests -- --nocapture
       - name: Check entire native UI target
-        run: cargo clippy --locked --bin NODES -- -D warnings
+        run: cargo clippy --locked --bin NODES3D -- -D warnings

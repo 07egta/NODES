@@ -72,15 +72,15 @@ jobs:
             $package = Join-Path $env:RUNNER_TEMP "nodes-package-$build"
             python scripts/windows_distribution.py --binaries $binaries --output $package --build-id $build --source $source --metadata "$env:RUNNER_TEMP/nodes-static-metadata.json"
             if ($LASTEXITCODE -ne 0) { throw 'Packaging failed' }
-            $setup = Join-Path $package "NODES-$build-Setup-x64.exe"
+            $setup = Join-Path $package "NODES3D-$build-Setup-x64.exe"
             & $nsis /INPUTCHARSET UTF8 "/DBUILD_ID=$build" "/DPAYLOAD=$package\payload" "/DOUTPUT=$setup" "/DPAYLOAD_INCLUDE=$package\payload.nsh" packaging/windows/NODES-candidate.nsi
             if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $setup -PathType Leaf)) { throw 'NSIS build failed' }
             if ($build -eq $id) {
               Copy-Item -LiteralPath $setup -Destination $publish
-              Copy-Item -LiteralPath (Join-Path $package "NODES-$build-Windows-x64.zip") -Destination $publish
+              Copy-Item -LiteralPath (Join-Path $package "NODES3D-$build-Windows-x64.zip") -Destination $publish
               Copy-Item -LiteralPath (Join-Path $package 'payload\MANIFEST.json') -Destination $publish
               $stagedManifest = Get-Content -LiteralPath (Join-Path $package 'payload\MANIFEST.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-              $signatureFiles = @($setup, (Join-Path $package 'payload\NODES.exe'), (Join-Path $package 'payload\nodes-cli.exe'))
+              $signatureFiles = @($setup, (Join-Path $package 'payload\NODES3D.exe'), (Join-Path $package 'payload\nodes-cli.exe'))
               if ($stagedManifest.agent_available) { $signatureFiles += Join-Path $package 'payload\nodes-agent.exe' }
               $signatureRecords = @($signatureFiles | ForEach-Object {
                 $sig = Get-AuthenticodeSignature -LiteralPath $_
@@ -103,7 +103,7 @@ jobs:
                 "Development candidate; unsigned unless signature evidence says otherwise."
               ) | Set-Content -LiteralPath (Join-Path $publish 'build-provenance.txt') -Encoding UTF8
               $portable = Join-Path $env:RUNNER_TEMP 'NODES 日本語 portable'
-              Expand-Archive -LiteralPath (Join-Path $publish "NODES-$build-Windows-x64.zip") -DestinationPath $portable
+              Expand-Archive -LiteralPath (Join-Path $publish "NODES3D-$build-Windows-x64.zip") -DestinationPath $portable
               # Validate the actual Windows extraction, including Japanese paths, not just the ZIP reader.
               $manifestPath = Join-Path $portable 'MANIFEST.json'
               if ((Get-FileHash -LiteralPath $manifestPath).Hash -cne (Get-FileHash -LiteralPath (Join-Path $publish 'MANIFEST.json')).Hash) {
@@ -125,8 +125,8 @@ jobs:
               if ($LASTEXITCODE -ne 0) { throw 'Portable CLI validation failed' }
               python scripts/packaged_smoke.py smoke --manifest $manifestPath --package $portable --report (Join-Path $publish 'portable-executable-smoke.json')
               if ($LASTEXITCODE -ne 0) { throw 'Portable executable smoke failed' }
-              & scripts/test-windows-portable-update.ps1 -Archive (Join-Path $publish "NODES-$build-Windows-x64.zip") -Source $source -Evidence (Join-Path $publish 'portable-update-evidence')
-              & scripts/test-windows-startup.ps1 -Exe (Join-Path $portable 'NODES.exe') -Evidence (Join-Path $publish 'portable-startup-evidence')
+              & scripts/test-windows-portable-update.ps1 -Archive (Join-Path $publish "NODES3D-$build-Windows-x64.zip") -Source $source -Evidence (Join-Path $publish 'portable-update-evidence')
+              & scripts/test-windows-startup.ps1 -Exe (Join-Path $portable 'NODES3D.exe') -Evidence (Join-Path $publish 'portable-startup-evidence')
               # Only treat the hosted runner as an interactive desktop after the
               # existing real-frame probe has succeeded. Native WM_CLOSE is then
               # mandatory; a loader-only or diagnostic success is insufficient.
@@ -135,7 +135,7 @@ jobs:
               $smoke = Get-Content -LiteralPath $smokePath -Raw -Encoding UTF8 | ConvertFrom-Json
               $nativeEvidence = Join-Path $publish 'portable-native-lifecycle-evidence'
               if ($smoke.gui_rendered_frame_verified -eq $true) {
-                python scripts/windows_native_first_launch.py --exe (Join-Path $portable 'NODES.exe') --output $nativeEvidence --source-sha $source
+                python scripts/windows_native_first_launch.py --exe (Join-Path $portable 'NODES3D.exe') --output $nativeEvidence --source-sha $source
                 if ($LASTEXITCODE -ne 0) { throw 'Packaged Release GUI did not complete native first launch and graceful close' }
                 $native = Get-Content -LiteralPath (Join-Path $nativeEvidence 'summary.json') -Raw -Encoding UTF8 | ConvertFrom-Json
                 if ($native.source_sha -cne $source -or $native.pass_native_lifecycle -ne $true) {
@@ -157,8 +157,8 @@ jobs:
               }
             }
           }
-          $first = Join-Path $env:RUNNER_TEMP "nodes-package-$id-test1\NODES-$id-test1-Setup-x64.exe"
-          $second = Join-Path $env:RUNNER_TEMP "nodes-package-$id-test2\NODES-$id-test2-Setup-x64.exe"
+          $first = Join-Path $env:RUNNER_TEMP "nodes-package-$id-test1\NODES3D-$id-test1-Setup-x64.exe"
+          $second = Join-Path $env:RUNNER_TEMP "nodes-package-$id-test2\NODES3D-$id-test2-Setup-x64.exe"
           & scripts/test-windows-installer.ps1 -FirstSetup $first -SecondSetup $second -FirstId "$id-test1" -SecondId "$id-test2" -Source $source -Evidence (Join-Path $publish 'installer-evidence')
           if ($LASTEXITCODE -ne 0) { throw 'Installer test failed' }
           # These are development artifacts only; no release or signing credentials.
@@ -168,7 +168,7 @@ jobs:
       - name: Upload tested candidate and evidence
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: NODES-windows-distribution-${{ github.sha }}
+          name: NODES3D-windows-distribution-${{ github.sha }}
           path: ${{ runner.temp }}/nodes-windows-candidates
           if-no-files-found: error
           retention-days: 14

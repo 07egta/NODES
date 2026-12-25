@@ -62,4 +62,4 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Isolated document lifetime measurement
-        run: cargo test --locked --bin NODES document_lifecycle_tests -- --nocapture --test-threads=1
+        run: cargo test --locked --bin NODES3D document_lifecycle_tests -- --nocapture --test-threads=1

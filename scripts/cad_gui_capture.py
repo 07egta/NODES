@@ -77,7 +77,7 @@ def text_ok(value):
 
 def init(root, source_sha, exe, build_info):
     require(FULL_SHA.fullmatch(source_sha), "full lowercase source SHA required")
-    require(exe.name.lower() == "nodes.exe", "select the tested NODES.exe")
+    require(exe.name.lower() in ("nodes3d.exe", "nodes.exe"), "select the tested NODES3D.exe")
     require(build_info.is_file() and build_info.stat().st_size <= 65536, "invalid BUILD-INFO")
     lines = build_info.read_text(encoding="utf-8-sig").splitlines()
     require("Commit: " + source_sha in [line.strip() for line in lines], "BUILD-INFO SHA mismatch")
@@ -320,7 +320,7 @@ class CaptureTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name) / "日本語 run"
-        self.exe = Path(self.tmp.name) / "NODES.exe"
+        self.exe = Path(self.tmp.name) / "NODES3D.exe"
         self.info = Path(self.tmp.name) / "BUILD-INFO.txt"
         self.exe.write_bytes(b"synthetic executable")
         self.info.write_text("Commit: " + "a" * 40 + "\n", encoding="utf-8")

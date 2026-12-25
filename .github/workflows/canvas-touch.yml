@@ -39,4 +39,4 @@ jobs:
       - name: Verify formatting
         run: cargo fmt --all -- --check
       - name: Compile and run mocked touch fixtures
-        run: cargo test --locked --bin NODES canvas_touch::tests -- --nocapture
+        run: cargo test --locked --bin NODES3D canvas_touch::tests -- --nocapture

@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -121,18 +122,24 @@ def worktree(repo, revision, directory):
         command(["git", "-C", repo, "worktree", "remove", "--force", directory])
 
 
+def gui_binary(root):
+    """NODES3D, or NODES in checkouts from before the December 2026 rename."""
+    manifest = tomllib.loads((Path(root) / "Cargo.toml").read_text(encoding="utf-8"))
+    return manifest["package"].get("default-run", "NODES")
+
+
 def build(checkout, target, source, gui):
     path = checkout / EXAMPLE
     path.write_bytes(source)
     env = dict(os.environ, CARGO_TARGET_DIR=str(target), CARGO_INCREMENTAL="0")
     args = ["cargo", "build", "--release", "--locked", "--example", "perf_suite"]
     if gui:
-        args += ["--bin", "NODES"]
+        args += ["--bin", gui_binary(checkout)]
     # Stream build output to CI. No build time enters operation samples.
     subprocess.run(args, cwd=checkout, env=env, check=True, timeout=2700)
     suffix = ".exe" if os.name == "nt" else ""
     return (target / "release" / "examples" / ("perf_suite" + suffix),
-            target / "release" / ("NODES" + suffix))
+            target / "release" / (gui_binary(checkout) + suffix))
 
 
 def invoke(exe, case, scale, samples, warmups, timeout):
@@ -510,7 +517,7 @@ def main():
     u = sub.add_parser("ui")
     u.add_argument("--profiles", type=Path, nargs="+", required=True)
     u.add_argument("--presentmon", type=Path)
-    u.add_argument("--application", default="NODES.exe")
+    u.add_argument("--application", default="NODES3D.exe")
     u.add_argument("--swapchain")
     u.add_argument("--revision", required=True)
     u.add_argument("--fixture", required=True)

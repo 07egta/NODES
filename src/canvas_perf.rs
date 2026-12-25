@@ -63,7 +63,7 @@ fn long_empty_wires() -> (Graph, Evaluation) {
     (graph, evaluation)
 }
 
-/// Run with cargo test --release --locked --bin NODES canvas::perf::benchmark_canvas_pan -- --exact --ignored --nocapture
+/// Run with cargo test --release --locked --bin NODES3D canvas::perf::benchmark_canvas_pan -- --exact --ignored --nocapture
 #[test]
 #[ignore = "manual release benchmark of egui canvas drawing and tessellation"]
 fn benchmark_canvas_pan() {
@@ -97,7 +97,7 @@ fn benchmark_canvas_pan() {
     }
 }
 
-/// Run with cargo test --release --locked --bin NODES benchmark_canvas_pan_1000 -- --ignored --nocapture
+/// Run with cargo test --release --locked --bin NODES3D benchmark_canvas_pan_1000 -- --ignored --nocapture
 /// Measures headless CPU drawing and tessellation only; different zoom levels
 /// show different numbers of nodes, so these rows are not an equal-coverage LOD comparison.
 #[test]
@@ -573,7 +573,7 @@ fn background_grid_frame(
 }
 
 /// Compare only background painting and egui CPU tessellation, not GPU FPS.
-/// cargo test --release --locked --bin NODES benchmark_background_grid -- --ignored --nocapture
+/// cargo test --release --locked --bin NODES3D benchmark_background_grid -- --ignored --nocapture
 #[test]
 #[ignore = "manual release background grid CPU benchmark"]
 fn benchmark_background_grid() {

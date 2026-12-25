@@ -30,13 +30,13 @@ $target = Join-Path $outputPath ($stageName + '.json')
 if (Test-Path -LiteralPath $target) {
     throw 'Evidence already exists; use a new directory, not an overwrite.'
 }
-Write-Host "Switch focus to the requested NODES control now ($DelaySeconds seconds)."
+Write-Host "Switch focus to the requested NODES3D control now ($DelaySeconds seconds)."
 Start-Sleep -Seconds $DelaySeconds
 
 $process = Get-Process -Id $ProcessId
 $process.Refresh()
-if ($process.ProcessName -ine 'NODES' -or $process.MainWindowHandle -eq [IntPtr]::Zero) {
-    throw 'Select the PID of a running NODES desktop window.'
+if ($process.ProcessName -inotin @('NODES3D', 'NODES') -or $process.MainWindowHandle -eq [IntPtr]::Zero) {
+    throw 'Select the PID of a running NODES3D desktop window.'
 }
 $exe = $process.Path
 if (-not $exe) { throw 'Cannot determine the executable path.' }

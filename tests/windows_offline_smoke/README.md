@@ -65,7 +65,7 @@ Expand-Archive -LiteralPath $zip -DestinationPath 'C:\QA\extracted'
 python -B .\smoke.py --mode vm --archive $zip --sha256 $expected --source $source --package 'C:\QA\extracted' --output 'C:\QA\evidence-first'
 ```
 
-4. 新規 VM ユーザーで、NIC を外したまま **通常の NODES.exe** を起動。
+4. 新規 VM ユーザーで、NIC を外したまま **通常の NODES3D.exe** を起動。
    新規キャンバスを作成し数値ノード2個と加算ノード1個を配置。7 と 5 を入れ、
    a/b に接続して 12 を確認。Ctrl+S で日本語・空白を含む新しい .morph へ保存。
    7 を 11 に変更し 16 を確認し別名保存。アプリを終了し、再起動して編集後の

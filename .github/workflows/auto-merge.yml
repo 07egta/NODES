@@ -224,7 +224,7 @@ jobs:
               # Existing Check publishes both platform artifacts named for the tested SHA.
               names = {a["name"] for a in pages(f"actions/runs/{run['id']}/artifacts", "artifacts")
                        if not a["expired"]}
-              return {f"NODES-linux-x64-{candidate}", f"NODES-windows-x64-{candidate}"}.issubset(names)
+              return {f"NODES3D-linux-x64-{candidate}", f"NODES3D-windows-x64-{candidate}"}.issubset(names)
 
           def candidate_proof(number, head, base, candidate):
               title = f"candidate #{number} {head} {base} {candidate}"

@@ -146,7 +146,7 @@ def prepare(binaries, output, build_id, source, metadata, channel="development",
     agent = agent_target(metadata)
     require(not require_agent or agent, "required agent target absent from Cargo metadata")
     require(channel != "stable" or agent, "stable requires integrated agent target")
-    executable_names = ("NODES.exe", "nodes-cli.exe") + (("nodes-agent.exe",) if agent else ())
+    executable_names = ("NODES3D.exe", "nodes-cli.exe") + (("nodes-agent.exe",) if agent else ())
     for name in executable_names:
         require((binaries / name).is_file(), f"missing required build output: {name}")
     output.mkdir(parents=False, exist_ok=False)
@@ -180,9 +180,9 @@ def prepare(binaries, output, build_id, source, metadata, channel="development",
             require(not path.is_symlink(), f"symlink not allowed: {path}")
             if path.is_file() and (folder == "licenses" or path.suffix == ".morph"):
                 add(path.relative_to(ROOT).as_posix(), read_file(path))
-    add("NODES.ico", icon_bytes())
+    add("NODES3D.ico", icon_bytes())
     add("BUILD-INFO.txt", (
-        f"NODES Windows x64 {channel} candidate\nSource: {source}\nBuild: {build_id}\n"
+        f"NODES3D Windows x64 {channel} candidate\nSource: {source}\nBuild: {build_id}\n"
         f"Version: {version}\nAgent: {'included' if agent else 'not integrated'}\n"
         "Expected: static MSVC CRT; PE imports inspected. Dynamic loading not proven.\n"
         "Unsigned unless verified independently. Clean Windows GUI and hardware unverified.\n"
@@ -242,7 +242,7 @@ def prepare(binaries, output, build_id, source, metadata, channel="development",
     uninstall.extend(["  ClearErrors", "!macroend"])
     (output / "payload.nsh").write_text(
         "\n".join(install + ["!macroend"] + uninstall) + "\n", encoding="utf-8-sig")
-    archive = output / f"NODES-{build_id}-Windows-x64.zip"
+    archive = output / f"NODES3D-{build_id}-Windows-x64.zip"
     with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for name in names:
             info = zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0))
@@ -299,7 +299,7 @@ def packaging_fixture():
             (ROOT / "Cargo.toml").write_text('[package]\nversion = "0.1.0"\n')
             bins = root / "binaries"
             bins.mkdir()
-            for name in ("NODES.exe", "nodes-cli.exe"):
+            for name in ("NODES3D.exe", "nodes-cli.exe"):
                 (bins / name).write_bytes(synthetic_pe())
             metadata = root / "metadata.json"
             package = {"name": "nodes", "id": "fixture", "targets": [
@@ -314,7 +314,7 @@ def packaging_fixture():
             a, b = root / "first", root / "second"
             prepare(bins, a, source[:12], source, metadata)
             prepare(bins, b, source[:12], source, metadata)
-            archive = f"NODES-{source[:12]}-Windows-x64.zip"
+            archive = f"NODES3D-{source[:12]}-Windows-x64.zip"
             assert (a / archive).read_bytes() == (b / archive).read_bytes()
             with zipfile.ZipFile(a / archive) as z:
                 records = json.loads(z.read("MANIFEST.json"))["files"]
@@ -329,7 +329,7 @@ def packaging_fixture():
             assert 'Push "$INSTDIR\\examples\\日本語.morph"' in include
             assert 'Call un.RemoveUnchangedExample' in include
             assert 'Delete "$INSTDIR\\examples\\日本語.morph"' not in include
-            assert 'Delete "$INSTDIR\\NODES.exe"' in include
+            assert 'Delete "$INSTDIR\\NODES3D.exe"' in include
             assert "RMDir /r" not in include
             # Missing integrated agent must fail, stale binaries must not be included.
             (bins / "nodes-agent.exe").write_bytes(synthetic_pe())
@@ -369,7 +369,7 @@ def packaging_fixture():
             # Both direct and delay imports must cause rejection before archive output.
             for i, raw in enumerate((synthetic_pe(direct=b"VCRUNTIME140.dll"),
                                      synthetic_pe(delayed=b"MSVCP140.dll"))):
-                (bins / "NODES.exe").write_bytes(raw)
+                (bins / "NODES3D.exe").write_bytes(raw)
                 try:
                     prepare(bins, root / f"bad{i}", source[:12], source, metadata)
                 except ValueError as error:

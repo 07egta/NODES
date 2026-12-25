@@ -942,7 +942,7 @@ fn failed_gui_startup_probe(profile: &Path, report: &Path) {
 
     // The report failure occurs before eframe enters its event loop.
     // Isolate the profile and never terminate another user's process.
-    let mut child = Command::new(env!("CARGO_BIN_EXE_NODES"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_NODES3D"))
         .arg("--startup-probe")
         .arg(report)
         .env("LOCALAPPDATA", profile)

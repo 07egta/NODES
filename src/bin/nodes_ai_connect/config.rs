@@ -80,7 +80,9 @@ impl Launch {
             .file_stem()
             .and_then(|name| name.to_str())
             .is_some_and(|name| {
-                name.eq_ignore_ascii_case("nodes-cli") || name.eq_ignore_ascii_case("NODES")
+                ["nodes-cli", "NODES3D", "NODES"]
+                    .iter()
+                    .any(|other| name.eq_ignore_ascii_case(other))
             })
         {
             return Err("nodes-cli / NODES3D GUI は MCP サーバーではありません。".into());

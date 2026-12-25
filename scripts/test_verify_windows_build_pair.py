@@ -52,8 +52,8 @@ class PairTests(unittest.TestCase):
                     "rustc": RUSTC, "cargo": CARGO,
                     "files": {n: {"bytes": len(v), "sha256": sha(v)} for n, v in files.items()}}
         inner = zipped({**files, "BUILD-MANIFEST.json": json.dumps(manifest).encode()})
-        outer = zipped({"NODES-windows.zip": inner, "NODES-windows.zip.sha256":
-                        sidecar if sidecar is not None else f"{sha(inner)}  NODES-windows.zip\n".encode()})
+        outer = zipped({"NODES3D-windows.zip": inner, "NODES3D-windows.zip.sha256":
+                        sidecar if sidecar is not None else f"{sha(inner)}  NODES3D-windows.zip\n".encode()})
         if split:
             files[BINARIES[1]] = pe(b"other build")
         expanded = zipped(files)

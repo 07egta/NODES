@@ -40,4 +40,4 @@ jobs:
       - name: Format
         run: cargo fmt --all -- --check
       - name: Presentation fixtures
-        run: cargo test --locked --bin NODES unsaved_presentation::tests
+        run: cargo test --locked --bin NODES3D unsaved_presentation::tests

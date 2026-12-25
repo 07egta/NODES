@@ -34,7 +34,7 @@ class Fixture:
         jobs = [dict(SUCCESS, id=101 + i, run_id=42, run_attempt=2, head_sha=HEAD, name=name,
                      steps=[dict(SUCCESS, name=step) for step in steps])
                 for i, (name, steps) in enumerate(v.REQUIRED.items())]
-        artifacts = [{'id': 201 + i, 'name': f'NODES-{name}-x64-{CANDIDATE}', 'expired': False,
+        artifacts = [{'id': 201 + i, 'name': f'NODES3D-{name}-x64-{CANDIDATE}', 'expired': False,
                       'created_at': '2026-12-08T00:01:00Z', 'workflow_run': {
                           'id': 42, 'head_sha': HEAD, 'repository_id': 10, 'head_repository_id': 10}}
                      for i, name in enumerate(v.REQUIRED)]
@@ -165,7 +165,7 @@ class EvidenceTests(unittest.TestCase):
 
     def test_artifact_mismatch(self):
         f = Fixture()
-        f.artifacts[1]['name'] = 'NODES-windows-x64-' + OLD
+        f.artifacts[1]['name'] = 'NODES3D-windows-x64-' + OLD
         self.assert_hold(f, 'candidate_artifact_missing_or_ambiguous')
         for field, value in [('expired', True), ('created_at', '2026-12-07T23:59:59Z')]:
             with self.subTest(field=field):

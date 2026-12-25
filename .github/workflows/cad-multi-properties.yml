@@ -23,4 +23,4 @@ jobs:
       - name: Rust formatting
         run: cargo fmt --all -- --check
       - name: Focused CAD selection display fixtures
-        run: cargo test --locked --bin NODES cad_multi_properties::tests -- --nocapture
+        run: cargo test --locked --bin NODES3D cad_multi_properties::tests -- --nocapture

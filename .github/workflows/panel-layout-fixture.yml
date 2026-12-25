@@ -34,4 +34,4 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Run independent panel fixture
-        run: cargo test --locked --bin NODES panel_layout_tests -- --nocapture
+        run: cargo test --locked --bin NODES3D panel_layout_tests -- --nocapture

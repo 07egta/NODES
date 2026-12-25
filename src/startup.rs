@@ -179,7 +179,7 @@ fn notify_launch_failure(log: Option<&Path>, software: bool) {
     let guidance = if software {
         "ソフトウェア描画でも起動できません。グラフィックスドライバーを確認してください。"
     } else {
-        "NODES.exe --software-rendering で別プロセスとして再試行できます。"
+        "NODES3D.exe --software-rendering で別プロセスとして再試行できます。"
     };
     let message = format!("NODES3D を起動または実行できませんでした。\n{guidance}\n{detail}");
     let message: Vec<u16> = message.encode_utf16().chain(Some(0)).collect();

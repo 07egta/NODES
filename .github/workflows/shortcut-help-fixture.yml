@@ -23,6 +23,6 @@ jobs:
           if ((git rev-parse HEAD) -ne "${{ github.sha }}") { throw "Checkout SHA mismatch" }
       - uses: dtolnay/rust-toolchain@stable
       - name: Shortcut registry/display fixture
-        run: cargo test --locked --bin NODES shortcut_help::tests -- --nocapture
+        run: cargo test --locked --bin NODES3D shortcut_help::tests -- --nocapture
       - name: Windows shortcut help formatting
         run: cargo fmt --all -- --check

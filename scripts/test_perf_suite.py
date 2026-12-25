@@ -71,8 +71,8 @@ class Contracts(unittest.TestCase):
             profile.write_text(json.dumps({"schema": 1, "app_update": {"p95_ms": 1.0}}))
             csv = root / "present.csv"
             csv.write_text("Application,SwapChainAddress,MsBetweenDisplayChange\n"
-                           + "NODES.exe,0x1,15\n" * 100)
-            args = argparse.Namespace(profiles=[profile], presentmon=None, application="NODES.exe",
+                           + "NODES3D.exe,0x1,15\n" * 100)
+            args = argparse.Namespace(profiles=[profile], presentmon=None, application="NODES3D.exe",
                                       swapchain=None, revision="synthetic-test",
                                       fixture="synthetic-test", protocol="unit test",
                                       power=None, gpu=None, output=root / "cpu.json")
@@ -85,7 +85,7 @@ class Contracts(unittest.TestCase):
             self.assertTrue(report["display_frames"]["target_60fps"])
             self.assertAlmostEqual(report["display_frames"]["display_interval_equivalent_fps"],
                                    1000 / 15)
-            csv.write_text(csv.read_text() + "NODES.exe,0x2,15\n")
+            csv.write_text(csv.read_text() + "NODES3D.exe,0x2,15\n")
             args.output = root / "multiple.json"
             with self.assertRaises(ValueError):
                 suite.ui_report(args)

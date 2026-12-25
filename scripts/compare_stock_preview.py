@@ -10,6 +10,7 @@ import re
 import statistics as stats
 import subprocess
 import tempfile
+import tomllib
 from pathlib import Path
 
 FIXTURES = ("src/stock_preview_bench_tests.rs", "examples/01.morph",
@@ -105,15 +106,21 @@ def identity(root, expected):
             "rustc": command(["rustc", "-Vv"], root).strip(), "cargo": command(["cargo", "-V"], root).strip()}
 
 
+def gui_binary(root):
+    """NODES3D, or NODES in checkouts from before the December 2026 rename."""
+    manifest = tomllib.loads((Path(root) / "Cargo.toml").read_text(encoding="utf-8"))
+    return manifest["package"].get("default-run", "NODES")
+
+
 def build(root, env, log):
-    raw = command(["cargo", "test", "--release", "--locked", "--bin", "NODES", "--no-run",
+    raw = command(["cargo", "test", "--release", "--locked", "--bin", gui_binary(root), "--no-run",
                    "--message-format=json"], root, env, log)
     paths = []
     for line in raw.splitlines():
         if not line.startswith("{"):
             continue
         row = json.loads(line)
-        if row.get("reason") == "compiler-artifact" and row.get("target", {}).get("name") == "NODES" and row.get("profile", {}).get("test") and row.get("executable"):
+        if row.get("reason") == "compiler-artifact" and row.get("target", {}).get("name") == gui_binary(root) and row.get("profile", {}).get("test") and row.get("executable"):
             paths.append(Path(row["executable"]).resolve())
     require(len(paths) == 1 and paths[0].is_file(), "missing or ambiguous test binary")
     return paths[0]

@@ -61,7 +61,7 @@ class ReleaseArchiveTests(unittest.TestCase):
         target = self.root / "tampered.zip"
         with zipfile.ZipFile(source) as old, zipfile.ZipFile(target, "w") as new:
             for name in old.namelist():
-                content = b"bad" if name == "NODES.exe" else old.read(name)
+                content = b"bad" if name == "NODES3D.exe" else old.read(name)
                 new.writestr(r.zipinfo(name), content)
         with self.assertRaisesRegex(ValueError, "hash or size mismatch"):
             r.verify(target, SHA)
@@ -71,7 +71,7 @@ class ReleaseArchiveTests(unittest.TestCase):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", UserWarning)
             with zipfile.ZipFile(source, "a") as z:
-                z.writestr(r.zipinfo("NODES.exe"), b"duplicate")
+                z.writestr(r.zipinfo("NODES3D.exe"), b"duplicate")
         with self.assertRaisesRegex(ValueError, "duplicate ZIP path"):
             r.verify(source, SHA)
 

@@ -165,7 +165,7 @@ def init(root, source_sha, mode, version, machine, binary=None, build_info=None)
     meta = None
     if binary is not None or build_info is not None:
         require(binary is not None and build_info is not None, "supply both binary and BUILD-INFO")
-        require(binary.name.lower() == "nodes.exe", "select packaged NODES.exe")
+        require(binary.name.lower() in ("nodes3d.exe", "nodes.exe"), "select packaged NODES3D.exe")
         require(build_info.stat().st_size <= 65536, "BUILD-INFO too large")
         info = build_info.read_text(encoding="utf-8-sig")
         require(any(line.strip() == f"Commit: {source_sha}" for line in info.splitlines()),

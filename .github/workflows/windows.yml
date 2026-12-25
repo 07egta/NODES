@@ -105,22 +105,22 @@ jobs:
         run: cargo build --release --locked --bins
       - name: Prepare Linux development artifact
         run: |
-          package="$RUNNER_TEMP/NODES-linux-x64"
+          package="$RUNNER_TEMP/NODES3D-linux-x64"
           mkdir -p "$package"
-          cp target/release/NODES target/release/nodes-cli README.md LICENSE-MIT LICENSE-APACHE Cargo.lock "$package/"
+          cp target/release/NODES3D target/release/nodes-cli README.md LICENSE-MIT LICENSE-APACHE Cargo.lock "$package/"
           cp -R examples licenses docs "$package/"
           python3 scripts/packaged_smoke.py stage-agent --metadata "$RUNNER_TEMP/nodes-cargo-metadata.json" --binaries target/release --package "$package"
           cp "$RUNNER_TEMP/dependency-manifests.json" "$package/docs/development/dependency-manifests.json"
           printf 'NODES development build\nCommit: %s\nTarget: x86_64-unknown-linux-gnu\nGUI and physical 3D printing validation are separate from CI.\n' "$GITHUB_SHA" > "$package/BUILD-INFO.txt"
-          tar -czf "$RUNNER_TEMP/NODES-linux-x64.tar.gz" -C "$package" .
-          (cd "$RUNNER_TEMP" && sha256sum NODES-linux-x64.tar.gz > NODES-linux-x64.tar.gz.sha256 && sha256sum -c NODES-linux-x64.tar.gz.sha256)
+          tar -czf "$RUNNER_TEMP/NODES3D-linux-x64.tar.gz" -C "$package" .
+          (cd "$RUNNER_TEMP" && sha256sum NODES3D-linux-x64.tar.gz > NODES3D-linux-x64.tar.gz.sha256 && sha256sum -c NODES3D-linux-x64.tar.gz.sha256)
       - name: Run packaged CLI (Linux)
         run: |
-          package="$RUNNER_TEMP/NODES Linux portable"
+          package="$RUNNER_TEMP/NODES3D Linux portable"
           mkdir "$package"
-          tar -xzf "$RUNNER_TEMP/NODES-linux-x64.tar.gz" -C "$package"
+          tar -xzf "$RUNNER_TEMP/NODES3D-linux-x64.tar.gz" -C "$package"
           python3 scripts/packaged_smoke.py smoke --metadata "$RUNNER_TEMP/nodes-cargo-metadata.json" --package "$package" --report "$RUNNER_TEMP/nodes-linux-smoke.json"
-          for executable in "$package/NODES" "$package/nodes-cli" "$package/nodes-agent"; do
+          for executable in "$package/NODES3D" "$package/nodes-cli" "$package/nodes-agent"; do
             test -f "$executable" || continue
             ldd "$executable" >> "$RUNNER_TEMP/nodes-linux-dependencies.txt"
           done
@@ -128,10 +128,10 @@ jobs:
       - name: Upload Linux development artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: NODES-linux-x64-${{ github.sha }}
+          name: NODES3D-linux-x64-${{ github.sha }}
           path: |
-            ${{ runner.temp }}/NODES-linux-x64.tar.gz
-            ${{ runner.temp }}/NODES-linux-x64.tar.gz.sha256
+            ${{ runner.temp }}/NODES3D-linux-x64.tar.gz
+            ${{ runner.temp }}/NODES3D-linux-x64.tar.gz.sha256
             ${{ runner.temp }}/nodes-linux-smoke.json
             ${{ runner.temp }}/nodes-linux-dependencies.txt
           if-no-files-found: error
@@ -204,9 +204,9 @@ jobs:
       - name: Prepare development artifact
         shell: pwsh
         run: |
-          $package = Join-Path $env:RUNNER_TEMP "NODES-windows-x64"
+          $package = Join-Path $env:RUNNER_TEMP "NODES3D-windows-x64"
           New-Item -ItemType Directory -Path $package -Force | Out-Null
-          Copy-Item target/release/NODES.exe,target/release/nodes-cli.exe $package
+          Copy-Item target/release/NODES3D.exe,target/release/nodes-cli.exe $package
           python scripts/packaged_smoke.py stage-agent --metadata "$env:RUNNER_TEMP/nodes-cargo-metadata.json" --binaries target/release --package $package
           if ($LASTEXITCODE -ne 0) { throw "Agent staging failed" }
           $signature = @(Get-ChildItem -LiteralPath $package -Filter *.exe -File | ForEach-Object {
@@ -234,8 +234,8 @@ jobs:
       - name: Package and independently reread Windows ZIP
         shell: pwsh
         run: |
-          $package = Join-Path $env:RUNNER_TEMP "NODES-windows-x64"
-          $archive = Join-Path $env:RUNNER_TEMP "NODES-windows.zip"
+          $package = Join-Path $env:RUNNER_TEMP "NODES3D-windows-x64"
+          $archive = Join-Path $env:RUNNER_TEMP "NODES3D-windows.zip"
           $metadata = Get-Content -Raw "$env:RUNNER_TEMP/nodes-cargo-metadata.json" | ConvertFrom-Json
           $root = @($metadata.packages | Where-Object { $_.id -eq $metadata.resolve.root })
           if ($root.Count -ne 1) { throw "Cannot identify Cargo root package" }
@@ -254,8 +254,8 @@ jobs:
       - name: Run packaged CLI from extracted Windows ZIP
         shell: pwsh
         run: |
-          $archive = Join-Path $env:RUNNER_TEMP "NODES-windows.zip"
-          $portable = Join-Path $env:RUNNER_TEMP "NODES-windows-extracted"
+          $archive = Join-Path $env:RUNNER_TEMP "NODES3D-windows.zip"
+          $portable = Join-Path $env:RUNNER_TEMP "NODES3D-windows-extracted"
           Expand-Archive -LiteralPath $archive -DestinationPath $portable
           $cli = Get-ChildItem -LiteralPath $portable -Filter nodes-cli.exe -Recurse -File | Select-Object -First 1
           if ($null -eq $cli) { throw "nodes-cli.exe is missing from the Windows ZIP" }
@@ -270,17 +270,17 @@ jobs:
       - name: Upload Windows development artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: NODES-windows-x64-${{ github.sha }}
-          path: ${{ runner.temp }}/NODES-windows-x64
+          name: NODES3D-windows-x64-${{ github.sha }}
+          path: ${{ runner.temp }}/NODES3D-windows-x64
           if-no-files-found: error
           retention-days: 14
       - name: Upload Windows zip
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: NODES-windows
+          name: NODES3D-windows
           path: |
-            ${{ runner.temp }}/NODES-windows.zip
-            ${{ runner.temp }}/NODES-windows.zip.sha256
+            ${{ runner.temp }}/NODES3D-windows.zip
+            ${{ runner.temp }}/NODES3D-windows.zip.sha256
             ${{ runner.temp }}/nodes-windows-smoke.json
           if-no-files-found: error
           retention-days: 30

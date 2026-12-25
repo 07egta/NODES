@@ -1,5 +1,5 @@
 //! Offline, built-in operation manual. Independent from per-node help and AI catalog.
-//! The contents are compiled into NODES.exe and require no browser or network.
+//! The contents are compiled into NODES3D.exe and require no browser or network.
 
 use eframe::egui::{self, RichText};
 

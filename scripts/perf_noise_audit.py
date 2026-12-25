@@ -12,6 +12,7 @@ import statistics
 import subprocess
 import tempfile
 import time
+import tomllib
 from pathlib import Path
 
 SOURCES = {
@@ -199,6 +200,12 @@ def environment():
                            "CARGO_BUILD_TARGET", "RAYON_NUM_THREADS")}}
 
 
+def gui_binary(root):
+    """NODES3D, or NODES in checkouts from before the December 2026 rename."""
+    manifest = tomllib.loads((Path(root) / "Cargo.toml").read_text(encoding="utf-8"))
+    return manifest["package"].get("default-run", "NODES")
+
+
 def prepare(root, target, probe, meta, out):
     env = os.environ.copy()
     env.update(CARGO_TARGET_DIR=str(target), CARGO_INCREMENTAL="0",
@@ -212,26 +219,26 @@ def prepare(root, target, probe, meta, out):
     meta["cargo"] = run(["cargo", "--version"], root).strip()
     suffix = ".exe" if os.name == "nt" else ""
     if probe == "ui":
-        raw = run(["cargo", "test", "--locked", "--bin", "NODES", "--no-run",
+        raw = run(["cargo", "test", "--locked", "--bin", gui_binary(root), "--no-run",
                    "--message-format=json"], root, env, out / "build")
         binaries = []
         for line in raw.splitlines():
             item = strict_json(line)
             if (item.get("reason") == "compiler-artifact" and item.get("executable")
-                    and item["target"]["name"] == "NODES" and item["profile"]["test"]):
+                    and item["target"]["name"] == gui_binary(root) and item["profile"]["test"]):
                 binaries.append(Path(item["executable"]))
         if len(binaries) != 1:
-            raise ValueError("expected one exact NODES test executable")
+            raise ValueError("expected one exact GUI test executable")
         binary = binaries[0]
         command = [str(binary), "benchmark_pending_preview", "--ignored",
                    "--nocapture", "--test-threads=1"]
     else:
         example = {"coverage": "coverage_perf", "geometry": "geometry_numeric_benchmark",
                    "memory": "feather_memory_benchmark"}.get(probe)
-        flags = ["--example", example] if example else ["--bin", "NODES"]
+        flags = ["--example", example] if example else ["--bin", gui_binary(root)]
         run(["cargo", "build", "--release", "--locked", *flags], root, env, out / "build")
         binary = (target / "release" / "examples" / (example + suffix) if example
-                  else target / "release" / ("NODES" + suffix))
+                  else target / "release" / (gui_binary(root) + suffix))
         command = [str(binary)]
     meta["binary_sha256"] = sha256(binary)
     meta["profile"] = "cargo test" if probe == "ui" else "cargo release"
