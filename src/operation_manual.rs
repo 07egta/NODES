@@ -1,5 +1,5 @@
 //! Offline, built-in operation manual. Independent from per-node help and AI catalog.
-//! The contents are compiled into NODES.exe and require no browser or network.
+//! The contents are compiled into NODES3D.exe and require no browser or network.
 
 use eframe::egui::{self, RichText};
 
@@ -63,7 +63,7 @@ pub fn show(ctx: &egui::Context, open: &mut bool) {
         return;
     }
     let available = ctx.content_rect().size();
-    egui::Window::new("NODES 操作マニュアル（オフライン）")
+    egui::Window::new("NODES3D 操作マニュアル（オフライン）")
         .open(open)
         .resizable(true)
         .default_size([740.0, 590.0])

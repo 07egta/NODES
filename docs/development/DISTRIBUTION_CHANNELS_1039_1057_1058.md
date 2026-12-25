@@ -8,7 +8,7 @@
 
 ## 使用者向け：Windows の明示的なポータブル更新
 
-通常の CAD 操作は従来通り NODES.exe を直接起動します。Python、Node.js、外部 AI、PowerShell スクリプトの常駐は不要です。手動更新だけ、Windows 標準の PowerShell 5.1 以上を使う小さな OS アダプターを用意しています。署名検証は Windows の Authenticode を再利用し、独自暗号やネットワーククライアントは追加しません。
+通常の CAD 操作は従来通り NODES3D.exe を直接起動します。Python、Node.js、外部 AI、PowerShell スクリプトの常駐は不要です。手動更新だけ、Windows 標準の PowerShell 5.1 以上を使う小さな OS アダプターを用意しています。署名検証は Windows の Authenticode を再利用し、独自暗号やネットワーククライアントは追加しません。
 
 対応するのは static CRT の **schema 2 MANIFEST.json 付き候補 ZIP** です。旧 Morphlet ZIP、従来の dynamic CRT CI ZIP、NSIS setup EXE の自動更新は対象外です。NSIS の既存サイドバイサイド導入とポータブル更新は別管理です。
 
@@ -28,7 +28,7 @@
 - 保存先は %LOCALAPPDATA%\Programs\NODES-Portable\development と stable の別ディレクトリ。作品や既存設定、レジストリ、OpenCode 設定は変更しません。
 - ZIP を読み取り専用ハンドルでハッシュ確認して同じバイトを新規ステージへ展開。ファイル数・サイズ制限、危険な相対パスや reparse point、重複、余分なファイル、manifest と各ファイルの SHA-256 を検証します。
 - GUI エントリポイントの headless 起動、CLI catalog、agent がある場合は --empty/EOF と legacy MCP の initialize / tools/list を検査し、成功時だけ別スロットへ移動。current.json を同一ボリューム内で置換します。更新時の上書きや自動削除なし。ロールバックも旧スロットを再検証してから切り替えます。
-- Status が現在の NODES.exe、nodes-cli.exe、nodes-agent.exe の絶対パス、PE import 一覧を返します。agent 未統合時は null。更新後の絶対パスは変わるため、外部クライアントの登録はユーザーが明示的に更新します。旧版スロットのパスは残ります。アンインストール時は外部クライアントの設定を解除してから行ってください。
+- Status が現在の NODES3D.exe、nodes-cli.exe、nodes-agent.exe の絶対パス、PE import 一覧を返します。agent 未統合時は null。更新後の絶対パスは変わるため、外部クライアントの登録はユーザーが明示的に更新します。旧版スロットのパスは残ります。アンインストール時は外部クライアントの設定を解除してから行ってください。
 - 同一ユーザー権限の悪意あるプロセス、署名者の鍵侵害、停電・ファイルシステム障害までを完全に防御するものではありません。スロット移動後に current.json 置換に失敗した場合、既存ポインターを維持し未参照スロットを残します。自動で他のファイルを消さず、状態を確認して対応してください。
 - 旧版への切り戻しは実行ファイルの切替です。新バージョンで編集して保存した作品の後方互換性や共有 GUI 設定の復元は別途確認が必要です。作品は別名バックアップしてください。
 

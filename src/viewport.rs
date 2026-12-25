@@ -7448,7 +7448,7 @@ mod scene_normals_tests {
     }
 
     /// Timing of the scene-rebuild normals on stock meshes, old vs new.
-    /// `cargo test --release --locked --bin NODES scene_normals_timing -- --ignored --nocapture`
+    /// `cargo test --release --locked --bin NODES3D scene_normals_timing -- --ignored --nocapture`
     #[test]
     #[ignore = "timing probe, not a correctness test"]
     fn scene_normals_timing() {

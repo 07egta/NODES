@@ -352,7 +352,7 @@ pub fn inspect(
     );
     r.unknown(
         Check::Units,
-        "NODES の mm 規約で換算します。外部元単位は未検証です。",
+        "NODES3D の mm 規約で換算します。外部元単位は未検証です。",
         json!({"assumed_model_unit": "mm"}),
     );
     r.unknown(

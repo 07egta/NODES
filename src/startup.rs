@@ -179,11 +179,14 @@ fn notify_launch_failure(log: Option<&Path>, software: bool) {
     let guidance = if software {
         "ソフトウェア描画でも起動できません。グラフィックスドライバーを確認してください。"
     } else {
-        "NODES.exe --software-rendering で別プロセスとして再試行できます。"
+        "NODES3D.exe --software-rendering で別プロセスとして再試行できます。"
     };
-    let message = format!("NODES を起動または実行できませんでした。\n{guidance}\n{detail}");
+    let message = format!("NODES3D を起動または実行できませんでした。\n{guidance}\n{detail}");
     let message: Vec<u16> = message.encode_utf16().chain(Some(0)).collect();
-    let caption: Vec<u16> = "NODES - 起動エラー".encode_utf16().chain(Some(0)).collect();
+    let caption: Vec<u16> = "NODES3D - 起動エラー"
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
     // SAFETY: Both buffers are live, NUL-terminated UTF-16 for the duration
     // of the synchronous Win32 call. A null HWND selects no owner window.
     unsafe {
@@ -287,7 +290,7 @@ pub(crate) fn launch(
     let creator_report = report.clone();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("NODES · Geometry Studio")
+            .with_title("NODES3D · Geometry Studio")
             .with_inner_size(if args.compact {
                 [900., 600.]
             } else {

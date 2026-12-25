@@ -44,4 +44,4 @@ jobs:
       - name: Check independent UI module formatting
         run: rustfmt --edition 2024 --check src/typed_port_editor/output_declarations.rs
       - name: Run ordered output UI fixtures at exact head
-        run: cargo test --locked --bin NODES typed_port_editor::output_declarations::tests
+        run: cargo test --locked --bin NODES3D typed_port_editor::output_declarations::tests

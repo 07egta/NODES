@@ -44,4 +44,4 @@ jobs:
       - name: Format check
         run: cargo fmt --all -- --check
       - name: Run guide dismissal and fresh-process reload fixture
-        run: cargo test --locked --bin NODES tutorial::tests::first_run_dismissal_persists_on_clean_profile -- --exact --nocapture
+        run: cargo test --locked --bin NODES3D tutorial::tests::first_run_dismissal_persists_on_clean_profile -- --exact --nocapture

@@ -72,7 +72,7 @@ Windows向けにコンパイルしたことと、Windows実機で操作を確認
 生成コマンドの中心部分は次のとおりです。Windows上でMSVCを使う通常のビルド手順はREADMEに記載しています。
 
 ```sh
-RUSTFLAGS='-C target-feature=+crt-static' cargo build --release --locked --target x86_64-pc-windows-gnullvm --bin NODES
+RUSTFLAGS='-C target-feature=+crt-static' cargo build --release --locked --target x86_64-pc-windows-gnullvm --bin NODES3D
 ```
 
 LLVM MinGWの対応リンカーを指定してクロスコンパイルしています。PEヘッダーはx86-64 / PE32+ / Windows GUIです。DLLインポートを確認し、WindowsのシステムDLL以外の追加ランタイムDLLへの依存は見つかっていません。RhinoやGrasshopperのランタイムへの依存もありません。コード署名は付けていません。

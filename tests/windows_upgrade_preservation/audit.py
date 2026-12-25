@@ -10,6 +10,8 @@ import subprocess
 
 PHASES = {"old": ("old",), "both": ("old", "new"), "new": ("new",)}
 SETTINGS = ("settings.txt", "favorites.json")
+# Shown name of the program: the current one, then the one before December 2026.
+BRANDS = ("NODES3D", "NODES")
 PS_READ = r"""
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
@@ -67,11 +69,10 @@ def read_shortcut(path):
 def record_slot(root, programs, source, present):
     build = source[:12]
     folder = root / build
-    exe = folder / "NODES.exe"
     manifest_path = folder / "MANIFEST.json"
-    link = programs / f"NODES ({build}).lnk"
     if not present:
-        require(not any(p.exists() or p.is_symlink() for p in (exe, manifest_path, link)),
+        names = [folder / f"{b}.exe" for b in BRANDS] + [programs / f"{b} ({build}).lnk" for b in BRANDS]
+        require(not any(p.exists() or p.is_symlink() for p in [manifest_path, *names]),
                 f"Unexpected installed files or shortcut for {build}")
         return None
     manifest_hash = digest(manifest_path)
@@ -79,7 +80,11 @@ def record_slot(root, programs, source, present):
     require(manifest["source"] == source and manifest["build_id"] == build,
             f"Manifest identity mismatch: {build}")
     require(digest(manifest_path) == manifest_hash, "Manifest changed during capture")
-    entries = [e for e in manifest["files"] if e["path"] == "NODES.exe"]
+    shipped = {e["path"] for e in manifest["files"]}
+    brand = next((b for b in BRANDS if f"{b}.exe" in shipped), BRANDS[0])
+    exe = folder / f"{brand}.exe"
+    link = programs / f"{brand} ({build}).lnk"
+    entries = [e for e in manifest["files"] if e["path"] == exe.name]
     exe_hash = digest(exe)
     require(len(entries) == 1 and all(entries[0][k] == v for k, v in exe_hash.items()),
             f"Installed executable does not match manifest: {build}")
@@ -152,9 +157,10 @@ def validate(snapshot, phase, identity):
         require(record is not None and record["source"] == source and record["build_id"] == build,
                 f"Wrong {role} slot in {phase}")
         require(valid_digest(record["manifest"]) and valid_digest(record["exe"]), "Invalid binary evidence")
-        require(same(record["link"], ntpath.join(programs, f"NODES ({build}).lnk")), "Wrong shortcut name")
         shortcut = record["shortcut"]
-        require(same(shortcut["target"], ntpath.join(root, build, "NODES.exe"))
+        brand = next((b for b in BRANDS if same(record["link"], ntpath.join(programs, f"{b} ({build}).lnk"))), None)
+        require(brand is not None, "Wrong shortcut name")
+        require(same(shortcut["target"], ntpath.join(root, build, f"{brand}.exe"))
                 and shortcut["arguments"] == "", f"Wrong {role} shortcut target/arguments")
         require(set(shortcut) == {"target", "arguments", "working_directory", "icon"}
                 and all(isinstance(v, str) for v in shortcut.values()), "Incomplete shortcut properties")

@@ -1,6 +1,6 @@
 # 小型デスクトークン — 3Dプリント用完成作品fixture
 
-- 入力: [desk-token-24x18x6.morph](desk-token-24x18x6.morph)（NODES schema v1）
+- 入力: [desk-token-24x18x6.morph](desk-token-24x18x6.morph)（NODES3D schema v1）
 - 使用する現行main機能: `box` → `output`、既存 `nodes-cli export-stl`、既存 `import::parse_stl`
 - 初期寸法: **24 × 18 × 6 mm**。中心はXY原点で、底面は Z=0。体積の解析値は **2592 mm³**。
 - 仕様: 中実の角形デスクトークン。支持材不要を保証するものではない。表面に突起・穴・文字・ブーリアンを設けず、現行mainだけで確実に構成できる最小限の完成例。

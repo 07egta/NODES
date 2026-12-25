@@ -34,9 +34,9 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - name: Build unmodified normal GUI
-        run: cargo build --locked --bin NODES
+        run: cargo build --locked --bin NODES3D
       - name: Native first launch and graceful close
-        run: python scripts/windows_native_first_launch.py --exe target/debug/NODES.exe --output native-first-launch-evidence --source-sha "${{ env.EXPECTED_SHA }}"
+        run: python scripts/windows_native_first_launch.py --exe target/debug/NODES3D.exe --output native-first-launch-evidence --source-sha "${{ env.EXPECTED_SHA }}"
       - name: Upload raw lifecycle evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

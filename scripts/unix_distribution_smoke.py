@@ -99,7 +99,7 @@ def inspect_binary(path, target):
 def audit(args, root):
     system, machine, triple, short = TARGETS[args.target]
     require(sha(args.artifact) == args.zip_sha, 'outer Actions ZIP SHA256 mismatch')
-    archive_name = f'NODES-{args.target}.tar.gz'
+    archive_name = f'NODES3D-{args.target}.tar.gz'
     package = root / 'NODES package \u65e5\u672c'
     package.mkdir()
     archive = root / archive_name
@@ -114,7 +114,7 @@ def audit(args, root):
         evidence = json.loads(outer.read(f'nodes-{short}-smoke.json'))
         dependencies = outer.read(f'nodes-{short}-dependencies.txt').decode()
         signatures = outer.read('nodes-macos-signatures.txt').decode() if short == 'macos' else None
-    expected_names = ['NODES', 'nodes-cli'] + (['nodes-agent'] if args.agent == 'yes' else [])
+    expected_names = ['NODES3D', 'nodes-cli'] + (['nodes-agent'] if args.agent == 'yes' else [])
     require(evidence['platform'] == system and evidence['architecture'] == machine, 'CI platform mismatch')
     require(evidence['agent_expected'] is (args.agent == 'yes'), 'CI agent expectation mismatch')
     require(set(evidence['files']) == set(expected_names), 'CI binary inventory mismatch')
@@ -128,7 +128,7 @@ def audit(args, root):
             require(not name.is_absolute() and '..' not in name.parts and '\\' not in member.name, 'unsafe tar path')
             require((member.isfile() or member.isdir()) and name not in seen, 'unsafe or duplicate tar member')
             seen.add(name)
-            if str(name) in ('NODES', 'nodes-cli', 'nodes-agent'):
+            if str(name) in ('NODES3D', 'nodes-cli', 'nodes-agent'):
                 require(member.isfile() and member.mode & stat.S_IXUSR, f'{name}: missing owner execute bit')
                 binaries[str(name)] = oct(member.mode)
         require(set(binaries) == set(expected_names), 'archive binary inventory mismatch')
@@ -173,7 +173,7 @@ def audit(args, root):
             sig = subprocess.run(['codesign', '--verify', '--strict', str(binary)], cwd=cwd, env=env, capture_output=True, timeout=60)
             identity = subprocess.run(['codesign', '-dv', '--verbose=4', str(binary)], cwd=cwd, env=env, capture_output=True, timeout=60)
             report['binaries'][name].update(codesign_exit=sig.returncode, codesign_identity=identity.stderr.decode(errors='replace'))
-    gui, gui_ms = command([os.path.relpath(package / 'NODES', cwd), '--node-catalog'], cwd, env)
+    gui, gui_ms = command([os.path.relpath(package / 'NODES3D', cwd), '--node-catalog'], cwd, env)
     cli, cli_ms = command([os.path.relpath(package / 'nodes-cli', cwd), 'catalog'], cwd, env)
     gui, cli = json.loads(gui), json.loads(cli)
     require(bool(gui) and isinstance(cli, dict) and cli.get('ok') is True and gui == cli.get('result', {}).get('catalog'), 'GUI/CLI catalog mismatch')

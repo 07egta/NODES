@@ -51,7 +51,7 @@ fn binaries() -> (PathBuf, PathBuf) {
     let cli = std::env::var_os("NODES_RELEASE_SMOKE_CLI");
     match (app, cli) {
         (None, None) => (
-            PathBuf::from(env!("CARGO_BIN_EXE_NODES")),
+            PathBuf::from(env!("CARGO_BIN_EXE_NODES3D")),
             PathBuf::from(env!("CARGO_BIN_EXE_nodes-cli")),
         ),
         (Some(app), Some(cli)) => {

@@ -218,7 +218,7 @@ fn viewport_frame_scaling_fixture_smoke() {
     println!("VIEWPORT_FRAME_SCALING {}", tiled);
 }
 
-/// cargo test --release --locked --bin NODES benchmark_viewport_frame_scaling -- --ignored --nocapture --test-threads=1
+/// cargo test --release --locked --bin NODES3D benchmark_viewport_frame_scaling -- --ignored --nocapture --test-threads=1
 #[test]
 #[ignore = "manual performance measurements; not a timing gate"]
 fn benchmark_viewport_frame_scaling() {

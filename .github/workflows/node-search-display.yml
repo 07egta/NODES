@@ -33,4 +33,4 @@ jobs:
       - name: Format
         run: cargo fmt --all -- --check
       - name: Test display fixtures
-        run: cargo test --locked --bin NODES node_search_view::tests
+        run: cargo test --locked --bin NODES3D node_search_view::tests

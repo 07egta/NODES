@@ -46,6 +46,11 @@ def read_json(z, name):
     return json.loads(z.read(name).decode('utf-8-sig'))
 
 
+def brand(manifest):
+    # Artifacts from before the December 2026 rename are NODES, later ones NODES3D.
+    return 'NODES3D' if any(e['path'] == 'NODES3D.exe' for e in manifest['files']) else 'NODES'
+
+
 def audit(path, source, digest):
     raw = Path(path).read_bytes()
     require(re.fullmatch(r'[0-9a-f]{40}', source) and sha(raw) == digest, 'source format or outer digest mismatch')
@@ -57,7 +62,8 @@ def audit(path, source, digest):
                 manifest['target'] == 'x86_64-pc-windows-msvc', 'wrong manifest identity')
         build = manifest['build_id']
         require(build == source[:12], 'not a published candidate build ID')
-        setup, archive = f'NODES-{build}-Setup-x64.exe', f'NODES-{build}-Windows-x64.zip'
+        name = brand(manifest)
+        setup, archive = f'{name}-{build}-Setup-x64.exe', f'{name}-{build}-Windows-x64.zip'
         sums = {}
         for line in outer.read('SHA256SUMS.txt').decode('ascii').splitlines():
             h, n = line.split('  ', 1)
@@ -76,7 +82,7 @@ def audit(path, source, digest):
             for n, e in records.items():
                 data = inner.read(n)
                 require(len(data) == e['bytes'] and sha(data) == e['sha256'], 'payload mismatch: ' + n)
-            exes = {'NODES.exe', 'nodes-cli.exe'}
+            exes = {f'{name}.exe', 'nodes-cli.exe'}
             require(type(manifest['agent_available']) is bool, 'agent flag type')
             if manifest['agent_available']:
                 exes.add('nodes-agent.exe')
@@ -139,8 +145,9 @@ def windows(items, work):
     cu, lm = w.HKEY_CURRENT_USER, w.HKEY_LOCAL_MACHINE
     def reg(hive, build):
         return value(hive, arp + build, 'InstallLocation')
+    brands = {i[0]['build_id']: brand(i[1]) for i in items}
     def shortcut(build):
-        return Path(os.environ['APPDATA']) / 'Microsoft/Windows/Start Menu/Programs' / f'NODES ({build}).lnk'
+        return Path(os.environ['APPDATA']) / 'Microsoft/Windows/Start Menu/Programs' / f'{brands[build]} ({build}).lnk'
     require(not root.exists() and not data.exists() and value(cu, prog, '') is None and
             value(cu, openwith, '07egta.NODES.Morph') is None, 'not a clean disposable profile')
     require(all(reg(h, i[0]['build_id']) is None for i in items for h in (cu, lm)) and
@@ -163,9 +170,9 @@ def windows(items, work):
             require(len(b) == e['bytes'] and sha(b) == e['sha256'], 'installed hash: ' + e['path'])
     cwd = work / '別 作業場所'
     cwd.mkdir()
-    def smoke(folder, label):
+    def smoke(folder, label, gui):
         offline()
-        gui = json.loads(command(folder/'NODES.exe', ['--node-catalog'], cwd, env))
+        gui = json.loads(command(folder/f'{gui}.exe', ['--node-catalog'], cwd, env))
         cli = json.loads(command(folder/'nodes-cli.exe', ['catalog'], cwd, env))
         require(bool(gui) and cli.get('ok') is True and gui == cli.get('result', {}).get('catalog'), 'catalog mismatch')
         command(folder/'nodes-cli.exe', ['validate', project], cwd, env)
@@ -182,13 +189,13 @@ def windows(items, work):
             names(z)
             z.extractall(folder)
         payload_check(folder, manifest)
-        smoke(folder, f'zip-{i}')
+        smoke(folder, f'zip-{i}', brands[build])
         require(reg(cu, build) is None and reg(lm, build) is None and not shortcut(build).exists()
                 and value(cu, prog, '') is None, 'portable unexpectedly registered')
         portable.append(folder)
     if len(portable) == 2:
         payload_check(portable[0], items[0][1])
-        smoke(portable[0], 'zip-old-after-new')
+        smoke(portable[0], 'zip-old-after-new', brand(items[0][1]))
     for folder in portable:
         shutil.rmtree(folder)
     preserved()
@@ -200,10 +207,10 @@ def windows(items, work):
         command(installer, ['/S'], cwd, env)
         payload_check(folder, manifest)
         require(reg(cu, build)[0].casefold() == str(folder).casefold() and reg(lm, build) is None and shortcut(build).is_file(), 'registration')
-        require(value(cu, prog, '')[0] == f'"{folder}\\NODES.exe" "%1"' and value(cu, openwith, '07egta.NODES.Morph') is not None, 'association')
+        require(value(cu, prog, '')[0] == f'"{folder}\\{brands[build]}.exe" "%1"' and value(cu, openwith, '07egta.NODES.Morph') is not None, 'association')
         command(installer, ['/S'], cwd, env, expected=2)
         payload_check(folder, manifest)
-        smoke(folder, f'nsis-{i}')
+        smoke(folder, f'nsis-{i}', brands[build])
         installed.append((folder, manifest))
     for i, (folder, manifest) in enumerate(installed):
         payload_check(folder, manifest)
@@ -219,9 +226,9 @@ def windows(items, work):
         require(unknown.read_bytes() == b'keep me', 'uninstall deleted user file')
         if i+1 < len(installed):
             nxt, nm = installed[i+1]
-            require(value(cu, prog, '')[0] == f'"{nxt}\\NODES.exe" "%1"', 'old uninstall broke current association')
+            require(value(cu, prog, '')[0] == f'"{nxt}\\{brand(nm)}.exe" "%1"', 'old uninstall broke current association')
             payload_check(nxt, nm)
-            smoke(nxt, 'remaining')
+            smoke(nxt, 'remaining', brand(nm))
         else:
             require(value(cu, prog, '') is None and value(cu, openwith, '07egta.NODES.Morph') is None, 'association remains')
         preserved()

@@ -104,7 +104,7 @@ def build(work, profile, keep, flags=(), tests=True):
     keep.mkdir()
     try:
         build_ms, _ = run(["cargo", "build", "--release", "--locked", "--bins"], env)
-        names = ["NODES" + EXE, "nodes-cli" + EXE]
+        names = ["NODES3D" + EXE, "nodes-cli" + EXE]
         for name in names:
             shutil.copy2(target / "release" / name, keep / name)
         result = {"build_ms": build_ms, "binaries": {

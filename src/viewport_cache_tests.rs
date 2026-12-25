@@ -781,7 +781,7 @@ fn preview_display_controls_follow_existing_command_during_pending_evaluation() 
     assert_eq!(after.camera, before.camera);
 }
 
-/// cargo test --locked --bin NODES benchmark_pending_preview -- --ignored --nocapture --test-threads=1
+/// cargo test --locked --bin NODES3D benchmark_pending_preview -- --ignored --nocapture --test-threads=1
 #[test]
 #[ignore = "manual measurement of actual app/viewport pending and completion frames"]
 fn benchmark_pending_preview() {
@@ -838,7 +838,7 @@ fn benchmark_pending_preview() {
 }
 
 /// The actual 3D preview header must drive the same display-only Ctrl+Q action.
-/// Run with: cargo test --locked --bin NODES node_preview_toggle
+/// Run with: cargo test --locked --bin NODES3D node_preview_toggle
 fn click_node_preview_header(test: &mut PreviewTest, label: &str) {
     fn label_center(shape: &egui::Shape, label: &str) -> Option<egui::Pos2> {
         match shape {

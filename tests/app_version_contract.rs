@@ -59,7 +59,7 @@ fn assert_versions(gui: &Path, cli: &Path, expected: &str) {
 
 #[test]
 fn compiled_gui_reports_the_cargo_package_version() {
-    let gui = Path::new(env!("CARGO_BIN_EXE_NODES"));
+    let gui = Path::new(env!("CARGO_BIN_EXE_NODES3D"));
     gui_version(gui, env!("CARGO_PKG_VERSION"));
     let invalid_gui = invoke(gui, &["--version", "extra"]);
     assert_eq!(invalid_gui.status.code(), Some(2));
@@ -69,7 +69,7 @@ fn compiled_gui_reports_the_cargo_package_version() {
 #[ignore = "requires integrated CLI version command from PR #2034"]
 fn integrated_compiled_binaries_report_matching_versions() {
     assert_versions(
-        Path::new(env!("CARGO_BIN_EXE_NODES")),
+        Path::new(env!("CARGO_BIN_EXE_NODES3D")),
         Path::new(env!("CARGO_BIN_EXE_nodes-cli")),
         env!("CARGO_PKG_VERSION"),
     );
@@ -91,7 +91,7 @@ fn extracted_windows_zip_reports_manifest_version() {
     assert_eq!(manifest["channel"], "development");
     assert_eq!(manifest["version"], expected);
     assert_versions(
-        &directory.join("NODES.exe"),
+        &directory.join("NODES3D.exe"),
         &directory.join("nodes-cli.exe"),
         expected,
     );

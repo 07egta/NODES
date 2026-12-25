@@ -14,6 +14,7 @@ import signal
 import subprocess
 import sys
 import time
+import tomllib
 from pathlib import Path
 
 EXAMPLES = ("coverage_perf", "geometry_numeric_benchmark",
@@ -230,6 +231,12 @@ def execute(exe, args, cwd, env, destination, timeout=600, marker=None):
     return destination.read_text(encoding="utf-8"), peak, mode, marker_ms
 
 
+def gui_binary(root):
+    """NODES3D, or NODES in checkouts from before the December 2026 rename."""
+    manifest = tomllib.loads((Path(root) / "Cargo.toml").read_text(encoding="utf-8"))
+    return manifest["package"].get("default-run", "NODES")
+
+
 def prepare(root, target, driver_root, output, gui):
     revision = command(["git", "rev-parse", "HEAD"], root)
     if command(["git", "status", "--porcelain", "--untracked-files=all"], root):
@@ -256,7 +263,7 @@ def prepare(root, target, driver_root, output, gui):
         for name in EXAMPLES:
             args += ["--example", name]
         if gui:
-            args += ["--bin", "NODES"]
+            args += ["--bin", gui_binary(root)]
         with (output / (target.name + "-build.log")).open("wb") as log:
             subprocess.run(args, cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT,
                            check=True, timeout=7200)
@@ -273,7 +280,7 @@ def prepare(root, target, driver_root, output, gui):
         exe = target / "release" / "examples" / (name + ext)
         shutil.copy2(exe, examples / exe.name)
     if gui:
-        exe = target / "release" / ("NODES" + ext)
+        exe = target / "release" / (gui_binary(root) + ext)
         shutil.copy2(exe, keep / "release" / exe.name)
     shutil.rmtree(target)
     return revision, env, hashes, keep
@@ -297,7 +304,7 @@ def run_side(root, target, revision, env, raw_dir, gui):
         profile = raw_dir / "profile"
         profile.mkdir()
         marker = raw_dir / "startup.log"
-        exe = target / "release" / ("NODES" + ext)
+        exe = target / "release" / (gui_binary(root) + ext)
         _, peak, mode, ms = execute(
             exe, ["--startup-probe", marker], root,
             dict(env, LOCALAPPDATA=str(profile), XDG_DATA_HOME=str(profile)),
@@ -448,9 +455,9 @@ def ui_report(args):
         # Caller must isolate a single capture, process and active scenario.
         with args.present_csv.open(encoding="utf-8-sig", newline="") as handle:
             rows = [r for r in csv.DictReader(handle)
-                    if r.get("Application", "").lower() == "nodes.exe"]
+                    if r.get("Application", "").lower() in ("nodes3d.exe", "nodes.exe")]
         if not rows or len({r.get("ProcessID") for r in rows}) != 1 or not rows[0].get("ProcessID"):
-            raise ValueError("expected one NODES.exe process in PresentMon capture")
+            raise ValueError("expected one NODES3D.exe process in PresentMon capture")
         vals = []
         for row in rows:
             val = row.get("MsBetweenDisplayChange")

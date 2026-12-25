@@ -54,13 +54,13 @@ jobs:
       - name: Format and focused regression checks
         run: |
           cargo fmt --all -- --check
-          cargo test --locked --bin NODES cached_card_layout -- --nocapture --test-threads=1
-          cargo test --locked --bin NODES offscreen_selected_members_keep_crossing_group_visible -- --nocapture --test-threads=1
-          cargo test --locked --bin NODES card_culling_preserves_selected_ring_on_reentry -- --nocapture --test-threads=1
+          cargo test --locked --bin NODES3D cached_card_layout -- --nocapture --test-threads=1
+          cargo test --locked --bin NODES3D offscreen_selected_members_keep_crossing_group_visible -- --nocapture --test-threads=1
+          cargo test --locked --bin NODES3D card_culling_preserves_selected_ring_on_reentry -- --nocapture --test-threads=1
       - name: Paired CPU frame comparison (dev/test profile, headless)
         run: |
           set -o pipefail
-          cargo test --locked --bin NODES benchmark_canvas_card_frame_comparison -- --ignored --nocapture --test-threads=1 | tee "$RUNNER_TEMP/card-frame.txt"
+          cargo test --locked --bin NODES3D benchmark_canvas_card_frame_comparison -- --ignored --nocapture --test-threads=1 | tee "$RUNNER_TEMP/card-frame.txt"
           {
             echo "### Headless CPU canvas frame comparison (dev/test profile)"
             echo "Exact head: `$EXPECTED_SHA`"

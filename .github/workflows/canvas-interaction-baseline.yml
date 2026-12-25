@@ -45,7 +45,7 @@ jobs:
           Get-CimInstance Win32_Processor | Select-Object Name,NumberOfCores,NumberOfLogicalProcessors | Format-List | Out-String | Tee-Object -FilePath canvas-interaction.txt -Append
           Get-CimInstance Win32_ComputerSystem | Select-Object TotalPhysicalMemory | Format-List | Out-String | Tee-Object -FilePath canvas-interaction.txt -Append
           Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,BuildNumber | Format-List | Out-String | Tee-Object -FilePath canvas-interaction.txt -Append
-          cargo test --release --locked --bin NODES canvas_interaction_bench::benchmark_canvas_interaction_frames -- --exact --ignored --nocapture --test-threads=1 2>&1 | Tee-Object -FilePath canvas-interaction.txt -Append
+          cargo test --release --locked --bin NODES3D canvas_interaction_bench::benchmark_canvas_interaction_frames -- --exact --ignored --nocapture --test-threads=1 2>&1 | Tee-Object -FilePath canvas-interaction.txt -Append
           if ($LASTEXITCODE -ne 0) { throw "Canvas benchmark failed" }
       - name: Upload evidence (including incomplete runs)
         if: ${{ always() && hashFiles('canvas-interaction.txt') != '' }}

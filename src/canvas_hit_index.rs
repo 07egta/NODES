@@ -398,7 +398,7 @@ mod tests {
     }
 
     /// Run:
-    /// cargo test --release --locked --bin NODES benchmark_pointer_hit_index -- --ignored --nocapture
+    /// cargo test --release --locked --bin NODES3D benchmark_pointer_hit_index -- --ignored --nocapture
     #[test]
     #[ignore = "manual release benchmark of pointer queries, not full canvas frames"]
     fn benchmark_pointer_hit_index() {

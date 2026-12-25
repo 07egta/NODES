@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import time
+import tomllib
 
 
 CANVAS = re.compile(
@@ -48,6 +49,12 @@ def overlay_fixture(base, candidate):
     return changed
 
 
+def gui_binary(root):
+    """NODES3D, or NODES in checkouts from before the December 2026 rename."""
+    manifest = tomllib.loads((Path(root) / "Cargo.toml").read_text(encoding="utf-8"))
+    return manifest["package"].get("default-run", "NODES")
+
+
 def compile_test(root, target, evidence, label):
     env = dict(os.environ, CARGO_TARGET_DIR=str(target))
     output = evidence / f"{label}-build.jsonl"
@@ -56,7 +63,7 @@ def compile_test(root, target, evidence, label):
         "w", encoding="utf-8"
     ) as stderr:
         subprocess.run(
-            ["cargo", "test", "--release", "--locked", "--bin", "NODES",
+            ["cargo", "test", "--release", "--locked", "--bin", gui_binary(root),
              "--no-run", "--message-format=json"],
             cwd=root, env=env, stdout=stdout, stderr=stderr, check=True,
         )
@@ -67,7 +74,7 @@ def compile_test(root, target, evidence, label):
         except json.JSONDecodeError:
             continue
         if (item.get("reason") == "compiler-artifact"
-                and item.get("target", {}).get("name") == "NODES"
+                and item.get("target", {}).get("name") == gui_binary(root)
                 and item.get("profile", {}).get("test")
                 and item.get("executable")):
             binaries.append(Path(item["executable"]))

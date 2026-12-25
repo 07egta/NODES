@@ -28,4 +28,4 @@ jobs:
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
       - name: Run toast state-transition fixtures
-        run: cargo test --locked --bin NODES app::toast::tests -- --nocapture
+        run: cargo test --locked --bin NODES3D app::toast::tests -- --nocapture

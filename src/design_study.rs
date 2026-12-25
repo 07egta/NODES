@@ -748,7 +748,7 @@ pub fn report_markdown(
     numbers: bool,
 ) -> String {
     const MAX_REPORT_NODES: usize = 512;
-    let mut text = String::from("# NODES 設計グラフ解説\n\n");
+    let mut text = String::from("# NODES3D 設計グラフ解説\n\n");
     let mut nodes: Vec<_> = project.graph.nodes.iter().collect();
     nodes.sort_by_key(|n| n.id);
     let count = nodes.len();
@@ -913,8 +913,8 @@ pub fn report_html(project: &Project, evaluation: Option<&Evaluation>, numbers: 
     let report = escape_html(&report_markdown(project, evaluation, numbers));
     let diagram = report_svg(project);
     format!(
-        "<!doctype html><html lang=\"ja\"><meta charset=\"utf-8\"><title>NODES 設計グラフ解説</title>\
-         <body><main><h1>NODES 設計グラフ解説</h1><h2>明示接続図</h2>{diagram}\
+        "<!doctype html><html lang=\"ja\"><meta charset=\"utf-8\"><title>NODES3D 設計グラフ解説</title>\
+         <body><main><h1>NODES3D 設計グラフ解説</h1><h2>明示接続図</h2>{diagram}\
          <pre style=\"white-space:pre-wrap;overflow-wrap:anywhere\">{report}</pre></main></body></html>"
     )
 }

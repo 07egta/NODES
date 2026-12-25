@@ -1,6 +1,8 @@
-# NODES
+# NODES3D
 
 **ノードをつないで、形を作る。** 日本語を中心にした、独立型デスクトップのパラメトリックCADです。Rhino・Grasshopperのインストールやログインは不要で、基本のモデリング、保存、書き出しはオフラインで利用できます。
+
+旧名は NODES です（2026年12月に改名）。実行ファイルは `NODES.exe` から `NODES3D.exe` に変わりました。設定の保存場所と `.morph` ファイルは変わらないので、これまでの設定と作品をそのまま使えます。
 
 現在のΩ開発は [feat/nodes-omega-geometry](https://github.com/07egta/NODES/tree/feat/nodes-omega-geometry) と [Draft PR #16](https://github.com/07egta/NODES/pull/16) で進めています。以前の統合成果・関連PRの履歴も保全しています。**開発版であり、Grasshopperの完全互換版ではありません。** 最新の実行結果、既知の制限、再開手順は [TEST_RESULTS.md](https://github.com/07egta/NODES/blob/main/TEST_RESULTS.md) と [開発チェックポイント](docs/development/STATUS.md) を参照してください。
 
@@ -14,9 +16,9 @@
 
 ## 入手する
 
-- **Windows試用版（x64）:** [Windows ZIP](https://github.com/07egta/NODES/actions/runs/47332509836/artifacts/15846630868)。GitHubへのログインが必要です。外側のZIPを展開し、中の `NODES-windows.zip` も展開してから `NODES.exe` を起動します。
+- **Windows試用版（x64）:** [Windows ZIP](https://github.com/07egta/NODES/actions/runs/47332509836/artifacts/15846630868)。GitHubへのログインが必要です。外側のZIPを展開し、中の `NODES-windows.zip` も展開してから `NODES.exe` を起動します（改名前のビルドなので旧名です）。
 - **検証の範囲:** Linuxは [`30f970d`](https://github.com/07egta/NODES/commit/30f970dbb9b0e0e39783980ad62e17600041b2ea) の [main CI](https://github.com/07egta/NODES/actions/runs/47342556548) で作成。Windowsは同じソース内容の [#781統合前候補](https://github.com/07egta/NODES/actions/runs/47332509836) です。Linux 1,912件、Windows 1,908件が成功、失敗0件。安定リリースではなく、Windows実機の画面操作、Intel Arc、実機造形は未確認です。操作盤、複数面を指定するシェル、曲面編み（Loom）、3DMの書き出しなど、このビルドより後にmainへ入った機能は含まれません。
-- **Linux試用版（x64）:** [Linux成果物](https://github.com/07egta/NODES/actions/runs/47342556548/artifacts/15845139347)。外側のZIPから `NODES-linux-x64.tar.gz` を取り出して展開します。
+- **Linux試用版（x64）:** [Linux成果物](https://github.com/07egta/NODES/actions/runs/47342556548/artifacts/15845139347)。外側のZIPから `NODES-linux-x64.tar.gz` を取り出して展開します（改名前のビルドなので旧名です）。
 - **リンクの期限:** Windowsは2027年1月3日 22:17、Linuxは2026年12月18日 22:39（日本時間）まで。期限切れの場合は [mainのActions](https://github.com/07egta/NODES/actions?query=branch%3Amain) で成功した `Check` を開き、Artifacts欄で使うOS向けの成果物を探してください。
 - **旧公開版:** [NODES 0.1.0 Windows ZIP](https://github.com/07egta/NODES/releases/download/v0.1.0/NODES-0.1.0-Windows-x64.zip)。試用版にある新機能は含まれません。
 - **ソースから:** [ビルド手順](#ソースからビルドする)を使います。
@@ -25,7 +27,7 @@ WindowsでランタイムDLLが見つからない場合は、[Microsoft公式の
 
 ## 最初のモデルを編集する
 
-1. ZIPを展開し、`NODES.exe` を起動します。
+1. ZIPを展開し、`NODES3D.exe`（改名前のビルドでは `NODES.exe`）を起動します。
 2. 「ねじれの花器」の花器ノードを選び、高さ・半径・凹凸を変更します。ねじりノードでねじり角を調整できます。
 3. 左の検索で「円」「点を並べたい」「ねじり」や `circle`、`array`、`twist` を探し、必要なノードを追加します。保存・書き出し・表示の切り替えは `Ctrl+Shift+P` のコマンド検索からも実行できます。
 4. 保存操作から編集可能な `.morph` グラフを残します。配布サンプルとは別名で保存すると元の作例を維持できます。
@@ -43,10 +45,10 @@ WindowsでランタイムDLLが見つからない場合は、[Microsoft公式の
 
 ## 試験版の複数出力を試す
 
-同梱サンプルでは、点のX・Y・Zを別々に配線できます。Windowsでは、展開した `NODES.exe` と `examples` が並ぶフォルダーでPowerShellを開きます。
+同梱サンプルでは、点のX・Y・Zを別々に配線できます。Windowsでは、展開した `NODES3D.exe` と `examples` が並ぶフォルダーでPowerShellを開きます。
 
 ```powershell
-& .\NODES.exe --edit-ports '.\examples\experimental\point-ports-v2.json'
+& .\NODES3D.exe --edit-ports '.\examples\experimental\point-ports-v2.json'
 ```
 
 最初はXが足し算 #1 の入力A、Zが足し算 #2 の入力Aにつながっています。2本目をZからXにつなぎ直し、試験形式のコピーを保存してください。コピーを `--inspect-ports` で開き、**結果を計算**を押すと、X（値は `2`）の接続先に `#1` と `#2` の両方が表示されます。この画面で確認できるのは出力元の値と接続先で、足し算の結果そのものは表示されません。通常形式にコピーすると、直接配線は通常のエディターで編集できる成分ノードに変わります。対応端子、保存方法、Linuxでの起動は [試験版ガイド](examples/experimental/README.md) を参照してください。
@@ -98,7 +100,7 @@ cargo test --all-targets --locked
 cargo build --release --locked --bins
 ```
 
-Windowsの生成先は `target\release\NODES.exe` です。`--locked` は同梱の `Cargo.lock` を維持します。ビルドを簡略化する [scripts/build-windows.ps1](https://github.com/07egta/NODES/blob/main/scripts/build-windows.ps1) もあります。実行したコマンドと環境は [検証結果](https://github.com/07egta/NODES/blob/main/TEST_RESULTS.md) に記録しています。
+Windowsの生成先は `target\release\NODES3D.exe` です。`--locked` は同梱の `Cargo.lock` を維持します。ビルドを簡略化する [scripts/build-windows.ps1](https://github.com/07egta/NODES/blob/main/scripts/build-windows.ps1) もあります。実行したコマンドと環境は [検証結果](https://github.com/07egta/NODES/blob/main/TEST_RESULTS.md) に記録しています。
 
 ## オフラインCLI
 
@@ -115,4 +117,4 @@ Windowsの生成先は `target\release\NODES.exe` です。`--locked` は同梱�
 - [依存関係の監査範囲と未確認事項](docs/DEPENDENCIES.md)
 - [第三者ライセンス・出典](docs/THIRD_PARTY_NOTICES.md)
 
-本アプリのソースはMITまたはApache-2.0の選択式ライセンスです。フォントと依存ライブラリにはそれぞれのライセンスが適用されます。新しい依存関係を追加する際は、ライセンスと再配布条件を確認してください。NODESは公開資料と数学を根拠にした独立実装であり、Rhino/Grasshopperの本体や非公開SDKを同梱しません。
+本アプリのソースはMITまたはApache-2.0の選択式ライセンスです。フォントと依存ライブラリにはそれぞれのライセンスが適用されます。新しい依存関係を追加する際は、ライセンスと再配布条件を確認してください。NODES3Dは公開資料と数学を根拠にした独立実装であり、Rhino/Grasshopperの本体や非公開SDKを同梱しません。

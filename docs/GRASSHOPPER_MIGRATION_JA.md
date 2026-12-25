@@ -1,4 +1,4 @@
-# Grasshopper 経験者のための NODES 移行ガイド（GH1 → NODES）
+# Grasshopper 経験者のための NODES3D 移行ガイド（GH1 → NODES3D）
 
 調査基準: [main ce63f51](https://github.com/07egta/NODES/commit/ce63f51c848f4d91eea199396165a292f2e11f2d)（2026-12-09 JST）。
 対象は GH1 の操作とデータ構造に慣れた利用者。GH2 の互換性、Rhino のプラグイン
@@ -18,7 +18,7 @@
 
 ## 1. 操作を置き換える
 
-| GH での目的 | NODES の操作 | 判定・注意 |
+| GH での目的 | NODES3D の操作 | 判定・注意 |
 | --- | --- | --- |
 | キャンバスから部品検索 | 空白のダブルクリック、Tab / Ctrl+K。キャンバス上で Space を短く押して離す | 実装済み。Space＋ドラッグは移動 |
 | 同種部品の検索 | 日本語・英語の名前や登録語で検索。左のライブラリでも追加 | 実装済み。GH の全略称・プラグイン名は保証しない |
@@ -28,7 +28,7 @@
 | Preview / Enable | 選択して Ctrl+Q（表示）、Ctrl+E（無効化） | 実装済み。表示だけを切るのと出力をなくすのは別 |
 | キャンバス全体・選択範囲 | F / Shift+F | 実装済み。F はプレビューも全体表示 |
 | Save / Open | Ctrl+S / Ctrl+O、別名保存 Ctrl+Shift+S | 実装済み。通常の作品は .morph |
-| Rhino の Bake | NODES の値固定（Bake）と Rhino のドキュメントへの Bake を区別 | 部分対応。Rhino オブジェクトに直接送る機能として扱わない |
+| Rhino の Bake | NODES3D の値固定（Bake）と Rhino のドキュメントへの Bake を区別 | 部分対応。Rhino オブジェクトに直接送る機能として扱わない |
 
 根拠: [src/app.rs L1798-L1963](https://github.com/07egta/NODES/blob/ce63f51c848f4d91eea199396165a292f2e11f2d/src/app.rs#L1798-L1963)、[src/canvas.rs L1198-L1265](https://github.com/07egta/NODES/blob/ce63f51c848f4d91eea199396165a292f2e11f2d/src/canvas.rs#L1198-L1265)、
 [src/model.rs L2862-L2907](https://github.com/07egta/NODES/blob/ce63f51c848f4d91eea199396165a292f2e11f2d/src/model.rs#L2862-L2907)、[docs/IO_NOTES.md](https://github.com/07egta/NODES/blob/ce63f51c848f4d91eea199396165a292f2e11f2d/docs/IO_NOTES.md)（値固定の対象と保存制約）。
@@ -56,21 +56,21 @@ LinearArray、および「box」で Circle がヒットしないことがある�
 
 ## 3. Data Tree — 形が同じでもデータ構造を比較する
 
-| GH1 の概念 | 判定 | NODES での確認点 |
+| GH1 の概念 | 判定 | NODES3D での確認点 |
 | --- | --- | --- |
 | 枝のパス・枝内リスト | 実装済み | パスは数値の列、枝は辞書順、枝内順序と明示的空枝を区別 |
 | Flatten / Graft / Simplify / Reverse | 実装済み | 対応入力のツリー設定で選ぶ。Flatten は {0}、Reverse は枝内の項目順。Simplify の単一枝・空枝は GH UI と同一と仮定しない |
 | Reparameterize | 部分対応 | 厳密幾何を持つ曲線の範囲を [0, 1] に変更。旧ポリラインや他の値は保持。曲面一般の UV 再パラメータ化とは異なる |
 | Longest / Shortest / Cross | 部分対応 | 対応する Item アクセスで選択。旧互換設定や List / Tree 入力は別。GH の混合深度、空枝、既定値の厳密一致は未確認 |
-| Path Mapper | 部分対応 | NODES の制限文法 {A;B}->{B;A} など。複数規則は先に一致したものを一度適用。GH の任意の式は移せない |
+| Path Mapper | 部分対応 | NODES3D の制限文法 {A;B}->{B;A} など。複数規則は先に一致したものを一度適用。GH の任意の式は移せない |
 | Flip Matrix | 部分対応 | 長方形の兄弟枝を対象。ragged tree は拒否。疎な枝番号の復元を保証しない |
 | Merge / Entwine | 部分対応 | 通常版の入力ポートを利用。GH の任意個数の同一ポートへの配線はできない |
 | Null / 型付き Boolean・String・Path | 未対応 | Value に独立した型はない。Null と明示的空枝は別。Toggle は数値 0/1、パネル相当も数値用の経路 |
 | GH2 の metadata・アクセス互換 | 未対応 | GH1 風のツリー操作を GH2 solver と同一視しない |
 
-移植時には、元の GH 定義でパス、値、各枝の項目数を控える。NODES では値の
+移植時には、元の GH 定義でパス、値、各枝の項目数を控える。NODES3D では値の
 表示と入力の Item/List/Tree 表示を確認し、枝をそろえてから接続する。
-下は GH 実行記録ではなく、NODES の照合仕様に基づく小さな照合例。
+下は GH 実行記録ではなく、NODES3D の照合仕様に基づく小さな照合例。
 
 | A | B | モード | 加算の期待値（単一枝） |
 | --- | --- | --- | --- |
@@ -116,8 +116,8 @@ GH との実測比較ではない。
 
 | 入出力 | 判定 | 使い方・制約 |
 | --- | --- | --- |
-| .morph | 実装済み | NODES の編集可能な作品。元の GH 定義は別に保存 |
-| .morphpart | 実装済み | NODES の部品形式。GH Cluster ファイルと同じではない |
+| .morph | 実装済み | NODES3D の編集可能な作品。元の GH 定義は別に保存 |
+| .morphpart | 実装済み | NODES3D の部品形式。GH Cluster ファイルと同じではない |
 | .gh（バイナリ） | 未対応 | GH 側で GHX として保存してから調査 |
 | .ghx 構造検査・移行レポート | 実装済み | inspect-ghx / migration-ghx。元 XML や未対応部品情報を保持するレポート。スクリプト実行・自動置換はしない |
 | .ghx から .morph 変換 | 部分対応 | Number Slider、Construct Point、特定 GUID の Add / Subtract / Multiply が候補。許可された構造・型・配線だけ。非対応設定・外部部品等で変換全体を拒否 |
@@ -193,7 +193,7 @@ cargo test --locked --test dispatch_named_ports
 cargo test --locked --test multi_output_evaluation_regressions
 cargo test --locked --test split_tree_graph
 cargo test --locked ghx::
-cargo test --locked --bin NODES node_search_keeps_ctrl_k_and_command_palette_uses_ctrl_shift_p
+cargo test --locked --bin NODES3D node_search_keeps_ctrl_k_and_command_palette_uses_ctrl_shift_p
 ```
 
 基準 main の [Check 48285624337](https://github.com/07egta/NODES/actions/runs/48285624337)

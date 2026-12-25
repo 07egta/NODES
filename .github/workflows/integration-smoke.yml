@@ -71,7 +71,7 @@ jobs:
       - name: Build desktop and CLI (cold build may take time)
         id: build
         run: |
-          cargo build --locked --bin NODES --bin nodes-cli 2>&1 \
+          cargo build --locked --bin NODES3D --bin nodes-cli 2>&1 \
             | tee "$RUNNER_TEMP/nodes-integration-smoke/build.log"
       - name: Native application startup and nonuniform frame (Linux software GL)
         id: startup
@@ -80,7 +80,7 @@ jobs:
         run: |
           dir="$RUNNER_TEMP/nodes-integration-smoke"
           timeout --kill-after=5s 80s xvfb-run -a env LIBGL_ALWAYS_SOFTWARE=1 \
-            target/debug/NODES --startup-check "$dir/startup" 2>&1 \
+            target/debug/NODES3D --startup-check "$dir/startup" 2>&1 \
             | tee "$dir/startup.log"
           cat "$dir/startup/summary.txt"
       - name: Create, connect, evaluate, save, reload and export real project
@@ -105,7 +105,7 @@ jobs:
           dir="$RUNNER_TEMP/nodes-integration-smoke"
           xvfb-run -a env LIBGL_ALWAYS_SOFTWARE=1 \
             python -u scripts/integration_smoke_gui.py \
-            --app target/debug/NODES \
+            --app target/debug/NODES3D \
             --project "$dir/cli/vase-radius-36.morph" \
             --startup-summary "$dir/startup/summary.txt" \
             --output-dir "$dir/gui" 2>&1 | tee "$dir/gui-capture.log"
@@ -113,14 +113,14 @@ jobs:
         id: harness
         if: "!cancelled() && steps.build.outcome == 'success'"
         run: |
-          cargo test --locked --bin NODES --no-run 2>&1 \
+          cargo test --locked --bin NODES3D --no-run 2>&1 \
             | tee "$RUNNER_TEMP/nodes-integration-smoke/test-build.log"
       - name: Verify 3D viewport raster and picking
         if: "!cancelled() && steps.harness.outcome == 'success'"
         timeout-minutes: 2
         run: |
           log="$RUNNER_TEMP/nodes-integration-smoke/viewport.log"
-          cargo test --locked --bin NODES intersecting_surfaces_pick_the_rendered_front_face \
+          cargo test --locked --bin NODES3D intersecting_surfaces_pick_the_rendered_front_face \
             -- --nocapture 2>&1 | tee "$log"
           # A stale filter matches zero tests with exit code zero; fail closed.
           grep -F 'test result: ok. 1 passed; 0 failed;' "$log"
@@ -129,7 +129,7 @@ jobs:
         timeout-minutes: 2
         run: |
           log="$RUNNER_TEMP/nodes-integration-smoke/save-shortcut.log"
-          cargo test --locked --bin NODES save_shortcut_writes_text_entered_in_the_same_frame \
+          cargo test --locked --bin NODES3D save_shortcut_writes_text_entered_in_the_same_frame \
             -- --nocapture 2>&1 | tee "$log"
           grep -F 'test result: ok. 1 passed; 0 failed;' "$log"
       - name: Upload SHA-specific smoke evidence

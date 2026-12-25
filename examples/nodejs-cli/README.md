@@ -1,6 +1,6 @@
-# Node.js / TypeScript から NODES CLI を使う
+# Node.js / TypeScript から NODES3D CLI を使う
 
-既存のオフライン `nodes-cli` / Graph API v1 を使用する外部クライアントの独立作例です。MCP、認証、Python、Rust本体、保存形式、依存関係および共通CIは変更しません。Node.jsはこの作例を使う場合のみ必要で、通常のNODESには不要です。
+既存のオフライン `nodes-cli` / Graph API v1 を使用する外部クライアントの独立作例です。MCP、認証、Python、Rust本体、保存形式、依存関係および共通CIは変更しません。Node.jsはこの作例を使う場合のみ必要で、通常のNODES3Dには不要です。
 
 ## Windows (PowerShell)
 
@@ -30,7 +30,7 @@ npx --no-install tsc --strict --noEmit --target es2022 --module nodenext --allow
 
 - `client.mts`: execFileによるPromiseベースの非同期呼出し。shell=false、引数配列、Windowsの非表示コンソール、30秒タイムアウト、各出力8 MiB上限。JSON v1、コマンド、終了コード0/1/2とエラーの整合性を確認。構造化CLIエラー、プロセスエラー、プロトコルエラーを区別。
 - `demo.mts`: Number 7 + Number 5 → Add = 12、値を11に変更して16、validate/evaluateを並行実行。誤った編集の拒否と保存済みファイルの不変を確認。Box 20×10×12 mm → Output → Binary STL (12三角形、684バイト、体積2400 mm³) の期待値と実ファイルヘッダーを照合。
-- `test.mts`: 実CLIの代わりにNode子プロセスfixtureで異常系を再現する単体・境界テスト。NODESエンジンの動作を証明するものではありません。実CLIのスモークはdemo.mtsを使用します。
+- `test.mts`: 実CLIの代わりにNode子プロセスfixtureで異常系を再現する単体・境界テスト。NODES3Dエンジンの動作を証明するものではありません。実CLIのスモークはdemo.mtsを使用します。
 
 扱うノード・応答の型は作例に必要な限定範囲です。未知の追加フィールドは無視し、JSの安全整数範囲を超えるノードIDは拒否します。完全なu64対応や全カタログのSDKではありません。CLIの安全制約を回避せず、同じプロジェクトへの書込みを並行実行しないでください。子プロセスのタイムアウトはOSの終了処理に依存し、絶対期限や書込みのロールバックを保証しません。STLの検査は造形成功を保証しません。
 

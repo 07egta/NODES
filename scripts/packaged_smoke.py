@@ -198,7 +198,7 @@ def smoke(package, expected):
 
 
 def smoke_from_directory(package, expected, cwd, env):
-    names = ["NODES", "nodes-cli"] + (["nodes-agent"] if expected else [])
+    names = ["NODES3D", "nodes-cli"] + (["nodes-agent"] if expected else [])
     if (package / executable("nodes-agent")).exists() != expected:
         raise ValueError("agent inventory disagrees with source/manifest")
     report = {"platform": platform.system(), "architecture": platform.machine(),
@@ -213,13 +213,13 @@ def smoke_from_directory(package, expected, cwd, env):
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
         report["files"][name] = {"path": str(path), "bytes": path.stat().st_size,
                                  "sha256": digest}
-    gui, gui_ms = run(package / executable("NODES"), ["--node-catalog"], cwd, env=env)
+    gui, gui_ms = run(package / executable("NODES3D"), ["--node-catalog"], cwd, env=env)
     cli, cli_ms = run(package / executable("nodes-cli"), ["catalog"], cwd, env=env)
     # The GUI entrypoint and CLI must enumerate the same catalog.
     gui_data, cli_data = json.loads(gui), json.loads(cli)
     if not gui_data or cli_data.get("ok") is not True or gui_data != cli_data.get("result", {}).get("catalog"):
         raise ValueError("GUI/CLI catalog mismatch")
-    report["files"]["NODES"]["headless_catalog_ms"] = gui_ms
+    report["files"]["NODES3D"]["headless_catalog_ms"] = gui_ms
     report["files"]["nodes-cli"]["catalog_ms"] = cli_ms
     if expected:
         # Read-only empty session: EOF and legacy initialize/tools/list must work.

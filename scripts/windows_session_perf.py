@@ -172,8 +172,8 @@ def collect(args):
     if not 10 <= args.duration <= 120 or args.pair < 1:
         raise ValueError("duration must be 10..120 seconds; pair must be positive")
     exe, fixture = args.exe.resolve(strict=True), args.fixture.resolve(strict=True)
-    if exe.name.lower() != "nodes.exe":
-        raise ValueError("expected NODES.exe")
+    if exe.name.lower() not in ("nodes3d.exe", "nodes.exe"):
+        raise ValueError("expected NODES3D.exe")
     if fixture.suffix.lower() != ".morph":
         raise ValueError("expected a native .morph fixture")
     if len(read_json(fixture)["graph"]["nodes"]) != args.nodes:

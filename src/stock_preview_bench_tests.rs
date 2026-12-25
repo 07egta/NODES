@@ -4,7 +4,7 @@
 //! stock `.morph` examples and real shape-changing parameter edits.
 //!
 //! ```text
-//! cargo test --release --locked --bin NODES benchmark_stock_preview_latency -- --ignored --nocapture --test-threads=1
+//! cargo test --release --locked --bin NODES3D benchmark_stock_preview_latency -- --ignored --nocapture --test-threads=1
 //! ```
 //!
 //! `eval_ms` is `Evaluator::evaluate` in isolation. `completed_frame_ms` is the
@@ -360,7 +360,7 @@ fn measure_cycle(
     (eval_ms, frame_ms, current_tree)
 }
 
-/// cargo test --release --locked --bin NODES benchmark_stock_preview_latency -- --ignored --nocapture --test-threads=1
+/// cargo test --release --locked --bin NODES3D benchmark_stock_preview_latency -- --ignored --nocapture --test-threads=1
 #[test]
 #[ignore = "manual release measurement of stock edit -> CPU evaluation -> completed preview frame"]
 fn benchmark_stock_preview_latency() {

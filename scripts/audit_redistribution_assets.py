@@ -308,13 +308,13 @@ def audit_zip(path, source, entries):
             records.append({"path": name, "status": status, "sha256": hashlib.sha256(data).hexdigest()})
         assets = []
         for name in sorted(members):
-            if category(name) is None and name != "NODES.ico":
+            if category(name) is None and name != "NODES3D.ico":
                 continue
             row = entries.get(name)
             record = {"path": name, "tracked_source": row is not None,
                       "source_blob": row["blob"] if row else None, "bytes": members[name].file_size,
                       "status": (asset_row(name, row) or {}).get("status", "generated_or_untracked_review_required") if row else "generated_or_untracked_review_required"}
-            if members[name].file_size <= MAX and (row or name == "NODES.ico"):
+            if members[name].file_size <= MAX and (row or name == "NODES3D.ico"):
                 data = read_zip(z, members[name])
                 record["sha256"] = hashlib.sha256(data).hexdigest()
                 if row:
@@ -351,10 +351,10 @@ def stage_test(source, entries):
         root = Path(td)
         bins = root / "bins"
         bins.mkdir()
-        for name in ("NODES.exe", "nodes-cli.exe"):
+        for name in ("NODES3D.exe", "nodes-cli.exe"):
             (bins / name).write_bytes(module.synthetic_pe())
         module.prepare(bins, root / "package", source[:12], source)
-        archive = root / "package" / f"NODES-{source[:12]}-Windows-x64.zip"
+        archive = root / "package" / f"NODES3D-{source[:12]}-Windows-x64.zip"
         report = audit_zip(archive, source, entries)
         for record in report["notice_records"]:
             require(record["status"] == "byte_identical", "synthetic checkout notice not exact")

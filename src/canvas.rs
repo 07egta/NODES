@@ -7942,7 +7942,7 @@ mod premium_tests {
     }
 
     /// Headless CPU frame benchmark with real pointer events and tessellation.
-    /// cargo test --release --locked --bin NODES benchmark_canvas_selection_gestures -- --ignored --nocapture
+    /// cargo test --release --locked --bin NODES3D benchmark_canvas_selection_gestures -- --ignored --nocapture
     #[test]
     #[ignore = "manual release benchmark; no machine-dependent timing assertion"]
     fn benchmark_canvas_selection_gestures() {

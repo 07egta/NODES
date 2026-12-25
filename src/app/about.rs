@@ -58,7 +58,7 @@ fn show_with_info(ctx: &egui::Context, open: &mut bool, info: &AboutInfo) -> Opt
     let mut action = None;
     let mut close = false;
     let available = ctx.content_rect().size();
-    egui::Window::new("NODES について")
+    egui::Window::new("NODES3D について")
         .id(egui::Id::new("nodes_about"))
         .open(open)
         .collapsible(false)
@@ -75,7 +75,7 @@ fn show_with_info(ctx: &egui::Context, open: &mut bool, info: &AboutInfo) -> Opt
                 .id_salt("nodes_about_body")
                 .max_height((available.y - 100.0).max(100.0))
                 .show(ui, |ui| {
-                    ui.heading("NODES");
+                    ui.heading("NODES3D");
                     ui.label("独立型ノード式3Dデザインスタジオ");
                     ui.label(format!("バージョン: {}", info.version));
                     ui.separator();
@@ -217,7 +217,7 @@ mod tests {
             let mut open = true;
             let output = ready(&ctx, &mut open, &fixture_info(commit));
             for label in [
-                "NODES について",
+                "NODES3D について",
                 "バージョン: 9.8.7-fixture",
                 "実行対象: windows / x86_64",
                 "デバッグアサーション: 無効",

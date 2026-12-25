@@ -1,8 +1,8 @@
-# 外部 Python から NODES を操作する（CLI v1）
+# 外部 Python から NODES3D を操作する（CLI v1）
 
 このサンプルは既存の Rust 製 `nodes-cli` を別プロセスとして呼び出す。
-NODES 本体・保存形式・Graph API・MCP・transport・Python バインディングには変更を加えない。
-通常の NODES 利用には Python は不要。外部 Python の利用例なので標準ライブラリを使用する
+NODES3D 本体・保存形式・Graph API・MCP・transport・Python バインディングには変更を加えない。
+通常の NODES3D 利用には Python は不要。外部 Python の利用例なので標準ライブラリを使用する
 （Rust に書き換えると外部 Python からの利用方法を示せない）。
 
 ## 対応する経路

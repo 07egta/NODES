@@ -43,4 +43,4 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Fixture tests failed" }
       - name: Compile native root-window adapter
         shell: pwsh
-        run: cargo check --locked --bin NODES
+        run: cargo check --locked --bin NODES3D

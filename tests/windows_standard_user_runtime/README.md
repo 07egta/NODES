@@ -34,7 +34,7 @@ From the exact checkout, run in PowerShell:
 
 ```powershell
 git rev-parse HEAD
-cargo test --locked --bin NODES app::windows_standard_user_runtime::windows_runtime_paths_and_io -- --exact --nocapture
+cargo test --locked --bin NODES3D app::windows_standard_user_runtime::windows_runtime_paths_and_io -- --exact --nocapture
 ```
 
 The Windows-only test runs seven isolated child processes with fresh working
@@ -76,19 +76,19 @@ $env:LOCALAPPDATA
 $env:TEMP
 ```
 
-2. Record the exact build/commit SHA and SHA-256 of NODES.exe and
+2. Record the exact build/commit SHA and SHA-256 of NODES3D.exe and
    nodes-cli.exe. Confirm the controlled fixture directory cannot be
    written by this user (use a uniquely named disposable sentinel with
    CreateNew, never overwrite existing files; if creation succeeds, remove
    only that sentinel and mark the setup invalid). Record the app directory
    file list and hashes before and after the following operations.
 3. Optionally build the GUI test binary on the development machine via
-   cargo test --locked --bin NODES --no-run, copy the reported executable
+   cargo test --locked --bin NODES3D --no-run, copy the reported executable
    and needed runtime DLLs to the VM fixture directory, and run that
    executable with
    --exact app::windows_standard_user_runtime::windows_runtime_paths_and_io --nocapture
    from the read/execute-only directory. Confirm exit code 0.
-4. Launch NODES.exe normally from that directory with the ordinary
+4. Launch NODES3D.exe normally from that directory with the ordinary
    LOCALAPPDATA and TEMP of the fresh user. No UAC prompt or Run as
    administrator. Change theme, UI scale and a favorite; exit and
    restart. Verify persisted settings in LOCALAPPDATA/NODES and GUI

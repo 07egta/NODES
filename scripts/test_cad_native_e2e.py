@@ -270,7 +270,7 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(self.result("node_reference"), "invalid")
 
     def test_package_sha_mismatch_rejected(self):
-        binary = self.root / self.put("NODES.exe", "fake binary")
+        binary = self.root / self.put("NODES3D.exe", "fake binary")
         build = self.root / self.put("BUILD-INFO.txt", "Commit: " + "f"*40)
         with self.assertRaises(ValueError):
             harness.init(self.root / "another", TARGET, "synthetic", "test", "fake", binary, build)

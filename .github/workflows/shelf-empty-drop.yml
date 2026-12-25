@@ -43,7 +43,7 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Run exact-head drop coordinate and cancellation fixtures
         run: |
-          cargo test --locked --bin NODES shelf_drop_coordinate_fixture
-          cargo test --locked --bin NODES shelf_drop_cancellation_and_invalid_release_fixture
-          cargo test --locked --bin NODES shelf_drop_is_one_shot_even_after_second_click
-          cargo test --locked --bin NODES prior_drag_uses_first_primary_release_in_a_batched_frame
+          cargo test --locked --bin NODES3D shelf_drop_coordinate_fixture
+          cargo test --locked --bin NODES3D shelf_drop_cancellation_and_invalid_release_fixture
+          cargo test --locked --bin NODES3D shelf_drop_is_one_shot_even_after_second_click
+          cargo test --locked --bin NODES3D prior_drag_uses_first_primary_release_in_a_batched_frame

@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import time
+import tomllib
 
 RUST = r'''
 // Generated measurement-only module in a detached worktree, not product source.
@@ -320,6 +321,12 @@ def verify_sources(root, manifest):
         digest(root / p) != h for p,h in manifest["instrumented_files"].items()):
         raise ValueError("prepared source does not match manifest")
 
+def gui_binary(root):
+    """NODES3D, or NODES in checkouts from before the December 2026 rename."""
+    manifest = tomllib.loads((Path(root) / "Cargo.toml").read_text(encoding="utf-8"))
+    return manifest["package"].get("default-run", "NODES")
+
+
 def build(a):
     manifest_path = a.manifest.resolve()
     root = manifest_path.parent
@@ -328,13 +335,13 @@ def build(a):
         raise ValueError("instrumentation script differs from prepared source")
     verify_sources(root, manifest)
     target = root / "startup-measure-target"
-    subprocess.run(["cargo", "build", "--locked", "--release", "--bin", "NODES", "--target-dir", str(target)], cwd=root, check=True)
+    subprocess.run(["cargo", "build", "--locked", "--release", "--bin", gui_binary(root), "--target-dir", str(target)], cwd=root, check=True)
     verify_sources(root, manifest)
-    exe = target / "release" / ("NODES.exe" if os.name == "nt" else "NODES")
+    exe = target / "release" / (gui_binary(root) + (".exe" if os.name == "nt" else ""))
     manifest["build"] = {"binary_sha256": digest(exe), "binary_relative_path": exe.relative_to(root).as_posix(),
                          "rustc": subprocess.check_output(["rustc", "-Vv"], text=True),
                          "cargo": subprocess.check_output(["cargo", "-V"], text=True),
-                         "command": "cargo build --locked --release --bin NODES", "platform": platform.platform()}
+                         "command": f"cargo build --locked --release --bin {gui_binary(root)}", "platform": platform.platform()}
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     print(exe)
 

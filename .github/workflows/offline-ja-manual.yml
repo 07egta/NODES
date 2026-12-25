@@ -28,6 +28,6 @@ jobs:
       - name: Verify offline manual content and packaging fixture
         run: python scripts/windows_distribution.py --self-test
       - name: Build and run native offline manual tests
-        run: cargo test --locked --bin NODES operation_manual::tests
+        run: cargo test --locked --bin NODES3D operation_manual::tests
       - name: Validate Rust formatting
         run: cargo fmt --all -- --check

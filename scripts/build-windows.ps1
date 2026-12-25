@@ -50,12 +50,12 @@ try {
         throw "リリースビルドに失敗しました (exit $buildExitCode)。"
     }
 
-    $standardExecutable = Join-Path $projectDirectory 'target\release\NODES.exe'
+    $standardExecutable = Join-Path $projectDirectory 'target\release\NODES3D.exe'
     Write-Host 'テストとリリースビルドが完了しました。'
     if (Test-Path -LiteralPath $standardExecutable -PathType Leaf) {
         Write-Host "実行ファイル: $standardExecutable"
     } else {
-        Write-Host 'Cargo の独自設定を使用している場合は、設定した生成先の NODES.exe を確認してください。'
+        Write-Host 'Cargo の独自設定を使用している場合は、設定した生成先の NODES3D.exe を確認してください。'
     }
     $buildSucceeded = $true
 }

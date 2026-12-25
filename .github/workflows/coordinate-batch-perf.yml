@@ -84,8 +84,8 @@ jobs:
       - name: Recheck existing compact viewport adjacency
         run: |
           set -o pipefail
-          cargo test --release --locked --bin NODES viewport::scene_normals_tests -- --nocapture --test-threads=1 2>&1 | tee coordinate-evidence/csr.log
-          cargo test --release --locked --bin NODES scene_normals_timing -- --ignored --nocapture --test-threads=1 2>&1 | tee coordinate-evidence/csr-timing.log
+          cargo test --release --locked --bin NODES3D viewport::scene_normals_tests -- --nocapture --test-threads=1 2>&1 | tee coordinate-evidence/csr.log
+          cargo test --release --locked --bin NODES3D scene_normals_timing -- --ignored --nocapture --test-threads=1 2>&1 | tee coordinate-evidence/csr-timing.log
       - name: Upload exact-head evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

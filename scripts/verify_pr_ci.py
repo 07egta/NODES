@@ -184,7 +184,7 @@ def audit(get, repo, number, expected=None):
         artifacts = pages(get, f'actions/runs/{rid}/artifacts', 'artifacts')
         result['artifact_ids'] = []
         for platform in REQUIRED:
-            name = f'NODES-{platform}-x64-{candidate}'
+            name = f'NODES3D-{platform}-x64-{candidate}'
             matching = [a for a in artifacts if a['name'] == name]
             require(len(matching) == 1, 'candidate_artifact_missing_or_ambiguous:' + platform)
             a = matching[0]

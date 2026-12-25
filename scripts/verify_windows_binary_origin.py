@@ -14,7 +14,7 @@ import zipfile
 
 TARGET = "x86_64-pc-windows-msvc"
 TOOLCHAIN = "1.100.0"
-BINARIES = ("NODES.exe", "nodes-cli.exe")
+BINARIES = ("NODES3D.exe", "nodes-cli.exe")
 FLAGS = "-C target-feature=+crt-static"
 LIMIT = 2 * 1024**3
 
@@ -151,7 +151,7 @@ class Fixtures(unittest.TestCase):
         import io
         meta = {"source": "a" * 40, "version": "0.1.0", "cargo_toml_sha256": "b" * 64,
                 "cargo_lock_sha256": hashlib.sha256(b"lock").hexdigest()}
-        payload = {"NODES.exe": b"new GUI", "nodes-cli.exe": b"new CLI", "Cargo.lock": b"lock"}
+        payload = {"NODES3D.exe": b"new GUI", "nodes-cli.exe": b"new CLI", "Cargo.lock": b"lock"}
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "candidate.zip"
             for flavor in ("default", "static"):
@@ -162,7 +162,7 @@ class Fixtures(unittest.TestCase):
                     with self.subTest(flavor=flavor, case=case):
                         data = dict(payload)
                         r = dict(receipt)
-                        if case == "old-gui": data["NODES.exe"] = b"old GUI"
+                        if case == "old-gui": data["NODES3D.exe"] = b"old GUI"
                         if case == "old-cli": data["nodes-cli.exe"] = b"old CLI"
                         if case == "lock": data["Cargo.lock"] = b"old lock"
                         if case == "config": r["profile"] = "debug"

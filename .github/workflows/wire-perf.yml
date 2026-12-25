@@ -58,11 +58,11 @@ jobs:
       - name: Format
         run: cargo fmt --all -- --check
       - name: Exact 10k cache regressions
-        run: cargo test --locked --bin NODES wire_cache_ -- --nocapture --test-threads=1
+        run: cargo test --locked --bin NODES3D wire_cache_ -- --nocapture --test-threads=1
       - name: Measure headless canvas (dev profile)
         shell: bash
         run: |
-          cargo test --locked --bin NODES benchmark_canvas_wires_10000 -- --ignored --nocapture --test-threads=1 | tee wire-perf.txt
+          cargo test --locked --bin NODES3D benchmark_canvas_wires_10000 -- --ignored --nocapture --test-threads=1 | tee wire-perf.txt
           printf '\nDev-profile CPU timings; not GPU FPS.\n\n```text\n' >> "$GITHUB_STEP_SUMMARY"
           cat wire-perf.txt >> "$GITHUB_STEP_SUMMARY"
           printf '```\n' >> "$GITHUB_STEP_SUMMARY"

@@ -54,9 +54,9 @@ jobs:
         run: |
           rustc --version --verbose | Tee-Object -FilePath viewport-environment.txt -Append
           cargo --version | Tee-Object -FilePath viewport-environment.txt -Append
-          cargo test --release --locked --bin NODES viewport_frame_scaling_fixture_smoke -- --nocapture --test-threads=1
+          cargo test --release --locked --bin NODES3D viewport_frame_scaling_fixture_smoke -- --nocapture --test-threads=1
           if ($LASTEXITCODE -ne 0) { throw "Smoke test failed" }
-          cargo test --release --locked --bin NODES benchmark_viewport_frame_scaling -- --ignored --nocapture --test-threads=1 2>&1 | Tee-Object -FilePath viewport-frame-scaling.txt
+          cargo test --release --locked --bin NODES3D benchmark_viewport_frame_scaling -- --ignored --nocapture --test-threads=1 2>&1 | Tee-Object -FilePath viewport-frame-scaling.txt
           if ($LASTEXITCODE -ne 0) { throw "Benchmark failed" }
           $rows = @(Get-Content viewport-frame-scaling.txt | Select-String 'VIEWPORT_FRAME_SCALING \{' | ForEach-Object { $_.Line.Substring($_.Line.IndexOf('VIEWPORT_FRAME_SCALING ') + 23) })
           if ($rows.Count -ne 11) { throw "Expected 11 complete benchmark rows" }

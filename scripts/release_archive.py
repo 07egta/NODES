@@ -14,7 +14,7 @@ import zlib
 from release_evidence import unique_object, reject_constant, verify_evidence
 
 MANIFEST = "BUILD-MANIFEST.json"
-REQUIRED = {"NODES.exe", "nodes-cli.exe", "Cargo.lock", "README.md",
+REQUIRED = {"NODES3D.exe", "nodes-cli.exe", "Cargo.lock", "README.md",
             "LICENSE-MIT", "LICENSE-APACHE", "BUILD-INFO.txt",
             "docs/USER_GUIDE_JA.md", "docs/DEPENDENCIES.md"}
 MAX_TOTAL = 2 * 1024**3

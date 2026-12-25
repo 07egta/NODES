@@ -1100,7 +1100,7 @@ impl eframe::App for OpeningEditor {
 pub(crate) fn launch(path: &Path, icon: egui::IconData) -> eframe::Result<()> {
     let path = path.to_owned();
     eframe::run_native(
-        "NODES · 複数出力の配線",
+        "NODES3D · 複数出力の配線",
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
                 .with_inner_size([760., 620.])

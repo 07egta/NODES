@@ -52,4 +52,4 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Run focused palette fixture
-        run: cargo test --locked --bin NODES idle_palette_fixture -- --nocapture
+        run: cargo test --locked --bin NODES3D idle_palette_fixture -- --nocapture

@@ -93,7 +93,7 @@ def kernel32():
 
 def build_test():
     output = subprocess.run(
-        ["cargo", "test", "--locked", "--bin", "NODES", "--no-run",
+        ["cargo", "test", "--locked", "--bin", "NODES3D", "--no-run",
          "--message-format=json"],
         stdout=subprocess.PIPE, encoding="utf-8", errors="replace", check=True,
     )
@@ -105,7 +105,7 @@ def build_test():
             continue
         if (
             event.get("reason") == "compiler-artifact"
-            and event.get("target", {}).get("name") == "NODES"
+            and event.get("target", {}).get("name") == "NODES3D"
             and event.get("profile", {}).get("test")
             and event.get("executable")
         ):

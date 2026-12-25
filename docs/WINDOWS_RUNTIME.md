@@ -1,12 +1,12 @@
 # Windows 版の実行時ランタイム
 
-通常の Check で生成する Windows MSVC 版の開発用 ZIP に含まれる `NODES.exe` と `nodes-cli.exe` は、Microsoft の `VCRUNTIME140.dll` を参照します。ZIP にこの DLL は同梱していません。対応するランタイムが入っていない PC では、起動前に **Microsoft Visual C++ v14 再頒布可能パッケージ（x64）** が必要です。
+通常の Check で生成する Windows MSVC 版の開発用 ZIP に含まれる `NODES3D.exe` と `nodes-cli.exe` は、Microsoft の `VCRUNTIME140.dll` を参照します。ZIP にこの DLL は同梱していません。対応するランタイムが入っていない PC では、起動前に **Microsoft Visual C++ v14 再頒布可能パッケージ（x64）** が必要です。
 
 ## 起動に必要な場合の手順
 
 1. [Microsoft 公式の x64 パッケージ](https://aka.ms/vc14/vc_redist.x64.exe)をダウンロードします。配布先と対応条件は [Microsoft の公式説明](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)でも確認できます。
 2. Microsoft のインストーラーの案内に従って導入します。再起動を求められた場合は、その案内に従ってください。
-3. `NODES.exe` または `nodes-cli.exe` を開き直します。
+3. `NODES3D.exe` または `nodes-cli.exe` を開き直します。
 
 `VCRUNTIME140.dll` が見つからないというエラーが出た場合も、上記の公式パッケージを利用してください。アプリを作成した MSVC Build Tools と同じか、それより新しいランタイムが必要です。公式の v14 x64 配布先は更新されるため、古い DLL を個別にコピーする方法は案内していません。
 
@@ -32,14 +32,14 @@ Windows Server 2022 の CI でビルドと自動テストを行い、ダウン�
 PowerShell で展開先から実行します。レポートのフォルダーは未作成の名前を指定します。
 
 ```powershell
-Start-Process -FilePath .\NODES.exe -ArgumentList '--startup-check', 'startup-report' -Wait -PassThru
+Start-Process -FilePath .\NODES3D.exe -ArgumentList '--startup-check', 'startup-report' -Wait -PassThru
 Get-Content .\startup-report\summary.txt
 ```
 
 通常描画を優先し、失敗時は別プロセスでソフトウェア描画を要求します。各試行は30秒の上限を設け、実アプリのスクリーンショットが単色でないことと正常終了を確認します。これは実操作・描画精度・GPU種別・性能の証明ではありません。ソフトウェア描画もドライバーによっては利用できません。通常編集の起動にはタイムアウトや強制終了はありません。
 
 ```powershell
-.\NODES.exe --software-rendering --compact-window
+.\NODES3D.exe --software-rendering --compact-window
 ```
 
 診断レポートは指定フォルダー、通常起動のエラーは可能な場合に %LOCALAPPDATA%\NODES\startup-error.log に記録します。診断は別の設定フォルダーを使用します。ネット接続や追加のアプリ実行時依存は不要です。ただし既存のMSVCランタイム条件は維持します。
@@ -65,10 +65,10 @@ PEの通常/遅延DLLインポート検査、展開ファイルのSHA-256、
 
 ## 設定だけを初期状態に戻す（明示操作）
 
-NODESを全て終了してから、PowerShellで展開先またはインストール先から次を実行します。
+NODES3Dを全て終了してから、PowerShellで展開先またはインストール先から次を実行します。
 
 ```powershell
-$p = Start-Process -FilePath .\NODES.exe -ArgumentList '--reset-settings' -Wait -PassThru
+$p = Start-Process -FilePath .\NODES3D.exe -ArgumentList '--reset-settings' -Wait -PassThru
 $p.ExitCode
 Get-ChildItem -LiteralPath "$env:LOCALAPPDATA\NODES" -Directory -Filter 'settings-backup-*'
 ```
@@ -77,7 +77,7 @@ Get-ChildItem -LiteralPath "$env:LOCALAPPDATA\NODES" -Directory -Filter 'setting
 settings.txt は元のバイトのまま settings-backup-... ディレクトリに移動されます。
 次回起動は既定設定を使用します。過去のバックアップ、recovery.morph、
 favorites.json、保存済み作品は変更しません。設定ファイル以外の復旧は対象外です。
-元に戻したい場合はNODESを終了し、新しいsettings.txtを別名で保存した上で
+元に戻したい場合はNODES3Dを終了し、新しいsettings.txtを別名で保存した上で
 バックアップのsettings.txtを元の位置にコピーしてください。
 アクセス拒否や通常ファイルでない設定パスでは処理を中止します。
 起動時に勝手に設定を削除したり、別インスタンスを終了したりしません。

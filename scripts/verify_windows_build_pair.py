@@ -13,7 +13,7 @@ import zipfile
 
 TARGET = "x86_64-pc-windows-msvc"
 COMMAND = "cargo build --release --locked --bins"
-BINARIES = ("NODES.exe", "nodes-cli.exe")
+BINARIES = ("NODES3D.exe", "nodes-cli.exe")
 LIMIT = 256 * 1024 * 1024
 
 
@@ -79,12 +79,12 @@ def audit(args):
         expected = tuple(hex_value(value, 64) for value in expected)
     with authenticated_zip(args.packaged, args.packaged_digest) as outer, \
             authenticated_zip(args.expanded, args.expanded_digest) as expanded:
-        require(set(outer.namelist()) == {"NODES-windows.zip", "NODES-windows.zip.sha256"},
+        require(set(outer.namelist()) == {"NODES3D-windows.zip", "NODES3D-windows.zip.sha256"},
                 "unexpected outer package members")
-        inner_bytes = member(outer, "NODES-windows.zip")
+        inner_bytes = member(outer, "NODES3D-windows.zip")
         inner_digest = sha(inner_bytes)
-        sidecar = member(outer, "NODES-windows.zip.sha256", 1024).decode("ascii").splitlines()
-        require(sidecar == [f"{inner_digest}  NODES-windows.zip"], "inner ZIP checksum mismatch")
+        sidecar = member(outer, "NODES3D-windows.zip.sha256", 1024).decode("ascii").splitlines()
+        require(sidecar == [f"{inner_digest}  NODES3D-windows.zip"], "inner ZIP checksum mismatch")
         with zipfile.ZipFile(io.BytesIO(inner_bytes)) as inner:
             manifest = json.loads(member(inner, "BUILD-MANIFEST.json", 8 * 1024**2),
                                   object_pairs_hook=unique)

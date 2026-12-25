@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from pathlib import Path
 
 SCALES = (100, 1000, 10000)
@@ -123,6 +124,12 @@ def worker(binary):
                       "memory_method": method}, allow_nan=False))
 
 
+def gui_binary(root):
+    """NODES3D, or NODES in checkouts from before the December 2026 rename."""
+    manifest = tomllib.loads((Path(root) / "Cargo.toml").read_text(encoding="utf-8"))
+    return manifest["package"].get("default-run", "NODES")
+
+
 def build(root, target, with_startup):
     sha = command(["git", "rev-parse", "HEAD"], root)
     require(re.fullmatch(r"[0-9a-f]{40}", sha), "invalid revision")
@@ -133,11 +140,11 @@ def build(root, target, with_startup):
                NODES_SOURCE_SHA=sha, NODES_RUSTC_VERSION=rustc)
     args = ["cargo", "build", "--release", "--locked", "--example", "coverage_perf"]
     if with_startup:
-        args += ["--bin", "NODES"]
+        args += ["--bin", gui_binary(root)]
     command(args, root, env)
     suffix = ".exe" if os.name == "nt" else ""
     binary = target / "release" / "examples" / ("coverage_perf" + suffix)
-    app = target / "release" / ("NODES" + suffix)
+    app = target / "release" / (gui_binary(root) + suffix)
     metadata = {"sha": sha, "fixture_sha256": digest(root / FIXTURE),
                 "lock_sha256": digest(root / "Cargo.lock"),
                 "binary_sha256": digest(binary), "rustc": rustc,
@@ -194,7 +201,7 @@ def presentmon(path, pid, swapchain):
             if row["ProcessID"] != str(pid) or row["SwapChainAddress"] != swapchain:
                 continue
             require(row["Application"].replace("\\", "/").split("/")[-1].lower()
-                    == "nodes.exe", "unexpected process")
+                    in ("nodes3d.exe", "nodes.exe"), "unexpected process")
             values.append(number(float(row["MsBetweenDisplayChange"])))
     require(len(values) >= 100, "at least 100 positive display intervals per trace")
     return {"sha256": digest(path), "pid": pid, "swapchain": swapchain,
@@ -359,9 +366,9 @@ def self_test():
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "capture.csv"
         header = "Application,ProcessID,SwapChainAddress,MsBetweenDisplayChange\n"
-        path.write_text(header + "NODES.exe,42,0x1,16\n"*100, encoding="utf-8")
+        path.write_text(header + "NODES3D.exe,42,0x1,16\n"*100, encoding="utf-8")
         assert presentmon(path, 42, "0x1")["display_fps"] == 62.5
-        path.write_text(header + "NODES.exe,42,0x1,0\n"*100, encoding="utf-8")
+        path.write_text(header + "NODES3D.exe,42,0x1,0\n"*100, encoding="utf-8")
         try:
             presentmon(path, 42, "0x1")
         except ValueError:

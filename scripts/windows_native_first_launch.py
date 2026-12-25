@@ -13,7 +13,7 @@ import sys
 import time
 import unittest
 
-TITLE = "NODES \u00b7 Geometry Studio"
+TITLE = "NODES3D \u00b7 Geometry Studio"
 
 
 def snapshot(local):
@@ -223,8 +223,8 @@ def main():
     if not 5 <= args.timeout <= 120:
         ap.error("--timeout must be 5..120 seconds")
     exe = args.exe.resolve(strict=True)
-    if not exe.is_file() or exe.name.lower() != "nodes.exe":
-        ap.error("expected NODES.exe")
+    if not exe.is_file() or exe.name.lower() not in ("nodes3d.exe", "nodes.exe"):
+        ap.error("expected NODES3D.exe")
     output = args.output.resolve()
     output.mkdir(parents=False, exist_ok=False)
     native = NativeWindow()

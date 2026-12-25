@@ -43,7 +43,7 @@ def plan(metadata):
             or set(gpu[0]["features"]) != {"std", "gles", "wgsl"}):
         raise ValueError("wgpu declaration changed; re-audit GPU profiles")
     bins = {t["name"] for t in root["targets"] if "bin" in t["kind"]}
-    if bins != {"NODES", "nodes-cli"}:
+    if bins != {"NODES3D", "nodes-cli"}:
         raise ValueError("binary targets changed; re-audit matrix")
     return {
         "standard": ["-p", "nodes", "--all-targets"],
@@ -234,7 +234,7 @@ class SelfTests(unittest.TestCase):
         root["dependencies"] = [{"name": "wgpu", "kind": None, "target": None,
                                  "optional": False, "uses_default_features": False,
                                  "features": ["std", "gles", "wgsl"]}]
-        root["targets"] = [{"name": n, "kind": ["bin"]} for n in ("NODES", "nodes-cli")]
+        root["targets"] = [{"name": n, "kind": ["bin"]} for n in ("NODES3D", "nodes-cli")]
         return {"workspace_members": list(MEMBERS), "packages": packages}
 
     def test_plan(self):
