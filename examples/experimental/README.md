@@ -3,10 +3,10 @@
 解凍後、実行ファイルと `examples` が並ぶ書き込み可能なフォルダーで実行します。サンプルは試験形式（v2）なので、通常版の「開く」ではなく、次のコマンドを使います。
 
 ```powershell
-& .\NODES.exe --edit-ports '.\examples\experimental\point-ports-v2.json'
+& .\NODES3D.exe --edit-ports '.\examples\experimental\point-ports-v2.json'
 ```
 
-Linux は下の `./NODES` の例を使ってください。
+Linux は下の `./NODES3D` の例を使ってください。
 
 - **配線の例:** 点 #0 の X は #1 の足し算の入力 A に、Z は #2 の入力 A に接続済みです。#2 の配線を X に差し替えると、結果は 219 から 202 になります。**元に戻す**で元の配線に戻せます。
 - **対応する端子:** 「点」と「ベクトル」の X・Y・Z を、足し算（A・B）、直方体（幅・奥行き・高さ）、円柱（半径・高さ）、厳密球（半径）の入力に接続できます。「値として固定」のノードは保存された値を使います。
@@ -15,7 +15,7 @@ Linux は下の `./NODES` の例を使ってください。
 From the extracted writable folder containing both the executable and `examples`, run the PowerShell command above on Windows or the following command on Linux. The sample uses tagged v2; do not open it through the normal editor.
 
 ```sh
-./NODES --edit-ports ./examples/experimental/point-ports-v2.json
+./NODES3D --edit-ports ./examples/experimental/point-ports-v2.json
 ```
 
 - **Example:** Point #0’s X feeds Add #1 input A and Z feeds Add #2 input A. Replacing Add #2’s source with X changes its result from 219 to 202. **元に戻す** (Undo) restores the original wire.

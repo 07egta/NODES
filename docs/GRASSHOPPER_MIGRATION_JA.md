@@ -193,7 +193,7 @@ cargo test --locked --test dispatch_named_ports
 cargo test --locked --test multi_output_evaluation_regressions
 cargo test --locked --test split_tree_graph
 cargo test --locked ghx::
-cargo test --locked --bin NODES node_search_keeps_ctrl_k_and_command_palette_uses_ctrl_shift_p
+cargo test --locked --bin NODES3D node_search_keeps_ctrl_k_and_command_palette_uses_ctrl_shift_p
 ```
 
 基準 main の [Check 48285624337](https://github.com/07egta/NODES/actions/runs/48285624337)

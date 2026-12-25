@@ -1,6 +1,6 @@
 # NODES3D 開発版 — はじめての使い方
 
-NODES3D は、ノードをつないで形や数値を作る独立型のパラメトリック CAD です。Rhino・Grasshopper のインストールやログインは不要で、基本のモデリング、保存、書き出しはオフラインで使えます。実行ファイル名は互換性のため **`NODES.exe`** を維持しています。
+NODES3D は、ノードをつないで形や数値を作る独立型のパラメトリック CAD です。Rhino・Grasshopper のインストールやログインは不要で、基本のモデリング、保存、書き出しはオフラインで使えます。実行ファイルは **`NODES3D.exe`** です（2026年12月の改名前は `NODES.exe`）。設定と作品はそのまま使えます。
 
 このガイドは **2026-11-27 の Ω 開発版**を対象にしています。メッシュ、数値、Data Tree に加え、数学的な NURBS 曲線・曲面と B-rep を扱います。配布物の `nodes-cli.exe catalog` は、重複のない **723 種類**のノード `kind`（15 カテゴリ）を返します。これは CLI の許可リストであり、GUI の登録数や完全実装数、Grasshopper との互換性を示すものではありません。GUI 側の登録数と完全実装の内訳は未集計です。SolidCraft を使う精密曲面は **33 種類**です。各ノードが対応する入力や操作は、設定欄やノード辞典で確認できます。
 
@@ -10,7 +10,7 @@ NODES3D は、ノードをつないで形や数値を作る独立型のパラメ
 
 ### 起動して作例を開く
 
-配布物を展開し、`NODES.exe` を起動します。通常の初期作品は「ねじれの花器」です。復旧データなど別の作品が開いている場合は、上部の **ヘルプ → 作品例を開く**から選び直せます。
+配布物を展開し、`NODES3D.exe` を起動します。通常の初期作品は「ねじれの花器」です。復旧データなど別の作品が開いている場合は、上部の **ヘルプ → 作品例を開く**から選び直せます。
 
 画面は、左のノードライブラリ、中央のキャンバス、右の 3D プレビューとノード設定で構成されます。ライブラリや右側が見えないときは **表示 → ノードライブラリ / 3D と設定**を確認してください。
 
@@ -514,8 +514,8 @@ out
 開発者向けには、GHX の内容を JSON report に保存する inspect と、ごく小さい scalar subset を `.morph` へ変換するコマンドがあります。リポジトリルートからの例です。
 
 ```sh
-cargo run --locked --bin NODES -- --inspect-ghx examples/interop/scalar-point.ghx report.json
-cargo run --locked --bin NODES -- --convert-ghx examples/interop/scalar-point.ghx converted.morph
+cargo run --locked --bin NODES3D -- --inspect-ghx examples/interop/scalar-point.ghx report.json
+cargo run --locked --bin NODES3D -- --convert-ghx examples/interop/scalar-point.ghx converted.morph
 ```
 
 変換対象は、対応する **Number Slider と Construct Point**の scalar 入力などに限定されます。Panel、Toggle、Group、未知の component や設定は report に調査情報を残しますが、未対応のものを含む graph を不完全な `.morph` として変換しません。取り込んだスクリプトを実行する機能ではありません。report は調査用データで、GUI の未対応ノードを編集・再保存できる仕組みとは異なります。
