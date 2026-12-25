@@ -3,6 +3,7 @@
 *.tmp
 
 /NODES.exe
+/NODES3D.exe
 
 # Python diagnostic scripts must not add interpreter caches.
 __pycache__/
