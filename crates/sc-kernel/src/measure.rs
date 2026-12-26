@@ -363,10 +363,13 @@ fn mass_at_size(b: &Body, topology: bool, size: f64, require_closed: bool) -> Re
     let threads = if rayon::current_thread_index().is_none() { jobs.len() } else { 1 };
     #[cfg(target_arch = "wasm32")]
     let threads = 1;
-    let made = crate::profile::timed(crate::profile::Kind::Tessellate, || {
-        crate::par::map_on_threads(&jobs, threads, |&(tol, refine)| if refine { b.tessellate_mass_at(tol, size) } else { b.tessellate(tol) })
-    });
-    let mut made = made.into_iter().map(|m| m.unwrap_or_else(|| Err(crate::KernelError::Internal("tessellation failed".into()))));
+    let mut made =
+        crate::profile::timed(crate::profile::Kind::Tessellate, || {
+            crate::par::map_results_on_threads("tessellation", &jobs, threads, |&(tol, refine)| {
+                if refine { b.tessellate_mass_at(tol, size) } else { b.tessellate(tol) }
+            })
+        })
+        .into_iter();
     let missing = || crate::KernelError::Internal("tessellation missing".into());
     let fine = made.next().ok_or_else(missing)??;
     let medium = made.next().ok_or_else(missing)??;
@@ -790,5 +793,18 @@ mod tests {
             }
             println!("trial {trial}: legacy {old_time:?}, shell reducer {:?}", start.elapsed());
         }
+    }
+
+    #[test]
+    fn cancelled_parallel_mass_keeps_cancellation() {
+        use std::sync::Arc;
+
+        let body = crate::torus(Vec3::ZERO, 10.0, 2.0).unwrap().keeping_meshes();
+        let size = body.size();
+        let coarse_tol = (size * 1e-3).max(1e-3);
+        // The cached coarse mesh reaches the parallel fine/medium meshes even when cancelled.
+        assert!(body.tessellate_mass_at(coarse_tol, size).is_ok(), "coarse mass mesh");
+        let result = crate::watch::cancellable(Arc::new(|| true), || measure_mass(&body));
+        assert!(matches!(&result, Err(crate::KernelError::Failed(message)) if message.as_str() == "tessellation cancelled"), "{result:?}");
     }
 }
