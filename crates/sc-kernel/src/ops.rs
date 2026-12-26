@@ -3411,7 +3411,7 @@ mod working_frame_tests {
 
         let sphere = crate::sphere(Vec3::ZERO, 4e4)?;
         let step = mt::Matrix4::from_axis_angle(mt::Vector3::new(1., 2., 3.).normalize(), Rad(0.37 / 20.0));
-        let mut placed = sphere.solid.clone();
+        let mut placed: Solid = sphere.solid.as_ref().clone();
         for _ in 0..20 {
             placed = placed_topology(&placed, step)?;
         }
