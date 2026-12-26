@@ -1458,7 +1458,7 @@ impl NodesApp {
     }
 
     fn apply_departing_gcode_drafts(&mut self, ctx: &egui::Context) {
-        if crate::gcode_ui::apply_valid_script_drafts(ctx, &mut self.project.graph) {
+        if crate::gcode_ui::apply_departing_script_drafts(ctx, &mut self.project.graph) {
             self.dirty = true;
             self.queue_compute();
         }
@@ -9294,6 +9294,161 @@ mod save_shortcut_ui_tests {
             "日本"
         );
         assert!(!app.project.graph.node(id).unwrap().script.contains('\n'));
+    }
+
+    #[test]
+    fn gcode_departure_preserves_committed_draft_during_ime_without_preedit() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+            egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                modifiers,
+                pressed: true,
+                repeat: false,
+            }
+        }
+        fn has_cancel_close(output: &egui::FullOutput) -> bool {
+            output
+                .viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .is_some_and(|viewport| {
+                    viewport
+                        .commands
+                        .iter()
+                        .any(|command| matches!(command, egui::ViewportCommand::CancelClose))
+                })
+        }
+        const BEFORE: &str = "; before departure";
+        const COMMITTED: &str = "; committed draft";
+        const PREEDIT: &str = "にほん";
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        // The clock alone is too coarse on Windows: parallel tests can read the same tick.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nonce = format!(
+            "{nonce}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        let root = Scratch(std::env::temp_dir().join(format!(
+            "nodes-gcode-ime-departure-{}-{nonce}",
+            std::process::id()
+        )));
+        std::fs::create_dir(&root.0).unwrap();
+
+        for native_close in [false, true] {
+            let path = root.0.join(if native_close {
+                "close.morph"
+            } else {
+                "new.morph"
+            });
+            let mut graph = Graph::default();
+            let id = graph.add(NodeKind::GcodeStart, [0., 0.]).unwrap();
+            graph.node_mut(id).unwrap().script = BEFORE.into();
+            persistence::save(&path, &Project::new("G-code departure", graph)).unwrap();
+            let original = std::fs::read(&path).unwrap();
+
+            let ctx = egui::Context::default();
+            let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+            let mut app = NodesApp::new(&cc, Some(path.clone()), Some(root.0.join("unused.png")));
+            app.recovery.clear();
+            app.show_workspace = true;
+            app.show_inspector = true;
+            app.canvas.select_only(id);
+            let mut frame = eframe::Frame::_new_kittest();
+            let mut run = |app: &mut NodesApp, events: Vec<egui::Event>, close: bool| {
+                app.last_autosave = Instant::now();
+                let mut input = egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(2200., 1400.),
+                    )),
+                    events,
+                    ..Default::default()
+                };
+                if close {
+                    input
+                        .viewports
+                        .get_mut(&egui::ViewportId::ROOT)
+                        .unwrap()
+                        .events
+                        .push(egui::ViewportEvent::Close);
+                }
+                ctx.run(input, |ctx| {
+                    eframe::App::update(app, ctx, &mut frame);
+                })
+            };
+            run(&mut app, vec![], false);
+            let widget = crate::gcode_ui::rendered_script_widget_id(&ctx, id)
+                .expect("the G-code script editor must be rendered");
+            ctx.memory_mut(|memory| memory.request_focus(widget));
+            run(&mut app, vec![], false);
+            assert_eq!(ctx.memory(|memory| memory.focused()), Some(widget));
+
+            // Leave an older committed draft in the editor, then start composing.
+            run(
+                &mut app,
+                vec![
+                    key(
+                        egui::Key::A,
+                        egui::Modifiers::COMMAND | egui::Modifiers::CTRL,
+                    ),
+                    egui::Event::Paste(COMMITTED.into()),
+                ],
+                false,
+            );
+            assert_eq!(app.project.graph.node(id).unwrap().script, BEFORE);
+            run(
+                &mut app,
+                vec![
+                    egui::Event::Ime(egui::ImeEvent::Enabled),
+                    egui::Event::Ime(egui::ImeEvent::Preedit(PREEDIT.into())),
+                ],
+                false,
+            );
+            assert_eq!(app.project.graph.node(id).unwrap().script, BEFORE);
+            assert!(crate::app::ime_composing(&ctx, widget));
+            assert_eq!(ctx.memory(|memory| memory.focused()), Some(widget));
+            assert!(!app.dirty);
+
+            if native_close {
+                let output = run(&mut app, vec![], true);
+                assert!(has_cancel_close(&output));
+                assert!(matches!(
+                    app.confirm_action.as_ref(),
+                    Some(PendingAction::Exit)
+                ));
+            } else {
+                let _ = ctx.run(
+                    egui::RawInput {
+                        focused: true,
+                        ..Default::default()
+                    },
+                    |ctx| app.request(PendingAction::New, ctx),
+                );
+                assert!(matches!(
+                    app.confirm_action.as_ref(),
+                    Some(PendingAction::New)
+                ));
+            }
+            assert!(app.dirty);
+            assert_eq!(app.project.graph.node(id).unwrap().script, COMMITTED);
+            assert!(!app.project.graph.node(id).unwrap().script.contains(PREEDIT));
+            assert!(!crate::app::ime_composing(&ctx, widget));
+            assert_eq!(std::fs::read(&path).unwrap(), original);
+
+            assert!(app.save(false));
+            let saved = persistence::load(&path).unwrap();
+            assert_eq!(saved.graph.node(id).unwrap().script, COMMITTED);
+        }
     }
 
     #[test]

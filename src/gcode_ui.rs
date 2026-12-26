@@ -462,12 +462,32 @@ fn release_retired_script_focus(ctx: &egui::Context, retired: &[egui::Id]) {
     }
 }
 
-/// The project switch may run before the currently focused edit renders its
-/// blur. Apply valid drafts to the departing graph so the usual dirty
-/// confirmation can save them. Never transfer a draft or commit stale text.
+/// Apply valid drafts for a save shortcut. A focused composition defers even an
+/// older committed draft for that node until composition finishes.
 pub(crate) fn apply_valid_script_drafts(
     ctx: &egui::Context,
     graph: &mut nodes::model::Graph,
+) -> bool {
+    apply_script_drafts(ctx, graph, false)
+}
+
+/// The project switch may run before the currently focused edit renders its
+/// blur. Apply committed drafts to the departing graph so the usual dirty
+/// confirmation can save them. Unlike a save shortcut, departure preserves an
+/// older committed draft while a new composition is active; the preedit stays
+/// outside `edits.buffers`, is never committed, and its composition is discarded
+/// for each node whose committed draft moves.
+pub(crate) fn apply_departing_script_drafts(
+    ctx: &egui::Context,
+    graph: &mut nodes::model::Graph,
+) -> bool {
+    apply_script_drafts(ctx, graph, true)
+}
+
+fn apply_script_drafts(
+    ctx: &egui::Context,
+    graph: &mut nodes::model::Graph,
+    apply_while_composing: bool,
 ) -> bool {
     let Some(revision) = ctx.data(|data| {
         data.get_temp::<ScriptEditDocument>(script_edits_key())
@@ -475,15 +495,14 @@ pub(crate) fn apply_valid_script_drafts(
     }) else {
         return false;
     };
-    // A focused composition keeps its preedit outside the committed draft. Do
-    // not publish even an older draft for that node until composition finishes.
     let composing: std::collections::BTreeSet<_> = graph
         .nodes
         .iter()
         .filter(|node| crate::app::ime_composing(ctx, script_widget_id(revision, node.id)))
         .map(|node| node.id)
         .collect();
-    ctx.data_mut(|data| {
+    let mut discard_compositions = Vec::new();
+    let changed = ctx.data_mut(|data| {
         let edits = data.get_temp_mut_or_default::<ScriptEditDocument>(script_edits_key());
         if edits.buffers.is_empty() {
             return false;
@@ -491,7 +510,10 @@ pub(crate) fn apply_valid_script_drafts(
         let max = nodes::gcode_job::MAX_SCRIPT_BYTES.min(nodes::script::MAX_SCRIPT_BYTES);
         let mut changed = false;
         for node in &mut graph.nodes {
-            if edits.widgets.get(&node.id) != Some(&node.kind) || composing.contains(&node.id) {
+            let composing = composing.contains(&node.id);
+            if edits.widgets.get(&node.id) != Some(&node.kind)
+                || (composing && !apply_while_composing)
+            {
                 continue;
             }
             let valid = edits.buffers.get(&node.id).is_some_and(|(draft, base)| {
@@ -500,10 +522,17 @@ pub(crate) fn apply_valid_script_drafts(
             if valid && let Some((draft, _)) = edits.buffers.remove(&node.id) {
                 node.script = draft;
                 changed = true;
+                if composing {
+                    discard_compositions.push(script_widget_id(revision, node.id));
+                }
             }
         }
         changed
-    })
+    });
+    for id in discard_compositions {
+        crate::app::ime_discard_id(ctx, id);
+    }
+    changed
 }
 
 /// Text box for the 開始Gコード / 終了Gコード nodes. The text is applied when the box
