@@ -2065,6 +2065,7 @@ impl Body {
         }
         match self.display_plan_angular(tol, angle) {
             Ok(plan) => self.display_mesh_of(&plan),
+            Err(_) if crate::watch::is_cancelled() => Err(crate::watch::cancelled_error("tessellation")),
             Err(e) => {
                 log::debug!("display mesh: {e}; meshing the reference way");
                 self.reference_display_mesh_angular(tol, angle)
@@ -2089,9 +2090,15 @@ impl Body {
     }
 
     fn reference_display_mesh_angular_untimed(&self, tol: f64, angle: f64) -> Result<Mesh> {
+        if crate::watch::is_cancelled() {
+            return Err(crate::watch::cancelled_error("tessellation"));
+        }
         if let Some((shared, t)) = self.display_of.as_deref()
             && let Some(placed) = shared.mesh_at(tol, angle).and_then(|m| placed_mesh(m, t))
         {
+            if crate::watch::is_cancelled() {
+                return Err(crate::watch::cancelled_error("tessellation"));
+            }
             return Ok(placed);
         }
         if self.is_mesh() {
