@@ -1351,33 +1351,294 @@ fn outward(ring: &[[f64; 2]], d: f64) -> Option<Vec<[f64; 2]>> {
     offset_left(ring, -sign * d)
 }
 
-/// Brim lines, one per extrusion width, then one skirt loop, all around the outer
+const FIRST_LAYER_PATH_LIMIT: &str =
+    "経路が多すぎます。層の高さやサンプル間隔を大きくするか、形状を小さくしてください。";
+const FIRST_LAYER_OVERLAP: &str = "ブリムまたはスカートが別の輪郭、または別のブリム・スカートと重なります。物体どうしを離すか、ブリム幅やスカート隙間を小さくしてください。";
+const FIRST_LAYER_SELF_INTERSECTION: &str = "ブリムまたはスカートが細い凹部で自己交差します。形状を単純化するか、ブリム幅やスカート隙間を小さくしてください。";
+const FIRST_LAYER_SELF_INTERSECTION_LIMIT: &str = "ブリムまたはスカートの自己交差確認が計算量上限を超えました。形状を単純化するか、サンプル間隔を大きくしてください。";
+/// Segment-pair candidates one contour job may test for self-intersection.
+const MAX_FIRST_LAYER_SELF_INTERSECTION_CHECKS: usize = 8_000_000;
+const SELF_INTERSECTION_CANCEL_STRIDE: usize = 1024;
+
+#[derive(Clone, Copy, Debug)]
+struct RingBounds {
+    min: [f64; 2],
+    max: [f64; 2],
+}
+
+fn ring_bounds(ring: &[[f64; 2]]) -> Option<RingBounds> {
+    let first = *ring.first()?;
+    let mut bounds = RingBounds {
+        min: first,
+        max: first,
+    };
+    for &[x, y] in &ring[1..] {
+        bounds.min[0] = bounds.min[0].min(x);
+        bounds.min[1] = bounds.min[1].min(y);
+        bounds.max[0] = bounds.max[0].max(x);
+        bounds.max[1] = bounds.max[1].max(y);
+    }
+    Some(bounds)
+}
+
+fn bounds_overlap(a: RingBounds, b: RingBounds, margin: f64) -> bool {
+    a.min[0] <= b.max[0] + margin
+        && b.min[0] <= a.max[0] + margin
+        && a.min[1] <= b.max[1] + margin
+        && b.min[1] <= a.max[1] + margin
+}
+
+fn on_segment(a: [f64; 2], b: [f64; 2], p: [f64; 2]) -> bool {
+    const EPS: f64 = 1e-9;
+    p[0] >= a[0].min(b[0]) - EPS
+        && p[0] <= a[0].max(b[0]) + EPS
+        && p[1] >= a[1].min(b[1]) - EPS
+        && p[1] <= a[1].max(b[1]) + EPS
+}
+
+fn segments_intersect(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> bool {
+    const EPS: f64 = 1e-9;
+    let cross = |p: [f64; 2], q: [f64; 2], r: [f64; 2]| {
+        (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+    };
+    let d1 = cross(a, b, c);
+    let d2 = cross(a, b, d);
+    let d3 = cross(c, d, a);
+    let d4 = cross(c, d, b);
+    let opposite = |x: f64, y: f64| (x > EPS && y < -EPS) || (x < -EPS && y > EPS);
+    if opposite(d1, d2) && opposite(d3, d4) {
+        return true;
+    }
+    (d1.abs() <= EPS && on_segment(a, b, c))
+        || (d2.abs() <= EPS && on_segment(a, b, d))
+        || (d3.abs() <= EPS && on_segment(c, d, a))
+        || (d4.abs() <= EPS && on_segment(c, d, b))
+}
+
+fn point_segment_distance_sq(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+    let ab = [b[0] - a[0], b[1] - a[1]];
+    let len2 = ab[0] * ab[0] + ab[1] * ab[1];
+    let t = if len2 > 0.0 {
+        (((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let dx = p[0] - (a[0] + t * ab[0]);
+    let dy = p[1] - (a[1] + t * ab[1]);
+    dx * dx + dy * dy
+}
+
+fn segments_within(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2], margin: f64) -> bool {
+    const EPS: f64 = 1e-9;
+    let reach = margin.max(0.0) + EPS;
+    if a[0].max(b[0]) + reach < c[0].min(d[0])
+        || c[0].max(d[0]) + reach < a[0].min(b[0])
+        || a[1].max(b[1]) + reach < c[1].min(d[1])
+        || c[1].max(d[1]) + reach < a[1].min(b[1])
+    {
+        return false;
+    }
+    if segments_intersect(a, b, c, d) {
+        return true;
+    }
+    let reach_sq = reach * reach;
+    point_segment_distance_sq(a, c, d) <= reach_sq
+        || point_segment_distance_sq(b, c, d) <= reach_sq
+        || point_segment_distance_sq(c, a, b) <= reach_sq
+        || point_segment_distance_sq(d, a, b) <= reach_sq
+}
+
+fn rings_touch_xy(a: &[[f64; 2]], b: &[[f64; 2]], margin: f64) -> bool {
+    if a.len() < 2 || b.len() < 2 {
+        return false;
+    }
+    for (i, &a0) in a.iter().enumerate() {
+        let a1 = a[(i + 1) % a.len()];
+        for (j, &b0) in b.iter().enumerate() {
+            let b1 = b[(j + 1) % b.len()];
+            if segments_within(a0, a1, b0, b1, margin) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn ring_touches_path(ring: &[[f64; 2]], path: &PathSeg, margin: f64) -> bool {
+    let pts = &path.pts;
+    if ring.len() < 2 || pts.len() < 2 {
+        return false;
+    }
+    for (i, &a0) in ring.iter().enumerate() {
+        let a1 = ring[(i + 1) % ring.len()];
+        for (j, p0) in pts.iter().enumerate() {
+            let p1 = &pts[(j + 1) % pts.len()];
+            if segments_within(a0, a1, [p0[0], p0[1]], [p1[0], p1[1]], margin) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Test a closed ring for crossings or touches between non-adjacent edges.
+/// A simple x-sweep keeps the candidate pairs bounded; the shared `remaining`
+/// budget and cancellation are checked explicitly during the scan.
+fn ring_self_intersects(
+    ring: &[[f64; 2]],
+    remaining: &mut usize,
+    cancel: &dyn Fn() -> bool,
+) -> Result<bool, String> {
+    const EPS: f64 = 1e-9;
+    const BOUNDS_CANCEL_STRIDE: usize = 1024;
+    const SEGMENT_CANCEL_STRIDE: usize = 256;
+    let n = ring.len();
+    if n < 4 {
+        return Ok(false);
+    }
+    cancelled(cancel)?;
+    let mut bounds = Vec::with_capacity(n);
+    for (i, &a) in ring.iter().enumerate() {
+        if i.is_multiple_of(BOUNDS_CANCEL_STRIDE) {
+            cancelled(cancel)?;
+        }
+        let b = ring[(i + 1) % n];
+        bounds.push(RingBounds {
+            min: [a[0].min(b[0]), a[1].min(b[1])],
+            max: [a[0].max(b[0]), a[1].max(b[1])],
+        });
+    }
+    let mut by_min: Vec<usize> = (0..n).collect();
+    let mut by_max = by_min.clone();
+    by_min.sort_unstable_by(|&a, &b| {
+        bounds[a].min[0]
+            .total_cmp(&bounds[b].min[0])
+            .then(a.cmp(&b))
+    });
+    by_max.sort_unstable_by(|&a, &b| {
+        bounds[a].max[0]
+            .total_cmp(&bounds[b].max[0])
+            .then(a.cmp(&b))
+    });
+    cancelled(cancel)?;
+    let mut active: Vec<usize> = Vec::new();
+    let mut slot_of: Vec<usize> = vec![usize::MAX; n];
+    let mut expired = 0usize;
+    let mut steps = 0usize;
+    for (step, &i) in by_min.iter().enumerate() {
+        if step.is_multiple_of(SEGMENT_CANCEL_STRIDE) {
+            cancelled(cancel)?;
+        }
+        while expired < n && bounds[by_max[expired]].max[0] + EPS < bounds[i].min[0] {
+            let gone = by_max[expired];
+            let slot = slot_of[gone];
+            if slot != usize::MAX {
+                active.swap_remove(slot);
+                if let Some(&moved) = active.get(slot) {
+                    slot_of[moved] = slot;
+                }
+                slot_of[gone] = usize::MAX;
+            }
+            expired += 1;
+        }
+        let a0 = ring[i];
+        let a1 = ring[(i + 1) % n];
+        for &j in &active {
+            if *remaining == 0 {
+                return Err(FIRST_LAYER_SELF_INTERSECTION_LIMIT.into());
+            }
+            *remaining -= 1;
+            steps += 1;
+            if steps.is_multiple_of(SELF_INTERSECTION_CANCEL_STRIDE) {
+                cancelled(cancel)?;
+            }
+            if j == (i + 1) % n || (j + 1) % n == i {
+                continue;
+            }
+            let a = bounds[i];
+            let b = bounds[j];
+            if a.max[1] + EPS < b.min[1] || b.max[1] + EPS < a.min[1] {
+                continue;
+            }
+            let b0 = ring[j];
+            let b1 = ring[(j + 1) % n];
+            if segments_intersect(a0, a1, b0, b1) {
+                return Ok(true);
+            }
+        }
+        slot_of[i] = active.len();
+        active.push(i);
+    }
+    Ok(false)
+}
+
+/// Validate and count the brim lines before building any ring.
+fn first_layer_line_count(first: FirstLayer, width: f64) -> Result<usize, String> {
+    if first.brim_width > 0.0 {
+        let lines = (first.brim_width / width).ceil();
+        if !(lines.is_finite() && (0.0..=crate::gcode_job::MAX_PATHS as f64).contains(&lines)) {
+            return Err(FIRST_LAYER_PATH_LIMIT.into());
+        }
+        Ok(lines as usize)
+    } else {
+        Ok(0)
+    }
+}
+
+/// Brim lines, one per extrusion width, then one skirt loop, around the outer
 /// footprints of the first layer. Brim lines come first, nearest the part.
-fn first_layer_rings(
+/// `wall_edge` is how far the outer wall bead reaches beyond the footprint base.
+/// Rings are emitted one at a time so callers can enforce limits and cancel.
+fn first_layer_rings<F>(
     footprint: &[Vec<[f64; 2]>],
     first: FirstLayer,
     width: f64,
-) -> Vec<Vec<[f64; 2]>> {
-    let mut rings = Vec::new();
-    let lines = if first.brim_width > 0.0 {
-        (first.brim_width / width).ceil() as usize
-    } else {
-        0
+    wall_edge: f64,
+    lines: usize,
+    cancel: &dyn Fn() -> bool,
+    mut emit: F,
+) -> Result<(), String>
+where
+    F: FnMut(usize, Vec<[f64; 2]>) -> Result<(), String>,
+{
+    if footprint.is_empty() {
+        return Ok(());
+    }
+    let mut attempts = 0usize;
+    let mut send = |source: usize, base: &[[f64; 2]], d: f64| -> Result<(), String> {
+        if attempts.is_multiple_of(64) {
+            cancelled(cancel)?;
+        }
+        attempts = attempts.saturating_add(1);
+        if let Some(ring) = outward(base, d) {
+            emit(source, ring)?;
+        }
+        Ok(())
     };
     for k in 0..lines {
-        let d = first.brim_gap + (k as f64 + 0.5) * width;
-        rings.extend(footprint.iter().filter_map(|base| outward(base, d)));
+        let d = wall_edge + first.brim_gap + (k as f64 + 0.5) * width;
+        for (source, base) in footprint.iter().enumerate() {
+            send(source, base, d)?;
+        }
     }
     if first.skirt_gap > 0.0 {
         let brim_outer = if lines > 0 {
-            first.brim_gap + lines as f64 * width
+            wall_edge + first.brim_gap + lines as f64 * width
         } else {
-            0.0
+            wall_edge
         };
         let d = brim_outer + first.skirt_gap + 0.5 * width;
-        rings.extend(footprint.iter().filter_map(|base| outward(base, d)));
+        for (source, base) in footprint.iter().enumerate() {
+            send(source, base, d)?;
+        }
     }
-    rings
+    Ok(())
+}
+
+struct FirstLayerRingRecord {
+    source: usize,
+    bounds: RingBounds,
+    path_index: usize,
 }
 
 fn inside_bed(printer: &Printer, p: [f64; 2]) -> bool {
@@ -1494,7 +1755,8 @@ fn contour_paths(
         let depth = depths(&slice.loops);
         let mut walls: Vec<Wall> = Vec::new();
         let mut innermost: Vec<Vec<[f64; 2]>> = Vec::new();
-        // Outer footprints of the first layer, for the brim and skirt.
+        // Outer material loops of the first layer (including islands in holes),
+        // for the brim and skirt.
         let mut footprint: Vec<Vec<[f64; 2]>> = Vec::new();
         for (loop_index, lp) in slice.loops.iter().enumerate() {
             let Some(mut base) = gcode::resample_ring(lp, cfg.spacing)? else {
@@ -1522,7 +1784,7 @@ fn contour_paths(
                         }),
                     }
                 }
-                if !hole && depth.get(loop_index).copied().unwrap_or(0) == 0 {
+                if !hole {
                     footprint.push(base.clone());
                 }
             }
@@ -1582,22 +1844,106 @@ fn contour_paths(
         walls.sort_by_key(|w| (w.rank, w.order_key, w.loop_index));
         let z = slice.z_top;
         if layer == 0 && (cfg.first.brim_width > 0.0 || cfg.first.skirt_gap > 0.0) {
-            for ring in first_layer_rings(&footprint, cfg.first, width) {
-                if !ring.iter().all(|p| inside_bed(&job.printer, *p)) {
-                    return Err(
-                        "ブリムまたはスカートが造形範囲からはみ出します。本体を内側に置くか、幅を小さくしてください。"
-                            .into(),
-                    );
-                }
-                points += ring.len();
-                paths.push(PathSeg {
-                    pts: lift(&ring, z),
-                    kind: PathKind::Outer,
-                    layer: 0,
-                    rank: 0,
-                    closed: true,
-                });
+            let lines = first_layer_line_count(cfg.first, width)?;
+            let passes = lines.saturating_add(usize::from(cfg.first.skirt_gap > 0.0));
+            let ring_paths = footprint.len().saturating_mul(passes);
+            let footprint_points = footprint
+                .iter()
+                .fold(0usize, |sum, ring| sum.saturating_add(ring.len()));
+            let ring_points = footprint_points.saturating_mul(passes);
+            if paths
+                .len()
+                .saturating_add(walls.len())
+                .saturating_add(ring_paths)
+                > crate::gcode_job::MAX_PATHS
+                || points.saturating_add(ring_points) > MAX_POINTS
+            {
+                return Err(FIRST_LAYER_PATH_LIMIT.into());
             }
+            let footprint_bounds: Vec<Option<RingBounds>> =
+                footprint.iter().map(|ring| ring_bounds(ring)).collect();
+            // With inset=false the outer wall is centred on the footprint, so
+            // its bead reaches half a line width further out. Clearances below
+            // include the half-width of each generated ring bead as well.
+            let bead = 0.5 * width;
+            let wall_edge = if cfg.walls > 0 && !cfg.inset {
+                bead
+            } else {
+                0.0
+            };
+            let footprint_clearance = wall_edge + bead;
+            let ring_clearance = bead + bead;
+            let mut self_intersection_budget = MAX_FIRST_LAYER_SELF_INTERSECTION_CHECKS;
+            let mut rings: Vec<FirstLayerRingRecord> = Vec::new();
+            first_layer_rings(
+                &footprint,
+                cfg.first,
+                width,
+                wall_edge,
+                lines,
+                cancel,
+                |source, ring| {
+                    if !ring.iter().all(|p| inside_bed(&job.printer, *p)) {
+                        return Err(
+                            "ブリムまたはスカートが造形範囲からはみ出します。本体を内側に置くか、幅を小さくしてください。"
+                                .into(),
+                        );
+                    }
+                    if paths.len() >= crate::gcode_job::MAX_PATHS
+                        || points.saturating_add(ring.len()) > MAX_POINTS
+                    {
+                        return Err(FIRST_LAYER_PATH_LIMIT.into());
+                    }
+                    let Some(bounds) = ring_bounds(&ring) else {
+                        return Ok(());
+                    };
+                    // Same-source neighbours may touch by design, but one ring
+                    // folding across itself is invalid.
+                    if ring_self_intersects(&ring, &mut self_intersection_budget, cancel)? {
+                        return Err(FIRST_LAYER_SELF_INTERSECTION.into());
+                    }
+                    for (other_index, other) in footprint.iter().enumerate() {
+                        if other_index == source {
+                            continue;
+                        }
+                        let Some(other_bounds) =
+                            footprint_bounds.get(other_index).copied().flatten()
+                        else {
+                            continue;
+                        };
+                        if bounds_overlap(bounds, other_bounds, footprint_clearance)
+                            && rings_touch_xy(&ring, other, footprint_clearance)
+                        {
+                            return Err(FIRST_LAYER_OVERLAP.into());
+                        }
+                    }
+                    for other in &rings {
+                        if other.source == source
+                            || !bounds_overlap(bounds, other.bounds, ring_clearance)
+                        {
+                            continue;
+                        }
+                        if ring_touches_path(&ring, &paths[other.path_index], ring_clearance) {
+                            return Err(FIRST_LAYER_OVERLAP.into());
+                        }
+                    }
+                    points += ring.len();
+                    let path_index = paths.len();
+                    paths.push(PathSeg {
+                        pts: lift(&ring, z),
+                        kind: PathKind::Outer,
+                        layer: 0,
+                        rank: 0,
+                        closed: true,
+                    });
+                    rings.push(FirstLayerRingRecord {
+                        source,
+                        bounds,
+                        path_index,
+                    });
+                    Ok(())
+                },
+            )?;
         }
         if seam.is_none()
             && let Some(first) = walls.first().and_then(|w| w.ring.first())
@@ -1634,10 +1980,7 @@ fn contour_paths(
             }
         }
         if points > MAX_POINTS || paths.len() > crate::gcode_job::MAX_PATHS {
-            return Err(
-                "経路が多すぎます。層の高さやサンプル間隔を大きくするか、形状を小さくしてください。"
-                    .into(),
-            );
+            return Err(FIRST_LAYER_PATH_LIMIT.into());
         }
     }
     if paths.is_empty() {
@@ -1909,6 +2252,19 @@ mod tests {
             .fold(f64::MIN, f64::max)
     }
 
+    fn square(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<[f64; 2]> {
+        vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+    }
+
+    fn job_with_loops(loops: Vec<Vec<[f64; 2]>>) -> GcodeJob {
+        let mut job = cube_job();
+        job.slices = vec![Slice {
+            z_top: job.profile.layer_h,
+            loops,
+        }];
+        job
+    }
+
     #[test]
     fn elephant_foot_moves_only_the_first_layer_inward() {
         let job = cube_job();
@@ -1960,9 +2316,294 @@ mod tests {
         };
         assert_eq!(count(&with_brim, 0), count(&plain, 0) + lines);
         assert_eq!(count(&with_brim, 1), count(&plain, 1));
-        // The outermost brim line is (lines - 0.5) widths outside the body wall.
+        // The outermost brim line is (lines - 0.5) widths outside the wall bead's
+        // outer edge (the wall centreline plus half a line width).
+        let wall_outer = max_x(&plain, 1) + 0.5 * w;
         let expected = (lines as f64 - 0.5) * w;
-        assert!((max_x(&with_brim, 0) - max_x(&plain, 1) - expected).abs() < 1e-6);
+        assert!((max_x(&with_brim, 0) - wall_outer - expected).abs() < 1e-6);
+    }
+
+    #[test]
+    fn first_layer_brim_and_skirt_gaps_use_the_wall_outer_edge_in_both_inset_modes() {
+        let job = cube_job();
+        let w = job.profile.width;
+        let lines = (1.0 / w).ceil() as usize;
+        for inset in [false, true] {
+            let mut plain_cfg = first_layer_cfg(FirstLayer::default());
+            plain_cfg.inset = inset;
+            let (plain, _) = contour_paths(&job, plain_cfg, &never).unwrap();
+            let wall_outer = max_x(&plain, 1) + 0.5 * w;
+            for gap in [0.0, 1.0] {
+                let mut cfg = first_layer_cfg(FirstLayer {
+                    brim_width: 1.0,
+                    brim_gap: gap,
+                    ..FirstLayer::default()
+                });
+                cfg.inset = inset;
+                let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+                assert!(notes.is_empty());
+                let expected = wall_outer + gap + (lines as f64 - 0.5) * w;
+                assert!(
+                    (max_x(&paths, 0) - expected).abs() < 1e-6,
+                    "brim inset={inset} gap={gap}"
+                );
+            }
+            let mut cfg = first_layer_cfg(FirstLayer {
+                brim_width: 1.0,
+                brim_gap: 0.5,
+                skirt_gap: 1.5,
+                ..FirstLayer::default()
+            });
+            cfg.inset = inset;
+            let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+            assert!(notes.is_empty());
+            let expected = wall_outer + 0.5 + lines as f64 * w + 1.5 + 0.5 * w;
+            assert!(
+                (max_x(&paths, 0) - expected).abs() < 1e-6,
+                "skirt inset={inset}"
+            );
+        }
+    }
+
+    #[test]
+    fn brim_is_added_around_an_island_inside_a_hole() {
+        let job = job_with_loops(vec![
+            square(40.0, 40.0, 110.0, 110.0),
+            square(55.0, 55.0, 95.0, 95.0),
+            square(70.0, 70.0, 80.0, 80.0),
+        ]);
+        let w = job.profile.width;
+        let lines = (2.0 / w).ceil() as usize;
+        let (plain, _) =
+            contour_paths(&job, first_layer_cfg(FirstLayer::default()), &never).unwrap();
+        let (with_brim, notes) = contour_paths(
+            &job,
+            first_layer_cfg(FirstLayer {
+                brim_width: 2.0,
+                ..FirstLayer::default()
+            }),
+            &never,
+        )
+        .unwrap();
+        assert!(notes.is_empty());
+        let count = |paths: &[PathSeg]| paths.iter().filter(|p| p.layer == 0 && p.closed).count();
+        assert_eq!(count(&with_brim), count(&plain) + 2 * lines);
+        let island_outer = 80.0 + 0.5 * w + (lines as f64 - 0.5) * w;
+        assert!(with_brim.iter().any(|p| {
+            p.layer == 0
+                && p.closed
+                && p.pts.iter().all(|q| q[0] < 84.0 && q[1] < 84.0)
+                && (p.pts.iter().map(|q| q[0]).fold(f64::MIN, f64::max) - island_outer).abs() < 1e-6
+        }));
+    }
+
+    #[test]
+    fn overlapping_multi_object_skirt_is_rejected() {
+        let job = job_with_loops(vec![
+            square(40.0, 40.0, 50.0, 50.0),
+            square(53.0, 40.0, 63.0, 50.0),
+        ]);
+        let err = contour_paths(
+            &job,
+            first_layer_cfg(FirstLayer {
+                skirt_gap: 5.0,
+                ..FirstLayer::default()
+            }),
+            &never,
+        )
+        .unwrap_err();
+        assert_eq!(err, FIRST_LAYER_OVERLAP);
+        let separated = job_with_loops(vec![
+            square(40.0, 40.0, 50.0, 50.0),
+            square(80.0, 40.0, 90.0, 50.0),
+        ]);
+        let (paths, notes) = contour_paths(
+            &separated,
+            first_layer_cfg(FirstLayer {
+                skirt_gap: 5.0,
+                ..FirstLayer::default()
+            }),
+            &never,
+        )
+        .unwrap();
+        assert!(notes.is_empty());
+        assert_eq!(
+            paths
+                .iter()
+                .filter(|p| p.layer == 0 && p.closed && p.kind == PathKind::Outer)
+                .count(),
+            4
+        );
+    }
+
+    #[test]
+    fn overlapping_multi_object_brim_is_rejected() {
+        let job = job_with_loops(vec![
+            square(40.0, 40.0, 50.0, 50.0),
+            square(53.0, 40.0, 63.0, 50.0),
+        ]);
+        let err = contour_paths(
+            &job,
+            first_layer_cfg(FirstLayer {
+                brim_width: 5.0,
+                ..FirstLayer::default()
+            }),
+            &never,
+        )
+        .unwrap_err();
+        assert_eq!(err, FIRST_LAYER_OVERLAP);
+    }
+
+    #[test]
+    fn overlapping_brim_rings_between_objects_are_rejected() {
+        let job = job_with_loops(vec![
+            square(40.0, 40.0, 50.0, 50.0),
+            square(55.0, 40.0, 65.0, 50.0),
+        ]);
+        let err = contour_paths(
+            &job,
+            first_layer_cfg(FirstLayer {
+                brim_width: 3.0,
+                ..FirstLayer::default()
+            }),
+            &never,
+        )
+        .unwrap_err();
+        assert_eq!(err, FIRST_LAYER_OVERLAP);
+    }
+
+    #[test]
+    fn near_touching_brim_beads_between_objects_are_rejected() {
+        let w = cube_job().profile.width;
+        let lines = (3.0 / w).ceil() as usize;
+        for inset in [false, true] {
+            let wall_edge = if inset { 0.0 } else { 0.5 * w };
+            let outer = wall_edge + (lines as f64 - 0.5) * w;
+            let mut cfg = first_layer_cfg(FirstLayer {
+                brim_width: 3.0,
+                ..FirstLayer::default()
+            });
+            cfg.inset = inset;
+            // Centre lines are half a width apart: the raw rings do not touch,
+            // but their one-width beads overlap by half a width.
+            let near = 50.0 + 2.0 * outer + 0.5 * w;
+            let job = job_with_loops(vec![
+                square(40.0, 40.0, 50.0, 50.0),
+                square(near, 40.0, near + 10.0, 50.0),
+            ]);
+            let err = contour_paths(&job, cfg, &never).unwrap_err();
+            assert_eq!(err, FIRST_LAYER_OVERLAP, "inset={inset}");
+            // A centre-line gap wider than one bead width is still accepted.
+            let clear = 50.0 + 2.0 * outer + 1.5 * w;
+            let job = job_with_loops(vec![
+                square(40.0, 40.0, 50.0, 50.0),
+                square(clear, 40.0, clear + 10.0, 50.0),
+            ]);
+            let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+            assert!(notes.is_empty(), "inset={inset}");
+            assert_eq!(
+                paths
+                    .iter()
+                    .filter(|p| p.layer == 0 && p.closed && p.kind == PathKind::Outer)
+                    .count(),
+                2 * (lines + 1),
+                "inset={inset}"
+            );
+        }
+    }
+
+    #[test]
+    fn self_intersecting_concave_first_layer_ring_is_rejected() {
+        let u = vec![
+            [40.0, 40.0],
+            [70.0, 40.0],
+            [70.0, 60.0],
+            [52.0, 60.0],
+            [52.0, 45.0],
+            [50.0, 45.0],
+            [50.0, 60.0],
+            [40.0, 60.0],
+        ];
+        let job = job_with_loops(vec![u.clone()]);
+        let err = contour_paths(
+            &job,
+            first_layer_cfg(FirstLayer {
+                brim_width: 3.0,
+                ..FirstLayer::default()
+            }),
+            &never,
+        )
+        .unwrap_err();
+        assert_eq!(err, FIRST_LAYER_SELF_INTERSECTION);
+
+        // Two brim lines reach only d = 0.42 and 0.84 mm, below the 1 mm
+        // half-width of the 2 mm notch; expected touching beads stay accepted.
+        let (paths, notes) = contour_paths(
+            &job_with_loops(vec![u]),
+            first_layer_cfg(FirstLayer {
+                brim_width: 0.8,
+                ..FirstLayer::default()
+            }),
+            &never,
+        )
+        .unwrap();
+        assert!(notes.is_empty());
+        assert_eq!(
+            paths
+                .iter()
+                .filter(|p| p.layer == 0 && p.closed && p.kind == PathKind::Outer)
+                .count(),
+            3
+        );
+    }
+
+    #[test]
+    fn first_layer_self_intersection_budget_and_cancel_are_explicit() {
+        let ring = square(0.0, 0.0, 10.0, 10.0);
+        let mut remaining = MAX_FIRST_LAYER_SELF_INTERSECTION_CHECKS;
+        assert!(!ring_self_intersects(&ring, &mut remaining, &never).unwrap());
+        let mut none = 0usize;
+        let err = ring_self_intersects(&ring, &mut none, &never).unwrap_err();
+        assert_eq!(err, FIRST_LAYER_SELF_INTERSECTION_LIMIT);
+        let stop = || true;
+        let err = ring_self_intersects(&ring, &mut remaining, &stop).unwrap_err();
+        assert_eq!(err, "計算を停止しました。");
+    }
+
+    #[test]
+    fn first_layer_ring_budget_is_checked_before_allocating_rings() {
+        let mut loops = Vec::new();
+        for row in 0..20 {
+            for col in 0..20 {
+                let x = 10.0 + col as f64 * 8.0;
+                let y = 10.0 + row as f64 * 8.0;
+                loops.push(square(x, y, x + 5.0, y + 5.0));
+            }
+        }
+        assert_eq!(loops.len(), 400);
+        let mut job = job_with_loops(loops);
+        job.profile.width = 0.1;
+        let err = contour_paths(
+            &job,
+            first_layer_cfg(FirstLayer {
+                brim_width: 30.0,
+                ..FirstLayer::default()
+            }),
+            &never,
+        )
+        .unwrap_err();
+        assert_eq!(err, FIRST_LAYER_PATH_LIMIT);
+    }
+
+    #[test]
+    fn first_layer_line_count_rejects_an_unbounded_width_ratio() {
+        let first = FirstLayer {
+            brim_width: 1.0,
+            ..FirstLayer::default()
+        };
+        assert!(first_layer_line_count(first, 0.0).is_err());
+        assert!(first_layer_line_count(first, f64::NAN).is_err());
+        assert_eq!(first_layer_line_count(first, 0.42).unwrap(), 3);
     }
 
     #[test]
