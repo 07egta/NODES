@@ -4600,16 +4600,7 @@ impl NodesApp {
             crate::script_ui::expression_editor(ui, &mut self.project.graph, id, self.revision);
         }
         if nodes::optimization_nodes::default_expression(node.kind).is_some() {
-            let evaluation_current = !self.stale()
-                && !self.replaced_document_this_frame
-                && same_calculation(&self.edits.previous.graph, &self.project.graph);
-            crate::script_ui::optimizer_expression_editor(
-                ui,
-                &mut self.project.graph,
-                id,
-                self.evaluation.as_ref(),
-                evaluation_current,
-            );
+            crate::script_ui::optimizer_expression_editor(ui, &mut self.project.graph, id);
         }
         if node.kind == NodeKind::OptEvolution {
             // Also check changes earlier in this frame, before EditTracker

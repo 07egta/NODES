@@ -3,7 +3,6 @@ use crate::theme;
 use eframe::egui::{self, RichText};
 use nodes::{
     cluster,
-    engine::Evaluation,
     model::{Graph, Node, NodeId, NodeKind},
     script,
 };
@@ -92,123 +91,95 @@ pub fn script_editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OptimizerScriptKind {
     SingleLine,
+    WiredMethod,
     Objectives,
-    Unverified,
 }
 
-struct OptimizerScriptMode {
-    kind: OptimizerScriptKind,
-    notice: Option<String>,
-    notice_is_error: bool,
-}
-
-impl OptimizerScriptMode {
-    fn plain(kind: OptimizerScriptKind) -> Self {
-        Self {
-            kind,
-            notice: None,
-            notice_is_error: false,
-        }
-    }
-}
-
-fn method_label(method: usize) -> &'static str {
-    match method {
-        0 => "遺伝的",
-        1 => "CMA-ES",
-        2 => "NSGA-II",
-        _ => "不明",
-    }
-}
-
-fn optimizer_script_mode(
-    node: &Node,
-    evaluation: Option<&Evaluation>,
-    evaluation_current: bool,
-) -> OptimizerScriptMode {
+fn optimizer_script_kind(node: &Node) -> OptimizerScriptKind {
     if node.kind != NodeKind::OptEvolution {
-        return OptimizerScriptMode::plain(OptimizerScriptKind::SingleLine);
+        return OptimizerScriptKind::SingleLine;
     }
-    let wired = node.inputs.contains_key("method");
-    let outputs = evaluation.map(|evaluation| &evaluation.outputs);
-    match nodes::optimization_nodes::effective_method(node, outputs) {
-        Ok(2) if wired => OptimizerScriptMode {
-            kind: OptimizerScriptKind::Objectives,
-            notice: (!evaluation_current).then(|| {
-                "※ 評価が更新されるまで、前回の評価結果の解法（NSGA-II）で表示・検証しています。"
-                    .into()
-            }),
-            notice_is_error: false,
-        },
-        Ok(method) if wired => OptimizerScriptMode {
-            kind: OptimizerScriptKind::SingleLine,
-            notice: (!evaluation_current).then(|| {
-                format!(
-                    "※ 評価が更新されるまで、前回の評価結果の解法（{}）で表示・検証しています。",
-                    method_label(method)
-                )
-            }),
-            notice_is_error: false,
-        },
-        Ok(2) => OptimizerScriptMode::plain(OptimizerScriptKind::Objectives),
-        Ok(_) => OptimizerScriptMode::plain(OptimizerScriptKind::SingleLine),
-        Err(error) if wired => OptimizerScriptMode {
-            kind: OptimizerScriptKind::Unverified,
-            notice: Some(format!(
-                "解法ポートを評価結果から確認できません（{error}）。評価が更新されるまで式の検証は保留します。"
-            )),
-            notice_is_error: true,
-        },
-        Err(_) => OptimizerScriptMode::plain(OptimizerScriptKind::SingleLine),
+    if node.inputs.contains_key("method") {
+        return OptimizerScriptKind::WiredMethod;
+    }
+    if node.params.get("method").copied().unwrap_or(0.) == 2. {
+        OptimizerScriptKind::Objectives
+    } else {
+        OptimizerScriptKind::SingleLine
     }
 }
 
-/// Editor for the expression of optimization and iteration nodes.
+/// Expression editor for optimization and iteration nodes.
 ///
-/// `OptEvolution` with effective method 2 (NSGA-II) edits newline-separated
-/// objectives and validates them exactly like the evaluator. Other methods and
-/// nodes keep the single-line expression editor. A wired `method` port is read
-/// from `evaluation`; stale or missing evaluations are called out explicitly.
-pub fn optimizer_expression_editor(
-    ui: &mut egui::Ui,
-    graph: &mut Graph,
-    id: NodeId,
-    evaluation: Option<&Evaluation>,
-    evaluation_current: bool,
-) {
-    let mode = {
+/// Unconnected `OptEvolution` method 2 edits newline-separated objectives
+/// using the evaluator's parser. A wired method stays multiline because its
+/// solver is only known during evaluation. Multiline edits are capped at the
+/// persisted node script limit and never commit an oversized buffer.
+pub fn optimizer_expression_editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) {
+    let kind = {
         let Some(node) = graph.node(id) else {
             return;
         };
-        optimizer_script_mode(node, evaluation, evaluation_current)
+        optimizer_script_kind(node)
     };
     ui.label(theme::small(
         "最適化: x は探索変数。反復: x は前回の値、y は反復番号。",
     ));
-    if let Some(notice) = &mode.notice {
-        if mode.notice_is_error {
-            ui.colored_label(theme::error(), notice.as_str());
-        } else {
-            ui.label(theme::small(notice.as_str()));
+    let Some(node) = graph.node_mut(id) else {
+        return;
+    };
+    match kind {
+        OptimizerScriptKind::SingleLine => {
+            ui.add(
+                egui::TextEdit::singleline(&mut node.script).char_limit(nodes::expr::MAX_EXPR_LEN),
+            );
+            if let Err(error) = nodes::expr::parse(&node.script) {
+                ui.label(theme::small(error));
+            }
+            return;
         }
-    }
-    match mode.kind {
         OptimizerScriptKind::Objectives => {
             ui.label(theme::small(
                 "NSGA-II: 目的式を1行に1つ、1〜8行で入力します（空行は無視）。",
             ));
-            let Some(node) = graph.node_mut(id) else {
-                return;
-            };
-            ui.add(
-                egui::TextEdit::multiline(&mut node.script)
-                    .id(egui::Id::new(("optimizer_objectives", id)))
-                    .code_editor()
-                    .desired_rows(3)
-                    .desired_width(f32::INFINITY)
-                    .hint_text("例: (x - 1)^2 + y^2\n    (x - 3)^2 + y^2"),
-            );
-            match nodes::optimization_nodes::objective_lines(&node.script) {
+        }
+        OptimizerScriptKind::WiredMethod => {
+            ui.label(theme::small(
+                "解法ポート接続中: 式の検証と有効な解法は評価時に決まります。",
+            ));
+        }
+    }
+    let key = egui::Id::new(("optimizer_script_buffer", id));
+    let (mut buffer, mut base): (String, String) = ui
+        .data_mut(|data| data.get_temp::<(String, String)>(key))
+        .unwrap_or_else(|| (node.script.clone(), node.script.clone()));
+    if base != node.script {
+        buffer = node.script.clone();
+        base = node.script.clone();
+    }
+    let limit = nodes::script::MAX_SCRIPT_BYTES;
+    let mut edit = egui::TextEdit::multiline(&mut buffer)
+        .id(egui::Id::new(("optimizer_script", id)))
+        .code_editor()
+        .desired_rows(3)
+        .desired_width(f32::INFINITY)
+        .char_limit(limit + 1);
+    if kind == OptimizerScriptKind::Objectives {
+        edit = edit.hint_text("例: (x - 1)^2 + y^2\n    (x - 3)^2 + y^2");
+    }
+    ui.add(edit);
+    if buffer.len() > limit {
+        ui.colored_label(
+            theme::error(),
+            format!("式が長すぎます（上限 {limit} バイト）。以前の式を保持しています。"),
+        );
+    } else {
+        if buffer != node.script {
+            node.script = buffer.clone();
+        }
+        base = buffer.clone();
+        if kind == OptimizerScriptKind::Objectives {
+            match nodes::optimization_nodes::objective_lines(&buffer) {
                 Ok(lines) => {
                     ui.label(theme::small(format!(
                         "NSGA-II の目的式: {} 行",
@@ -220,32 +191,8 @@ pub fn optimizer_expression_editor(
                 }
             }
         }
-        OptimizerScriptKind::Unverified => {
-            let Some(node) = graph.node_mut(id) else {
-                return;
-            };
-            ui.add(
-                egui::TextEdit::multiline(&mut node.script)
-                    .id(egui::Id::new(("optimizer_objectives_pending", id)))
-                    .code_editor()
-                    .desired_rows(3)
-                    .desired_width(f32::INFINITY),
-            );
-        }
-        OptimizerScriptKind::SingleLine => {
-            let Some(node) = graph.node_mut(id) else {
-                return;
-            };
-            ui.add(
-                egui::TextEdit::singleline(&mut node.script)
-                    .id(egui::Id::new(("optimizer_expression", id)))
-                    .char_limit(nodes::expr::MAX_EXPR_LEN),
-            );
-            if let Err(error) = nodes::expr::parse(&node.script) {
-                ui.label(theme::small(error));
-            }
-        }
     }
+    ui.data_mut(|data| data.insert_temp(key, (buffer, base)));
 }
 
 /// Names are taken from the parsed tree, not guessed from the source text.
@@ -919,46 +866,25 @@ mod formula_overflow_tests {
         edit.click("適用");
         assert_eq!(edit.applied(), "1 / 0");
     }
-}
 
-#[cfg(test)]
-mod optimizer_editor_tests {
-    use super::*;
-    use egui::{Event, FullOutput, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, vec2};
-    use nodes::{
-        engine::Outputs,
-        expr,
-        model::{Tree, Value},
-    };
-
-    const SCRIPT: &str = "x*2";
-
-    struct Editor {
+    struct Optimizer {
         ctx: egui::Context,
         graph: Graph,
         id: NodeId,
-        evaluation: Option<Evaluation>,
-        evaluation_current: bool,
     }
 
-    impl Editor {
-        fn new(kind: NodeKind) -> Self {
+    impl Optimizer {
+        fn evolution(method: f64) -> Self {
             let mut graph = Graph::default();
-            let id = graph.add(kind, [0., 0.]).unwrap();
-            graph.node_mut(id).unwrap().script = SCRIPT.into();
+            let id = graph.add(NodeKind::OptEvolution, [0., 0.]).unwrap();
+            let node = graph.node_mut(id).unwrap();
+            node.script = OLD.into();
+            node.params.insert("method".into(), method);
             Self {
                 ctx: egui::Context::default(),
                 graph,
                 id,
-                evaluation: None,
-                evaluation_current: false,
             }
-        }
-
-        fn evolution() -> Self {
-            let mut editor = Self::new(NodeKind::OptEvolution);
-            editor.set_method(2.);
-            editor
         }
 
         fn set_method(&mut self, method: f64) {
@@ -970,8 +896,6 @@ mod optimizer_editor_tests {
         }
 
         fn frame(&mut self, events: Vec<Event>) -> FullOutput {
-            let evaluation = self.evaluation.clone();
-            let evaluation_current = self.evaluation_current;
             self.ctx.run(
                 RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600., 400.))),
@@ -980,38 +904,20 @@ mod optimizer_editor_tests {
                 },
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        optimizer_expression_editor(
-                            ui,
-                            &mut self.graph,
-                            self.id,
-                            evaluation.as_ref(),
-                            evaluation_current,
-                        );
+                        optimizer_expression_editor(ui, &mut self.graph, self.id);
                     });
                 },
             )
         }
 
-        fn locate(&mut self, caption: &str) -> Pos2 {
+        fn focus(&mut self) {
             self.frame(vec![]);
-            let frame = self.frame(vec![]);
-            painted(&frame, caption).unwrap_or_else(|| panic!("{caption:?} not painted"))
+            let field = egui::Id::new(("optimizer_script", self.id));
+            self.ctx.memory_mut(|memory| memory.request_focus(field));
+            self.frame(vec![]);
         }
 
-        fn click(&mut self, caption: &str) {
-            let pos = self.locate(caption);
-            self.frame(vec![Event::PointerMoved(pos)]);
-            for pressed in [true, false] {
-                self.frame(vec![Event::PointerButton {
-                    pos,
-                    button: PointerButton::Primary,
-                    pressed,
-                    modifiers: Modifiers::NONE,
-                }]);
-            }
-        }
-
-        fn paste_into_focused(&mut self, text: &str) -> FullOutput {
+        fn paste(&mut self, text: &str) -> FullOutput {
             self.frame(vec![
                 key(Key::A, Modifiers::COMMAND | Modifiers::CTRL),
                 Event::Paste(text.into()),
@@ -1023,145 +929,85 @@ mod optimizer_editor_tests {
         }
     }
 
-    fn evaluation(number: NodeId, result: Result<f64, &str>) -> Evaluation {
-        let result = result
-            .map(|value| Tree::single(Value::Number(value)))
-            .map_err(str::to_string);
-        Evaluation {
-            outputs: Outputs::from([(number, result)]),
-            ..Default::default()
-        }
-    }
-
-    fn painted(frame: &FullOutput, caption: &str) -> Option<Pos2> {
-        fn visit(shape: &egui::Shape, clip: Rect, caption: &str) -> Option<Pos2> {
-            match shape {
-                egui::Shape::Text(t) if t.galley.text().contains(caption) => {
-                    let pos = t.visual_bounding_rect().center();
-                    clip.contains(pos).then_some(pos)
-                }
-                egui::Shape::Vec(children) => children.iter().find_map(|s| visit(s, clip, caption)),
-                _ => None,
-            }
-        }
-        frame
-            .shapes
-            .iter()
-            .find_map(|s| visit(&s.shape, s.clip_rect, caption))
-    }
-
-    fn key(key: Key, modifiers: Modifiers) -> Event {
-        Event::Key {
-            key,
-            physical_key: Some(key),
-            pressed: true,
-            repeat: false,
-            modifiers,
-        }
-    }
-
     #[test]
-    fn method_two_accepts_and_validates_multiline_objectives_like_the_evaluator() {
-        let mut edit = Editor::evolution();
-        assert_eq!(
-            optimizer_script_mode(edit.graph.node(edit.id).unwrap(), None, false).kind,
-            OptimizerScriptKind::Objectives
-        );
-
-        edit.click(SCRIPT);
-        let objectives = " (x - 1)^2 + y^2 \n\n (x - 3)^2 + y^2 ";
-        let frame = edit.paste_into_focused(objectives);
+    fn optimizer_method_two_validates_objectives_and_respects_script_limit() {
+        let mut edit = Optimizer::evolution(2.);
+        edit.focus();
+        let long_a = format!("x{}", " + 1".repeat(40));
+        let long_b = format!("y{}", " + 2".repeat(40));
+        let objectives = format!(" {long_a} \n\n {long_b} ");
+        assert!(objectives.chars().count() > expr::MAX_EXPR_LEN);
+        let frame = edit.paste(&objectives);
         assert_eq!(edit.script(), objectives);
         assert!(painted(&frame, "NSGA-II の目的式: 2 行").is_some());
 
-        let long_a = format!("x{}", " + 1".repeat(50));
-        let long_b = format!("y{}", " + 2".repeat(50));
-        let combined = format!("{long_a}\n{long_b}");
-        assert!(combined.chars().count() > expr::MAX_EXPR_LEN);
-        assert!(nodes::optimization_nodes::objective_lines(&combined).is_ok());
-        let frame = edit.paste_into_focused(&combined);
-        assert_eq!(edit.script(), combined);
-        assert!(painted(&frame, "NSGA-II の目的式: 2 行").is_some());
-
-        let overlong_b = format!("x{}", " + 1".repeat(64));
-        let overlong = format!("{long_a}\n{overlong_b}");
-        let expected = nodes::optimization_nodes::objective_lines(&overlong).unwrap_err();
-        let frame = edit.paste_into_focused(&overlong);
-        assert_eq!(edit.script(), overlong);
-        assert!(painted(&frame, &expected).is_some());
+        let oversized = "あ".repeat(3_000);
+        assert!(oversized.len() > script::MAX_SCRIPT_BYTES);
+        assert!(oversized.chars().count() <= script::MAX_SCRIPT_BYTES);
+        let frame = edit.paste(&oversized);
+        assert_eq!(edit.script(), objectives);
+        let limit_note = format!("上限 {} バイト", script::MAX_SCRIPT_BYTES);
+        assert!(painted(&frame, &limit_note).is_some());
 
         let too_many = format!("{}x", "x\n".repeat(8));
         let expected = nodes::optimization_nodes::objective_lines(&too_many).unwrap_err();
-        let frame = edit.paste_into_focused(&too_many);
+        let frame = edit.paste(&too_many);
         assert_eq!(edit.script(), too_many);
         assert!(painted(&frame, &expected).is_some());
     }
 
     #[test]
-    fn switching_method_keeps_multiline_script_and_other_nodes_stay_single_line() {
-        let mut edit = Editor::evolution();
-        edit.click(SCRIPT);
+    fn optimizer_method_switch_preserves_multiline_and_others_stay_single_line() {
+        let mut edit = Optimizer::evolution(2.);
+        edit.focus();
         let lines = "x + 1\ny + 1";
-        edit.paste_into_focused(lines);
-        assert_eq!(edit.script(), lines);
+        edit.paste(lines);
 
         edit.set_method(0.);
         let frame = edit.frame(vec![]);
         assert_eq!(edit.script(), lines);
-        let single_error = expr::parse(lines).unwrap_err();
-        assert!(painted(&frame, &single_error).is_some());
+        assert!(painted(&frame, &expr::parse(lines).unwrap_err()).is_some());
         assert!(painted(&frame, "NSGA-II の目的式").is_none());
 
+        edit.set_method(1.);
+        assert_eq!(
+            optimizer_script_kind(edit.graph.node(edit.id).unwrap()),
+            OptimizerScriptKind::SingleLine
+        );
         edit.set_method(2.);
         let frame = edit.frame(vec![]);
         assert_eq!(edit.script(), lines);
         assert!(painted(&frame, "NSGA-II の目的式: 2 行").is_some());
-        assert!(painted(&frame, &single_error).is_none());
 
-        edit.set_method(1.);
-        edit.graph.node_mut(edit.id).unwrap().script = SCRIPT.into();
-        edit.click(SCRIPT);
-        edit.paste_into_focused("x\n+ 1");
-        assert_eq!(edit.script(), "x + 1");
-
-        let mut grid = Editor::new(NodeKind::OptGridSearch);
-        grid.click(SCRIPT);
-        grid.paste_into_focused("x\n+ 1");
-        assert_eq!(grid.script(), "x + 1");
+        let mut grid = Graph::default();
+        let grid_id = grid.add(NodeKind::OptGridSearch, [0., 0.]).unwrap();
+        assert_eq!(
+            optimizer_script_kind(grid.node(grid_id).unwrap()),
+            OptimizerScriptKind::SingleLine
+        );
     }
 
     #[test]
-    fn wired_method_follows_evaluation_and_flags_stale_or_missing_results() {
-        let mut edit = Editor::evolution();
+    fn optimizer_wired_method_is_bounded_multiline_without_false_validation() {
+        let mut edit = Optimizer::evolution(2.);
         let number = edit.graph.add(NodeKind::Number, [200., 0.]).unwrap();
         edit.graph.connect(number, edit.id, "method").unwrap();
-        edit.evaluation_current = true;
-        edit.evaluation = Some(evaluation(number, Ok(0.)));
+        assert_eq!(
+            optimizer_script_kind(edit.graph.node(edit.id).unwrap()),
+            OptimizerScriptKind::WiredMethod
+        );
 
-        edit.click(SCRIPT);
-        edit.paste_into_focused("x\n+ 1");
-        assert_eq!(edit.script(), "x + 1", "wired method 0 stays single-line");
+        edit.focus();
+        let lines = "x + 1\ny + 1";
+        let frame = edit.paste(lines);
+        assert_eq!(edit.script(), lines);
+        assert!(painted(&frame, "式の検証と有効な解法は評価時に決まります").is_some());
+        assert!(painted(&frame, &expr::parse(lines).unwrap_err()).is_none());
 
-        edit.graph.node_mut(edit.id).unwrap().script = "x + 1\ny + 1".into();
-        edit.evaluation = Some(evaluation(number, Ok(2.)));
-        let frame = edit.frame(vec![]);
-        assert!(painted(&frame, "NSGA-II の目的式: 2 行").is_some());
-        assert!(painted(&frame, "前回の評価結果").is_none());
-
-        edit.evaluation_current = false;
-        let frame = edit.frame(vec![]);
-        assert!(painted(&frame, "NSGA-II の目的式: 2 行").is_some());
-        assert!(painted(&frame, "前回の評価結果").is_some());
-
-        edit.evaluation = None;
-        let frame = edit.frame(vec![]);
-        assert_eq!(edit.script(), "x + 1\ny + 1");
-        assert!(painted(&frame, "解法ポートを評価結果から確認できません").is_some());
-
-        edit.evaluation_current = true;
-        edit.evaluation = Some(evaluation(number, Err("上流エラー")));
-        let frame = edit.frame(vec![]);
-        assert_eq!(edit.script(), "x + 1\ny + 1");
-        assert!(painted(&frame, "「解法」の入力元にエラーがあります").is_some());
+        let oversized = "あ".repeat(3_000);
+        let frame = edit.paste(&oversized);
+        assert_eq!(edit.script(), lines);
+        let limit_note = format!("上限 {} バイト", script::MAX_SCRIPT_BYTES);
+        assert!(painted(&frame, &limit_note).is_some());
     }
 }

@@ -5,10 +5,9 @@ pub mod density_network;
 pub mod evolution_search;
 pub mod evolution_session;
 
-use crate::engine::{Outputs, cancelled};
+use crate::engine::cancelled;
 use crate::expr;
 use crate::model::{DataType, MAX_ITEMS, Node, NodeKind as K, NodeSpec, Tree, Value, g, i, n};
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
@@ -810,84 +809,13 @@ pub fn objective_lines(script: &str) -> Result<Vec<expr::Expr>, String> {
     lines.into_iter().map(expr::parse).collect()
 }
 
-fn method_number(value: f64) -> Result<usize, String> {
-    match value {
+fn method(inputs: &[Tree]) -> Result<usize, String> {
+    match scalar(inputs, 6)? {
         0. => Ok(0),
         1. => Ok(1),
         2. => Ok(2),
         _ => Err("解法は 0（遺伝的）・1（CMA-ES）・2（NSGA-II）から選んでください。".into()),
     }
-}
-
-fn method(inputs: &[Tree]) -> Result<usize, String> {
-    method_number(scalar(inputs, 6)?)
-}
-
-/// Resolve the solver choice of an `OptEvolution` node without running a
-/// search. A wired `method` port is read from `outputs`; `None` can therefore
-/// resolve only an unconnected port. Defaults, port transforms, inversion and
-/// scalar validation mirror `engine::node_inputs`.
-pub fn effective_method(node: &Node, outputs: Option<&Outputs>) -> Result<usize, String> {
-    if node.kind != K::OptEvolution {
-        return Err("進化ソルバーのノードではありません。".into());
-    }
-    let spec = node
-        .kind
-        .spec()
-        .inputs
-        .iter()
-        .find(|input| input.key == "method")
-        .ok_or("解法の入力がありません。")?;
-    let tree = if let Some(&source) = node.inputs.get(spec.key) {
-        let outputs = outputs.ok_or("「解法」の接続元はまだ計算されていません。")?;
-        match outputs.get(&source) {
-            Some(Ok(tree)) => Cow::Borrowed(tree),
-            Some(Err(_)) => {
-                return Err(
-                    "「解法」の入力元にエラーがあります。上流の赤いノードを確認してください。"
-                        .into(),
-                );
-            }
-            None => return Err("「解法」の計算結果がありません。".into()),
-        }
-    } else {
-        let default = spec.default.ok_or("「解法」の既定値がありません。")?;
-        Cow::Owned(Tree::single(Value::Number(
-            *node.params.get(spec.key).unwrap_or(&default),
-        )))
-    };
-    let tree = if let Some(&mode) =
-        node.params
-            .get(&format!("{}{}", crate::data_tree::PORT_PREFIX, spec.key))
-    {
-        let mode = crate::data_tree::PortTransform::from_number(mode)?;
-        if mode == crate::data_tree::PortTransform::None {
-            crate::data_tree::validate_topology(&tree)?;
-            tree
-        } else {
-            Cow::Owned(crate::data_tree::apply_transform(&tree, mode)?)
-        }
-    } else {
-        tree
-    };
-    let tree = if node.params.get(&format!(
-        "{}{}",
-        crate::data_tree_nodes::INVERT_PREFIX,
-        spec.key
-    )) == Some(&1.)
-    {
-        if !crate::data_tree_nodes::supports_invert(node.kind, spec.key) {
-            return Err("入力反転のポートが無効です。".into());
-        }
-        let mut tree = tree.into_owned();
-        for value in tree.branches.values_mut().flatten() {
-            *value = Value::Number(if value.number()? == 0. { 1. } else { 0. });
-        }
-        Cow::Owned(tree)
-    } else {
-        tree
-    };
-    method_number(scalar(std::slice::from_ref(&*tree), 0)?)
 }
 
 fn pareto(inputs: &[Tree], budget: &Budget<'_>) -> Result<Tree, String> {
@@ -1211,43 +1139,5 @@ mod tests {
         assert!(method(&with_method(3.)).is_err());
         assert!(objective_lines("").is_err());
         assert!(objective_lines(&"x\n".repeat(9)).is_err());
-    }
-
-    #[test]
-    fn effective_method_matches_parameter_wiring_and_invert() {
-        let mut graph = crate::model::Graph::default();
-        let id = graph.add(K::OptEvolution, [0., 0.]).unwrap();
-        let node = graph.node(id).unwrap().clone();
-        assert_eq!(effective_method(&node, None).unwrap(), 0);
-
-        graph
-            .node_mut(id)
-            .unwrap()
-            .params
-            .insert("method".into(), 2.);
-        let node = graph.node(id).unwrap().clone();
-        assert_eq!(effective_method(&node, None).unwrap(), 2);
-
-        graph
-            .node_mut(id)
-            .unwrap()
-            .params
-            .insert("method".into(), 3.);
-        let node = graph.node(id).unwrap().clone();
-        assert!(effective_method(&node, None).is_err());
-
-        let source = graph.add(K::Number, [200., 0.]).unwrap();
-        graph.connect(source, id, "method").unwrap();
-        let node = graph.node(id).unwrap().clone();
-        assert!(effective_method(&node, None).is_err());
-        let outputs = Outputs::from([(source, Ok(Tree::single(Value::Number(2.))))]);
-        assert_eq!(effective_method(&node, Some(&outputs)).unwrap(), 2);
-
-        graph.node_mut(id).unwrap().params.insert(
-            format!("{}method", crate::data_tree_nodes::INVERT_PREFIX),
-            1.,
-        );
-        let node = graph.node(id).unwrap().clone();
-        assert_eq!(effective_method(&node, Some(&outputs)).unwrap(), 0);
     }
 }
