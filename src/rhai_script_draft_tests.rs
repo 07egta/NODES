@@ -213,6 +213,13 @@ impl Fixture {
         });
     }
 
+    fn app_group_selected(&mut self) {
+        let ctx = self.ctx.clone();
+        let _ = ctx.run(RawInput::default(), |ctx| {
+            self.app.group_selected(ctx);
+        });
+    }
+
     fn rendered_widget_id_at(&self, id: NodeId) -> Option<egui::Id> {
         match self.kind {
             NodeKind::Script => crate::script_ui::rendered_script_widget_id(&self.ctx, id),
@@ -1338,5 +1345,202 @@ fn refused_delete_keeps_project_and_changed_draft() {
         assert!(f.app.project.graph.node(clicked).is_some());
         assert_eq!(f.draft_text().as_deref(), Some(AFTER));
         assert_eq!(f.rendered_widget_id_at(f.id), Some(widget));
+    }
+}
+
+#[test]
+fn unappliable_changed_draft_blocks_save_and_save_as_until_explicit_discard() {
+    for (kind, label) in [
+        (NodeKind::Script, "nodes-rhai-unappliable-save"),
+        (NodeKind::GcodeStart, "nodes-gcode-unappliable-save"),
+    ] {
+        for save_as in [false, true] {
+            let mut f = Fixture::new_kind(&format!("{label}-{save_as}"), kind);
+            f.make_unappliable_draft();
+            let before_file = std::fs::read(&f.path).unwrap();
+            assert!(!f.app.dirty);
+
+            assert!(!f.app.save_with_drafts(save_as, &f.ctx));
+            assert!(matches!(
+                f.app.changed_drafts_pending.as_ref(),
+                Some(DraftIntent::Save {
+                    save_as: pending,
+                    then: None
+                }) if *pending == save_as
+            ));
+            assert_eq!(f.draft_text().as_deref(), Some(AFTER));
+            assert_eq!(f.script(), OUTSIDE);
+            assert_eq!(std::fs::read(&f.path).unwrap(), before_file);
+            assert!(f.app.file_picker.is_none());
+
+            f.click_text("編集に戻る（下書きを保持）");
+            assert!(f.app.changed_drafts_pending.is_none());
+            assert_eq!(f.draft_text().as_deref(), Some(AFTER));
+            assert_eq!(std::fs::read(&f.path).unwrap(), before_file);
+            assert!(f.app.file_picker.is_none());
+
+            assert!(!f.app.save_with_drafts(save_as, &f.ctx));
+            assert!(f.app.changed_drafts_pending.is_some());
+            f.click_text("未適用の下書きを破棄して続行");
+            assert!(f.app.changed_drafts_pending.is_none());
+            assert!(f.draft_text().is_none());
+            if save_as {
+                assert_eq!(
+                    f.app.file_picker.as_ref().map(|picker| picker.task),
+                    Some(crate::file_picker::FileTask::Save)
+                );
+                assert_eq!(f.script(), OUTSIDE);
+                let as_path = f.scratch.0.join(format!("saved-as-{save_as}.morph"));
+                f.app.file_picker = None;
+                f.app.finish_save_picker(as_path.clone(), &f.ctx);
+                assert_eq!(
+                    persistence::load(&as_path)
+                        .unwrap()
+                        .graph
+                        .node(f.id)
+                        .unwrap()
+                        .script,
+                    OUTSIDE
+                );
+            } else {
+                assert_eq!(f.script(), OUTSIDE);
+                assert_eq!(saved_script(&f), OUTSIDE);
+            }
+            assert!(!f.app.dirty);
+        }
+    }
+}
+
+#[test]
+fn grouping_rejects_selected_unappliable_or_oversized_draft_and_preserves_it() {
+    for (kind, label) in [
+        (NodeKind::Script, "nodes-rhai-group-draft"),
+        (NodeKind::GcodeStart, "nodes-gcode-group-draft"),
+    ] {
+        {
+            let mut f = Fixture::new_kind(&format!("{label}-oversized"), kind);
+            f.focus_editor();
+            let oversized = "あ".repeat(3000);
+            f.paste(&oversized);
+            assert_eq!(f.draft_text().as_deref(), Some(oversized.as_str()));
+            let before = f.app.project.graph.clone();
+
+            f.app_group_selected();
+            assert_eq!(f.app.project.graph, before);
+            assert!(f.app.project.graph.node(f.id).is_some());
+            assert!(f.app.project.graph.clusters.is_empty());
+            assert!(f.app.canvas.selected.contains(&f.id));
+            assert_eq!(f.draft_text().as_deref(), Some(oversized.as_str()));
+            let toast = f.app.toast.active().expect("group refusal message");
+            assert!(toast.error);
+            assert!(toast.message.contains("まとめられません"));
+            assert!(toast.message.contains("下書き"));
+        }
+        {
+            let mut f = Fixture::new_kind(&format!("{label}-stale"), kind);
+            f.make_unappliable_draft();
+            let other = f.add_script_node("other * 2");
+            f.app.canvas.selected.insert(f.id);
+            f.app.canvas.selected.insert(other);
+            f.run(vec![], false);
+            let before = f.app.project.graph.clone();
+            assert_eq!(f.draft_text_at(f.id).as_deref(), Some(AFTER));
+
+            f.app_group_selected();
+            assert_eq!(f.app.project.graph, before);
+            assert!(f.app.project.graph.node(f.id).is_some());
+            assert!(f.app.project.graph.node(other).is_some());
+            assert!(f.app.project.graph.clusters.is_empty());
+            assert_eq!(f.draft_text_at(f.id).as_deref(), Some(AFTER));
+            let toast = f.app.toast.active().expect("group refusal message");
+            assert!(toast.error);
+            assert!(toast.message.contains("まとめられません"));
+            assert!(toast.message.contains("下書き"));
+        }
+    }
+}
+
+#[test]
+fn grouping_applies_selected_valid_draft_preserves_unrelated_draft_and_undoes() {
+    for (kind, label) in [
+        (NodeKind::Script, "nodes-rhai-group-valid"),
+        (NodeKind::GcodeStart, "nodes-gcode-group-valid"),
+    ] {
+        let mut f = Fixture::new_kind(label, kind);
+        let other = f.add_script_node("other * 2");
+        f.select(other);
+        f.focus_editor_of(other);
+        f.paste("other * 3");
+        assert_eq!(f.script_at(other), "other * 2");
+        assert_eq!(f.draft_text_at(other).as_deref(), Some("other * 3"));
+
+        f.select(f.id);
+        f.focus_editor();
+        f.paste(AFTER);
+        assert_eq!(f.script(), BEFORE);
+        assert_eq!(f.draft_text().as_deref(), Some(AFTER));
+
+        f.app_group_selected();
+        assert!(f.app.project.graph.node(f.id).is_none());
+        assert_eq!(f.app.project.graph.clusters.len(), 1);
+        assert_eq!(
+            f.app.project.graph.clusters[0]
+                .graph
+                .node(f.id)
+                .expect("grouped node keeps the script")
+                .script,
+            AFTER
+        );
+        let grouped = f
+            .app
+            .canvas
+            .selected
+            .iter()
+            .next()
+            .copied()
+            .expect("new cluster is selected");
+        assert_eq!(
+            f.app.project.graph.node(grouped).unwrap().kind,
+            NodeKind::Cluster
+        );
+        assert!(f.draft_text().is_none());
+        assert_eq!(f.script_at(other), "other * 2");
+        assert_eq!(f.draft_text_at(other).as_deref(), Some("other * 3"));
+        assert!(f.rendered_widget_id_at(other).is_some());
+
+        f.run(vec![], false);
+        assert!(f.app.history.can_undo());
+        f.app_undo();
+        assert!(f.app.project.graph.node(f.id).is_some());
+        assert_eq!(f.script(), BEFORE);
+        assert!(f.app.project.graph.clusters.is_empty());
+        assert!(f.draft_text().is_none());
+        assert_eq!(f.script_at(other), "other * 2");
+        assert_eq!(f.draft_text_at(other).as_deref(), Some("other * 3"));
+        assert!(f.app.history.can_redo());
+
+        f.app_redo();
+        assert!(f.app.project.graph.node(f.id).is_none());
+        assert_eq!(f.app.project.graph.clusters.len(), 1);
+        assert_eq!(
+            f.app.project.graph.clusters[0]
+                .graph
+                .node(f.id)
+                .unwrap()
+                .script,
+            AFTER
+        );
+        assert_eq!(f.script_at(other), "other * 2");
+        assert_eq!(f.draft_text_at(other).as_deref(), Some("other * 3"));
+
+        assert!(f.app.save_with_drafts(false, &f.ctx));
+        let saved = persistence::load(&f.path).unwrap();
+        assert_eq!(
+            saved.graph.clusters[0].graph.node(f.id).unwrap().script,
+            AFTER
+        );
+        assert_eq!(saved.graph.node(other).unwrap().script, "other * 3");
+        assert!(f.draft_text_at(other).is_none());
+        assert!(!f.app.dirty);
     }
 }

@@ -278,6 +278,66 @@ pub(crate) fn apply_valid_script_drafts(ctx: &egui::Context, graph: &mut Graph) 
     })
 }
 
+/// Count changed Script drafts on `targets` that cannot be applied safely:
+/// oversized text, a stale base, or a missing or different-kind node.
+pub(crate) fn blocking_script_draft_count_for_nodes(
+    ctx: &egui::Context,
+    graph: &Graph,
+    targets: &std::collections::BTreeSet<NodeId>,
+) -> usize {
+    ctx.data_mut(|data| {
+        let edits = data.get_temp_mut_or_default::<ScriptNodeEdits>(script_node_edits_key());
+        if edits.buffers.is_empty() {
+            return 0;
+        }
+        targets
+            .iter()
+            .copied()
+            .filter(|&id| {
+                edits.buffers.get(&id).is_some_and(|(draft, base)| {
+                    draft != base
+                        && graph.node(id).is_none_or(|node| {
+                            edits.widgets.get(&id) != Some(&node.kind)
+                                || base != &node.script
+                                || draft.len() > script::MAX_SCRIPT_BYTES
+                        })
+                })
+            })
+            .count()
+    })
+}
+
+/// Stage valid Script drafts for `targets` into `graph` without consuming the
+/// editor buffers. Grouping commits this graph only after it succeeds, then
+/// retires the selected editor state and leaves unrelated buffers alone.
+pub(crate) fn stage_valid_script_drafts_for_nodes(
+    ctx: &egui::Context,
+    graph: &mut Graph,
+    targets: &std::collections::BTreeSet<NodeId>,
+) -> bool {
+    ctx.data_mut(|data| {
+        let edits = data.get_temp_mut_or_default::<ScriptNodeEdits>(script_node_edits_key());
+        if edits.buffers.is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        for node in &mut graph.nodes {
+            if !targets.contains(&node.id) || edits.widgets.get(&node.id) != Some(&node.kind) {
+                continue;
+            }
+            if let Some((draft, base)) = edits.buffers.get(&node.id)
+                && base == &node.script
+                && draft != base
+                && draft.len() <= script::MAX_SCRIPT_BYTES
+            {
+                node.script = draft.clone();
+                changed = true;
+            }
+        }
+        changed
+    })
+}
+
 #[cfg(test)]
 pub(crate) fn rendered_script_widget_id(ctx: &egui::Context, id: NodeId) -> Option<egui::Id> {
     ctx.data_mut(|data| {

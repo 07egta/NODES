@@ -718,6 +718,68 @@ pub(crate) fn apply_valid_script_drafts(
     })
 }
 
+/// Count changed G-code drafts on `targets` that cannot be applied safely:
+/// oversized text, a stale base, or a missing or different-kind node.
+pub(crate) fn blocking_script_draft_count_for_nodes(
+    ctx: &egui::Context,
+    graph: &nodes::model::Graph,
+    targets: &std::collections::BTreeSet<nodes::model::NodeId>,
+) -> usize {
+    let max = nodes::gcode_job::MAX_SCRIPT_BYTES.min(nodes::script::MAX_SCRIPT_BYTES);
+    ctx.data_mut(|data| {
+        let edits = data.get_temp_mut_or_default::<ScriptEditDocument>(script_edits_key());
+        if edits.buffers.is_empty() {
+            return 0;
+        }
+        targets
+            .iter()
+            .copied()
+            .filter(|&id| {
+                edits.buffers.get(&id).is_some_and(|(draft, base)| {
+                    draft != base
+                        && graph.node(id).is_none_or(|node| {
+                            edits.widgets.get(&id) != Some(&node.kind)
+                                || base != &node.script
+                                || draft.len() > max
+                        })
+                })
+            })
+            .count()
+    })
+}
+
+/// Stage valid G-code drafts for `targets` into `graph` without consuming the
+/// editor buffers. Grouping commits this graph only after it succeeds, then
+/// retires the selected editor state and leaves unrelated buffers alone.
+pub(crate) fn stage_valid_script_drafts_for_nodes(
+    ctx: &egui::Context,
+    graph: &mut nodes::model::Graph,
+    targets: &std::collections::BTreeSet<nodes::model::NodeId>,
+) -> bool {
+    let max = nodes::gcode_job::MAX_SCRIPT_BYTES.min(nodes::script::MAX_SCRIPT_BYTES);
+    ctx.data_mut(|data| {
+        let edits = data.get_temp_mut_or_default::<ScriptEditDocument>(script_edits_key());
+        if edits.buffers.is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        for node in &mut graph.nodes {
+            if !targets.contains(&node.id) || edits.widgets.get(&node.id) != Some(&node.kind) {
+                continue;
+            }
+            if let Some((draft, base)) = edits.buffers.get(&node.id)
+                && base == &node.script
+                && draft != base
+                && draft.len() <= max
+            {
+                node.script = draft.clone();
+                changed = true;
+            }
+        }
+        changed
+    })
+}
+
 /// Text box for the 開始Gコード / 終了Gコード nodes. The text is applied when the box
 /// loses focus or the button is pressed, so each key press does not re-run the graph.
 pub fn script_editor(ui: &mut egui::Ui, graph: &mut nodes::model::Graph, id: nodes::model::NodeId) {

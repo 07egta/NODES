@@ -1576,6 +1576,15 @@ impl NodesApp {
         ) {
             return false;
         }
+        if self.block_for_changed_drafts(
+            ctx,
+            DraftIntent::Save {
+                save_as,
+                then: None,
+            },
+        ) {
+            return false;
+        }
         self.save(save_as)
     }
 
@@ -2274,13 +2283,39 @@ impl NodesApp {
             ctx.request_repaint_after(delay);
         }
     }
-    fn group_selected(&mut self) {
+    fn group_selected(&mut self, ctx: &egui::Context) {
         let ids: Vec<_> = self.canvas.selected.iter().copied().collect();
+        let targets: BTreeSet<_> = ids.iter().copied().collect();
+        let blocked = crate::gcode_ui::blocking_script_draft_count_for_nodes(
+            ctx,
+            &self.project.graph,
+            &targets,
+        ) + crate::script_ui::blocking_script_draft_count_for_nodes(
+            ctx,
+            &self.project.graph,
+            &targets,
+        );
+        if blocked > 0 {
+            self.notify(
+                "まとめられません。選択中のノードに未適用の下書きがあります。先に編集して「適用」するか、上限内に直すか、下書きを破棄してからまとめてください。",
+                true,
+            );
+            return;
+        }
         let name = format!("部品 {}", self.project.graph.clusters.len() + 1);
-        let result = cluster::group_nodes(&mut self.project.graph, &ids, &name);
-        annotations::prune(&mut self.project.graph);
+        // Stage valid drafts on a copy first so a refused grouping cannot apply
+        // or discard the user's text. History still records the pre-frame graph
+        // through EditTracker, so undo/redo includes the grouped script text.
+        let mut graph = self.project.graph.clone();
+        crate::gcode_ui::stage_valid_script_drafts_for_nodes(ctx, &mut graph, &targets);
+        crate::script_ui::stage_valid_script_drafts_for_nodes(ctx, &mut graph, &targets);
+        let result = cluster::group_nodes(&mut graph, &ids, &name);
         match result {
             Ok(id) => {
+                self.project.graph = graph;
+                annotations::prune(&mut self.project.graph);
+                crate::gcode_ui::retire_script_drafts_for_nodes(ctx, &targets);
+                crate::script_ui::retire_script_drafts_for_nodes(ctx, &targets);
                 self.canvas.select_only(id);
                 self.notify("選択したノードを 1 つの部品にまとめました", false);
             }
@@ -5036,7 +5071,7 @@ impl NodesApp {
                         .on_hover_text("選択中のノードを 1 つの部品（まとめノード）にして、配線をすっきりさせます")
                         .clicked()
                     {
-                        self.group_selected();
+                        self.group_selected(ui.ctx());
                     }
                 });
             });
