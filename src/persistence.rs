@@ -874,67 +874,19 @@ impl RecoverySlot {
     }
 }
 
-/// Remove one recovery generation, keeping its checksum sidecar until the
-/// payload is gone so a failed removal cannot leave a checksum-less candidate.
+/// Remove one recovery generation payload first, then its checksum sidecar.
+/// If the payload cannot be removed (for example a read-only file on Windows),
+/// its checksum is left untouched so the verified pair stays loadable.
 fn remove_recovery_generation(payload: &Path) -> Result<(), String> {
-    let checksum = recovery_checksum_path(payload);
-    // A read-only checksum sidecar cannot be unlinked on Windows either.
-    // Keep the payload and checksum together instead of deleting the payload
-    // and leaving an orphan sidecar behind.
-    #[cfg(windows)]
-    if fs::symlink_metadata(&checksum)
-        .is_ok_and(|metadata| metadata.file_type().is_file() && metadata.permissions().readonly())
-    {
-        return Err(
-            "復旧ファイルを削除できませんでした: チェックサムが読み取り専用です。".to_string(),
-        );
+    match fs::remove_file(payload) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("復旧ファイルを削除できませんでした: {error}")),
     }
-    remove_recovery_payload(payload)
-        .map_err(|error| format!("復旧ファイルを削除できませんでした: {error}"))?;
-    match fs::remove_file(&checksum) {
+    match fs::remove_file(recovery_checksum_path(payload)) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(format!("復旧ファイルを削除できませんでした: {error}")),
-    }
-}
-
-fn remove_recovery_payload(path: &Path) -> std::io::Result<()> {
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => {
-            // On Windows a read-only file cannot be unlinked. Only a verified
-            // regular recovery checkpoint belonging to this slot may be
-            // unlocked for this explicit cleanup, never a symlink or an
-            // arbitrary read-only file.
-            #[cfg(windows)]
-            if error.kind() == std::io::ErrorKind::PermissionDenied
-                && readonly_verified_recovery_file(path)
-            {
-                return remove_verified_readonly_recovery_file(path);
-            }
-            Err(error)
-        }
-    }
-}
-
-#[cfg(windows)]
-fn remove_verified_readonly_recovery_file(path: &Path) -> std::io::Result<()> {
-    let metadata = fs::symlink_metadata(path)?;
-    if !metadata.file_type().is_file() || !metadata.permissions().readonly() {
-        return fs::remove_file(path);
-    }
-    let original = metadata.permissions();
-    let mut writable = original.clone();
-    writable.set_readonly(false);
-    fs::set_permissions(path, writable)?;
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => {
-            let _ = fs::set_permissions(path, original);
-            Err(error)
-        }
     }
 }
 

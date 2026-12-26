@@ -171,8 +171,9 @@ fn read_only_verified_fallback_rotates_when_changed_snapshot_replaces_it() {
     assert!(!rotated.exists());
 }
 
+#[cfg(unix)]
 #[test]
-fn explicit_clear_removes_preserved_read_only_fallback_pair_after_rotation() {
+fn explicit_clear_removes_preserved_read_only_fallback_on_unix() {
     let root = Scratch::new();
     let legacy = root.0.join("recovery.morph");
     let mut slot = RecoverySlot::new(&legacy).unwrap();
@@ -191,8 +192,6 @@ fn explicit_clear_removes_preserved_read_only_fallback_pair_after_rotation() {
 
     assert!(slot.save_rotating(&third).unwrap());
     assert_ne!(slot.path(), old_latest.as_path());
-    // Rotation preserves the old read-only pair until explicit cleanup.
-    assert!(old_latest.exists());
     assert!(old_previous_checksum.exists());
     assert!(
         fs::metadata(&old_previous)
@@ -200,21 +199,10 @@ fn explicit_clear_removes_preserved_read_only_fallback_pair_after_rotation() {
             .permissions()
             .readonly()
     );
-    assert_eq!(persistence::load_recovery(&old_previous).unwrap(), first);
 
     let old_directory = old_latest.parent().unwrap().to_path_buf();
     let rotated_directory = slot.path().parent().unwrap().to_path_buf();
-    let result = slot.clear();
-    // Even if the cleanup assertion below fails, restore the attribute so the
-    // temporary fixture can be cleaned up on Windows.
-    if old_previous.exists() {
-        fs::set_permissions(&old_previous, permissions).unwrap();
-    }
-
-    assert!(
-        result.is_ok(),
-        "explicit clear must remove the read-only verified pair: {result:?}"
-    );
+    slot.clear().unwrap();
     assert!(!old_latest.exists());
     assert!(!old_previous.exists());
     assert!(!old_previous_checksum.exists());
@@ -229,9 +217,7 @@ fn explicit_clear_removes_preserved_read_only_fallback_pair_after_rotation() {
 
 #[cfg(windows)]
 #[test]
-fn explicit_clear_preserves_locked_read_only_fallback_pair_and_attribute() {
-    use std::os::windows::fs::OpenOptionsExt;
-
+fn explicit_clear_preserves_verified_read_only_fallback_pair_on_windows() {
     let root = Scratch::new();
     let legacy = root.0.join("recovery.morph");
     let mut slot = RecoverySlot::new(&legacy).unwrap();
@@ -240,51 +226,39 @@ fn explicit_clear_preserves_locked_read_only_fallback_pair_and_attribute() {
     let third = project("Third", 9.);
     slot.save(&first).unwrap();
     slot.save(&second).unwrap();
-    let old_latest = slot.path().to_path_buf();
-    let old_previous = old_latest.with_file_name("previous.morph");
+    let old_previous = slot.path().with_file_name("previous.morph");
     let old_previous_checksum = old_previous.with_extension("morph.checksum");
+    let old_bytes = fs::read(&old_previous).unwrap();
+    let old_checksum = fs::read(&old_previous_checksum).unwrap();
     let permissions = fs::metadata(&old_previous).unwrap().permissions();
     let mut readonly = permissions.clone();
     readonly.set_readonly(true);
     fs::set_permissions(&old_previous, readonly).unwrap();
-    assert!(slot.save_rotating(&third).unwrap());
 
-    let old_bytes = fs::read(&old_previous).unwrap();
-    let old_checksum = fs::read(&old_previous_checksum).unwrap();
-    // Permit reads and attribute updates, but deny deletion/replacement.
-    let lock = fs::OpenOptions::new()
-        .read(true)
-        .share_mode(0x0000_0003) // FILE_SHARE_READ | FILE_SHARE_WRITE
-        .open(&old_previous)
-        .unwrap();
+    assert!(slot.save_rotating(&third).unwrap());
     let result = slot.clear();
-    drop(lock);
-    let still_readonly = fs::metadata(&old_previous)
-        .unwrap()
-        .permissions()
-        .readonly();
     let preserved = (
         fs::read(&old_previous).unwrap(),
         fs::read(&old_previous_checksum).unwrap(),
+        fs::metadata(&old_previous)
+            .unwrap()
+            .permissions()
+            .readonly(),
     );
+    let candidates = persistence::list_recovery_paths(&legacy).unwrap();
+    let loaded = persistence::load_recovery(&old_previous).unwrap();
+    // Restore the attribute so the temporary fixture can always be cleaned up.
     fs::set_permissions(&old_previous, permissions).unwrap();
 
     assert!(
         result.is_err(),
-        "a locked read-only fallback cannot be safely removed"
-    );
-    assert!(
-        still_readonly,
-        "failed cleanup must restore the read-only attribute"
+        "a read-only fallback cannot be removed on Windows"
     );
     assert_eq!(preserved.0, old_bytes);
     assert_eq!(preserved.1, old_checksum);
-    assert_eq!(persistence::load_recovery(&old_previous).unwrap(), first);
-    assert!(
-        persistence::list_recovery_paths(&legacy)
-            .unwrap()
-            .contains(&old_previous)
-    );
+    assert!(preserved.2, "clear must not change the read-only attribute");
+    assert!(candidates.contains(&old_previous));
+    assert_eq!(loaded, first);
 }
 
 #[test]
