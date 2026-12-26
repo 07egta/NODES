@@ -75,12 +75,42 @@ struct Draft {
     base: String,
     text: String,
     frame: u64,
+    // Cursor and local undo history from before preedit entered the temporary
+    // TextEdit state; restoring it on cancel keeps them without the preedit.
+    restore: egui::text_edit::TextEditState,
 }
 
 pub(super) fn discard(ui: &mut egui::Ui, id: egui::Id) {
-    ui.data_mut(|data| {
+    discard_at(ui.ctx(), id);
+}
+
+pub(super) fn discard_at(ctx: &egui::Context, id: egui::Id) {
+    ctx.data_mut(|data| {
         data.remove::<Draft>(id.with("ime_draft"));
         data.remove::<egui::text_edit::TextEditState>(id);
+    });
+}
+
+fn snapshot_state(ctx: &egui::Context, id: egui::Id) -> egui::text_edit::TextEditState {
+    let current = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
+    let mut snapshot = egui::text_edit::TextEditState::default();
+    snapshot.cursor = current.cursor;
+    // Deep-copy the Undoer so later preedit text cannot enter the snapshot.
+    snapshot.set_undoer(current.undoer());
+    snapshot
+}
+
+fn restore_state(ctx: &egui::Context, id: egui::Id, state: Option<egui::text_edit::TextEditState>) {
+    ctx.data_mut(|data| {
+        data.remove::<Draft>(id.with("ime_draft"));
+        match state {
+            Some(state) => {
+                data.insert_persisted(id, state);
+            }
+            None => {
+                data.remove::<egui::text_edit::TextEditState>(id);
+            }
+        }
     });
 }
 
@@ -93,19 +123,75 @@ pub(super) fn singleline(
     value: &str,
     add: impl FnOnce(&mut egui::Ui, &mut String, egui::Id) -> egui::Response,
 ) -> (egui::Response, Option<String>) {
+    text_field(ui, id, value, false, add)
+}
+
+/// Single-line sibling for `code_editor()` fields, preserving their Tab focus
+/// lock while applying the same IME guard as [`singleline`].
+pub(super) fn code_singleline(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    value: &str,
+    add: impl FnOnce(&mut egui::Ui, &mut String, egui::Id) -> egui::Response,
+) -> (egui::Response, Option<String>) {
+    text_field(ui, id, value, true, add)
+}
+
+/// Multiline sibling of [`singleline`] for code-editor script fields. Ordinary
+/// Enter, Tab and arrow keys keep their native TextEdit roles; IME terminal
+/// keys are isolated exactly as in the single-line field.
+pub(super) fn multiline(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    value: &str,
+    add: impl FnOnce(&mut egui::Ui, &mut String, egui::Id) -> egui::Response,
+) -> (egui::Response, Option<String>) {
+    text_field(ui, id, value, true, add)
+}
+
+/// True while `id` holds an active, focused IME composition draft. Used by
+/// deferred editors and save/departure hooks so they never publish mid-composition.
+pub(super) fn composing(ctx: &egui::Context, id: egui::Id) -> bool {
+    let frame = ctx.data(|data| {
+        data.get_temp::<Draft>(id.with("ime_draft"))
+            .map(|draft| draft.frame)
+    });
+    frame.is_some_and(|frame| {
+        ctx.memory(|memory| memory.has_focus(id))
+            && ctx.cumulative_frame_nr().saturating_sub(frame) <= 1
+    })
+}
+
+fn text_field(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    value: &str,
+    lock_tab: bool,
+    add: impl FnOnce(&mut egui::Ui, &mut String, egui::Id) -> egui::Response,
+) -> (egui::Response, Option<String>) {
     let frame = ui.ctx().cumulative_frame_nr();
     let focused = ui.memory(|memory| memory.has_focus(id));
     let draft = ui.data(|data| data.get_temp::<Draft>(id.with("ime_draft")));
     let valid = draft.as_ref().is_some_and(|draft| {
         focused && draft.base == value && frame.saturating_sub(draft.frame) <= 1
     });
-    if draft.is_some() && !valid {
-        discard(ui, id);
-    }
-    let mut text = if valid {
-        draft.expect("validated draft").text
-    } else {
-        value.to_owned()
+    let draft = match draft {
+        Some(draft) if !valid => {
+            if draft.base == value {
+                // Composition was interrupted by focus loss or a skipped frame.
+                // Restore the pre-composition state instead of also discarding
+                // the caret and local undo history with the preedit buffer.
+                restore_state(ui.ctx(), id, Some(draft.restore));
+            } else {
+                discard(ui, id);
+            }
+            None
+        }
+        draft => draft,
+    };
+    let (mut text, restore) = match draft {
+        Some(draft) => (draft.text, Some(draft.restore)),
+        None => (value.to_owned(), None),
     };
     let (state, escape) = ui.input(|i| {
         let events = if focused {
@@ -128,6 +214,11 @@ pub(super) fn singleline(
             }),
         )
     });
+    let restore = if state.active {
+        Some(restore.unwrap_or_else(|| snapshot_state(ui.ctx(), id)))
+    } else {
+        restore
+    };
     if focused && state.guarded {
         // The OS has already received these keys. Do not let the app's edit
         // widget surrender focus, insert a newline or move the preedit cursor.
@@ -157,10 +248,10 @@ pub(super) fn singleline(
             memory.set_focus_lock_filter(
                 id,
                 egui::EventFilter {
+                    tab: lock_tab,
                     horizontal_arrows: true,
                     vertical_arrows: true,
                     escape: true,
-                    ..Default::default()
                 },
             );
             if escape && !state.guarded {
@@ -169,6 +260,7 @@ pub(super) fn singleline(
         });
     }
     if state.active && response.has_focus() {
+        let restore = restore.expect("active composition snapshot");
         ui.data_mut(|data| {
             data.insert_temp(
                 id.with("ime_draft"),
@@ -176,13 +268,14 @@ pub(super) fn singleline(
                     base: value.to_owned(),
                     text,
                     frame,
+                    restore,
                 },
             );
         });
         return (response, None);
     }
     if state.canceled || (state.active && !response.has_focus()) {
-        discard(ui, id);
+        restore_state(ui.ctx(), id, restore);
         ui.ctx().request_repaint();
         return (response, None);
     }
@@ -213,6 +306,16 @@ mod tests {
 
     fn ime(event: ImeEvent) -> Event {
         Event::Ime(event)
+    }
+
+    fn command_key(key: Key) -> Event {
+        Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND | egui::Modifiers::CTRL,
+        }
     }
 
     fn key(key: Key, repeat: bool) -> Event {
@@ -309,14 +412,24 @@ mod tests {
         ctx: egui::Context,
         id: egui::Id,
         value: String,
+        multiline: bool,
     }
 
     impl Field {
         fn new() -> Self {
+            Self::with_mode(false)
+        }
+
+        fn new_multiline() -> Self {
+            Self::with_mode(true)
+        }
+
+        fn with_mode(multiline: bool) -> Self {
             let mut field = Self {
                 ctx: egui::Context::default(),
                 id: egui::Id::new("ime_test_field"),
                 value: "A".into(),
+                multiline,
             };
             field.run(vec![]);
             field
@@ -328,9 +441,14 @@ mod tests {
         }
 
         fn run(&mut self, events: Vec<Event>) -> egui::FullOutput {
+            self.run_with_time(None, events)
+        }
+
+        fn run_with_time(&mut self, time: Option<f64>, events: Vec<Event>) -> egui::FullOutput {
             self.ctx.run(
                 egui::RawInput {
                     focused: true,
+                    time,
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
                         egui::vec2(640., 400.),
@@ -340,10 +458,15 @@ mod tests {
                 },
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        let (_, committed) =
+                        let (_, committed) = if self.multiline {
+                            multiline(ui, self.id, &self.value, |ui, text, id| {
+                                ui.add(egui::TextEdit::multiline(text).id(id))
+                            })
+                        } else {
                             singleline(ui, self.id, &self.value, |ui, text, id| {
                                 ui.add(egui::TextEdit::singleline(text).id(id))
-                            });
+                            })
+                        };
                         if let Some(text) = committed {
                             self.value = text;
                         }
@@ -401,5 +524,138 @@ mod tests {
         }]);
         field.run(vec![key(Key::Escape, false)]);
         assert!(!field.ctx.memory(|memory| memory.has_focus(field.id)));
+    }
+
+    #[test]
+    fn native_multiline_cancel_preserves_middle_caret_and_prior_undo_history() {
+        let mut field = Field::new_multiline();
+        // Insert before "A" so the prior undo point is "A" and the caret stays
+        // in the middle of "BA" when composition starts and is canceled.
+        field.run_with_time(Some(1.0), vec![Event::Text("B".into())]);
+        assert_eq!(field.value, "BA");
+        field.run_with_time(Some(3.0), vec![]);
+        let before = egui::text_edit::TextEditState::load(&field.ctx, field.id)
+            .unwrap()
+            .cursor
+            .char_range()
+            .unwrap();
+        assert!(before.is_empty());
+        assert_eq!(before.primary.index, 1);
+
+        field.run_with_time(
+            Some(3.1),
+            vec![
+                ime(ImeEvent::Enabled),
+                ime(ImeEvent::Preedit("にほん".into())),
+            ],
+        );
+        assert_eq!(field.value, "BA");
+        assert!(composing(&field.ctx, field.id));
+
+        field.run_with_time(
+            Some(3.2),
+            vec![
+                key(Key::Escape, false),
+                ime(ImeEvent::Preedit(String::new())),
+                ime(ImeEvent::Disabled),
+            ],
+        );
+        assert_eq!(field.value, "BA");
+        assert!(!field.value.contains("にほん"));
+        assert!(!composing(&field.ctx, field.id));
+        let restored = egui::text_edit::TextEditState::load(&field.ctx, field.id)
+            .expect("cancellation must restore the field state");
+        let caret = restored
+            .cursor
+            .char_range()
+            .expect("cancellation must restore the caret");
+        assert!(caret.is_empty());
+        assert_eq!(caret.primary.index, 1);
+        assert!(restored.undoer().has_undo(&(caret, field.value.clone())));
+
+        field.run_with_time(Some(3.3), vec![command_key(Key::Z)]);
+        assert_eq!(field.value, "A");
+        assert!(!field.value.contains("にほん"));
+        assert!(field.ctx.memory(|memory| memory.has_focus(field.id)));
+    }
+
+    #[test]
+    fn cancellation_restores_state_without_preedit_in_undo_history() {
+        let mut field = Field::new_multiline();
+        field.run_with_time(Some(1.0), vec![Event::Text("B".into())]);
+        field.run_with_time(Some(3.0), vec![]);
+        field.run_with_time(
+            Some(3.1),
+            vec![
+                ime(ImeEvent::Enabled),
+                ime(ImeEvent::Preedit("にほん".into())),
+            ],
+        );
+        assert_eq!(field.value, "BA");
+        // Let egui's Undoer record the preedit as a settled undo point before
+        // an empty commit cancels the composition.
+        field.run_with_time(Some(5.0), vec![]);
+        field.run_with_time(
+            Some(5.1),
+            vec![
+                ime(ImeEvent::Commit(String::new())),
+                ime(ImeEvent::Disabled),
+            ],
+        );
+        assert_eq!(field.value, "BA");
+        assert!(!composing(&field.ctx, field.id));
+        let restored = egui::text_edit::TextEditState::load(&field.ctx, field.id)
+            .expect("cancellation must restore the field state");
+        let caret = restored
+            .cursor
+            .char_range()
+            .expect("cancellation must restore the caret");
+        assert!(caret.is_empty());
+        assert_eq!(caret.primary.index, 1);
+
+        field.run_with_time(Some(5.2), vec![command_key(Key::Z)]);
+        assert_eq!(field.value, "A");
+        assert!(!field.value.contains("にほん"));
+    }
+
+    #[test]
+    fn native_multiline_ime_commit_enter_does_not_apply_or_insert_newline_and_cancel_keeps_focus() {
+        let mut field = Field::new_multiline();
+        field.run(vec![
+            ime(ImeEvent::Enabled),
+            ime(ImeEvent::Preedit("にほん".into())),
+        ]);
+        assert_eq!(field.value, "A");
+        assert!(composing(&field.ctx, field.id));
+        field.run(vec![
+            key(Key::Escape, false),
+            ime(ImeEvent::Preedit(String::new())),
+            ime(ImeEvent::Disabled),
+        ]);
+        assert_eq!(field.value, "A");
+        assert!(field.ctx.memory(|memory| memory.has_focus(field.id)));
+        assert!(!composing(&field.ctx, field.id));
+
+        field.run(vec![
+            ime(ImeEvent::Enabled),
+            ime(ImeEvent::Preedit("へんかん".into())),
+        ]);
+        assert!(composing(&field.ctx, field.id));
+        field.run(vec![key(Key::Enter, false)]);
+        assert_eq!(field.value, "A");
+        assert!(composing(&field.ctx, field.id));
+        field.run(vec![
+            ime(ImeEvent::Commit("日本".into())),
+            ime(ImeEvent::Disabled),
+            key(Key::Enter, false),
+        ]);
+        assert_eq!(field.value, "A日本");
+        assert!(!field.value.contains('\n'));
+        assert!(field.ctx.memory(|memory| memory.has_focus(field.id)));
+        assert!(!composing(&field.ctx, field.id));
+
+        field.run(vec![key(Key::Enter, false)]);
+        assert_eq!(field.value, "A日本\n");
+        assert!(field.ctx.memory(|memory| memory.has_focus(field.id)));
     }
 }

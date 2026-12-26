@@ -30,6 +30,7 @@ pub fn script_editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) {
     ui.label(RichText::new("スクリプト").strong());
     ui.label(theme::small(HELP));
     let key = egui::Id::new(("script_buffer", id));
+    let field_id = key.with("field");
     let (mut buffer, mut base): (String, String) = ui
         .data_mut(|d| d.get_temp::<(String, String)>(key))
         .unwrap_or_else(|| (node.script.clone(), node.script.clone()));
@@ -38,17 +39,24 @@ pub fn script_editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) {
         buffer = node.script.clone();
         base = node.script.clone();
     }
-    let response = ui.add(
-        egui::TextEdit::multiline(&mut buffer)
-            .code_editor()
-            // One extra scalar lets an overlong ASCII paste stay visibly invalid, rather
-            // than silently becoming an executable prefix. UTF-8 bytes are checked below.
-            .char_limit(script::MAX_SCRIPT_BYTES + 1)
-            .desired_rows(12)
-            .desired_width(f32::INFINITY)
-            .hint_text("例: a * 2"),
-    );
-    let mut apply = response.lost_focus();
+    let (response, committed) = crate::app::ime_multiline(ui, field_id, &buffer, |ui, text, id| {
+        ui.add(
+            egui::TextEdit::multiline(text)
+                .id(id)
+                .code_editor()
+                // One extra scalar lets an overlong ASCII paste stay visibly invalid, rather
+                // than silently becoming an executable prefix. UTF-8 bytes are checked below.
+                .char_limit(script::MAX_SCRIPT_BYTES + 1)
+                .desired_rows(12)
+                .desired_width(f32::INFINITY)
+                .hint_text("例: a * 2"),
+        )
+    });
+    if let Some(text) = committed {
+        buffer = text;
+    }
+    let composing = crate::app::ime_composing(ui.ctx(), field_id);
+    let mut apply = response.lost_focus() && !composing;
     ui.horizontal(|ui| {
         if ui
             .button("適用")
@@ -81,7 +89,7 @@ pub fn script_editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) {
             theme::error(),
             "長すぎるため適用していません。以前のスクリプトを保持しています。",
         );
-    } else if apply && buffer != node.script {
+    } else if apply && !composing && buffer != node.script {
         node.script = buffer.clone();
         base = buffer.clone();
     }
@@ -159,36 +167,51 @@ pub fn expression_editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId, revis
     });
     let key = egui::Id::new(("expression_draft", id));
     let field_id = key.with("field");
-    let mut buffer = ui
-        .data(|d| d.get_temp::<(u64, String, String)>(key))
+    let saved = ui.data(|d| d.get_temp::<(u64, String, String)>(key));
+    let saved_is_current = saved.as_ref().is_some_and(|(saved_revision, base, _)| {
+        *saved_revision == revision && base == &node.script
+    });
+    if saved.is_some() && !saved_is_current {
+        crate::app::ime_discard(ui, field_id);
+    }
+    let mut buffer = saved
         .filter(|(saved_revision, base, _)| *saved_revision == revision && base == &node.script)
         .map(|(_, _, draft)| draft)
         .unwrap_or_else(|| node.script.clone());
-    // egui clears focus at the beginning of a frame containing Escape.
+    // egui clears focus at the beginning of a frame containing Escape; the IME
+    // field guard reserves it here and releases only an ordinary Escape.
     let (focused, previously_focused) = ui.memory(|memory| {
         (
             memory.has_focus(field_id),
             memory.had_focus_last_frame(field_id),
         )
     });
+    let (_response, committed) =
+        crate::app::ime_singleline(ui, field_id, &buffer, |ui, text, id| {
+            ui.add(
+                egui::TextEdit::singleline(text)
+                    .id(id)
+                    .code_editor()
+                    .desired_width(ui.available_width())
+                    // Keep an extra scalar so a paste cannot become a valid truncated prefix.
+                    .char_limit(expr::MAX_EXPR_LEN + 1)
+                    .hint_text(expr::DEFAULT_EXPRESSION),
+            )
+        });
+    if let Some(text) = committed {
+        buffer = text;
+    }
+    // Read keys after the field guard so IME terminal Enter/Escape were removed.
     let (enter, escape) = ui.input(|input| {
         (
             input.key_pressed(egui::Key::Enter),
             input.key_pressed(egui::Key::Escape),
         )
     });
-    ui.add(
-        egui::TextEdit::singleline(&mut buffer)
-            .id(field_id)
-            .code_editor()
-            .desired_width(ui.available_width())
-            // Keep an extra scalar so a paste cannot become a valid truncated prefix.
-            .char_limit(expr::MAX_EXPR_LEN + 1)
-            .hint_text(expr::DEFAULT_EXPRESSION),
-    );
+    let composing = crate::app::ime_composing(ui.ctx(), field_id);
     let mut parsed = expr::parse(&buffer);
     let dirty = buffer != node.script;
-    let mut apply = focused && enter;
+    let mut apply = focused && enter && !composing;
     let mut cancel = (focused || previously_focused) && escape;
     ui.horizontal_wrapped(|ui| {
         if ui
@@ -210,7 +233,7 @@ pub fn expression_editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId, revis
         buffer.clone_from(&node.script);
         parsed = expr::parse(&buffer);
         ui.memory_mut(|memory| memory.surrender_focus(field_id));
-    } else if apply && dirty && parsed.is_ok() {
+    } else if apply && !composing && dirty && parsed.is_ok() {
         node.script.clone_from(&buffer);
         ui.memory_mut(|memory| memory.surrender_focus(field_id));
     }
@@ -256,6 +279,7 @@ fn implicit_formula_editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) {
          clamp(x,lo,hi)・lerp(a,b,t)・smoothstep(x,lo,hi) で形状の変化を制御できます。",
     ));
     let key = egui::Id::new(("expression_buffer", id));
+    let field_id = key.with("field");
     let (mut buffer, mut base): (String, String) = ui
         .data_mut(|d| d.get_temp::<(String, String)>(key))
         .unwrap_or_else(|| (node.script.clone(), node.script.clone()));
@@ -265,29 +289,39 @@ fn implicit_formula_editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) {
     }
     let mut apply = false;
     ui.horizontal(|ui| {
-        let response = ui.add(
-            egui::TextEdit::singleline(&mut buffer)
-                .code_editor()
-                .desired_width(220.)
-                // Keep one over-limit character so a long paste cannot become
-                // a different, silently applied, syntactically valid formula.
-                .char_limit(nodes::expr::MAX_EXPR_LEN + 1)
-                .hint_text(if node.kind == nodes::model::NodeKind::ImplicitFormula {
-                    nodes::implicit::DEFAULT_FORMULA
-                } else {
-                    nodes::expr::DEFAULT_EXPRESSION
-                }),
-        );
-        apply = response.lost_focus();
+        let (response, committed) =
+            crate::app::ime_singleline(ui, field_id, &buffer, |ui, text, id| {
+                ui.add(
+                    egui::TextEdit::singleline(text)
+                        .id(id)
+                        .code_editor()
+                        .desired_width(220.)
+                        // Keep one over-limit character so a long paste cannot become
+                        // a different, silently applied, syntactically valid formula.
+                        .char_limit(nodes::expr::MAX_EXPR_LEN + 1)
+                        .hint_text(if node.kind == nodes::model::NodeKind::ImplicitFormula {
+                            nodes::implicit::DEFAULT_FORMULA
+                        } else {
+                            nodes::expr::DEFAULT_EXPRESSION
+                        }),
+                )
+            });
+        if let Some(text) = committed {
+            buffer = text;
+        }
+        let composing = crate::app::ime_composing(ui.ctx(), field_id);
+        apply = response.lost_focus() && !composing;
         if ui.button("適用").clicked() {
             apply = true;
         }
     });
+    let composing = crate::app::ime_composing(ui.ctx(), field_id);
+    let parsed = nodes::expr::parse(&buffer);
     let oversized = buffer.chars().count() > nodes::expr::MAX_EXPR_LEN;
-    if let Err(e) = nodes::expr::parse(&buffer) {
+    if let Err(e) = &parsed {
         ui.label(RichText::new(e).size(11.).color(theme::ERROR));
     }
-    if apply && !oversized && buffer != node.script {
+    if apply && !composing && !oversized && parsed.is_ok() && buffer != node.script {
         node.script = buffer.clone();
         base = buffer.clone();
     }
@@ -758,5 +792,378 @@ mod formula_overflow_tests {
         assert!(painted(&draft, "使用変数: なし").is_some());
         edit.click("適用");
         assert_eq!(edit.applied(), "1 / 0");
+    }
+
+    #[test]
+    fn expression_ime_cancel_only_cancels_composition_and_keeps_draft_and_focus() {
+        let mut edit = Formula::new(NodeKind::Expression);
+        let field = egui::Id::new(("expression_draft", edit.id)).with("field");
+        edit.click(OLD);
+        edit.paste_into_focused("z + w");
+        assert_eq!(edit.applied(), OLD);
+        edit.frame(vec![
+            Event::Ime(egui::ImeEvent::Enabled),
+            Event::Ime(egui::ImeEvent::Preedit("にほん".into())),
+        ]);
+        assert_eq!(edit.applied(), OLD);
+        edit.frame(vec![
+            key(Key::Escape, Modifiers::NONE),
+            Event::Ime(egui::ImeEvent::Preedit(String::new())),
+            Event::Ime(egui::ImeEvent::Disabled),
+        ]);
+        assert_eq!(
+            edit.applied(),
+            OLD,
+            "IME cancel must not cancel the committed draft"
+        );
+        assert!(edit.ctx.memory(|memory| memory.has_focus(field)));
+        let draft = edit.frame(vec![]);
+        assert!(painted(&draft, "使用変数: z, w").is_some());
+        assert!(painted(&draft, "未確定（").is_some());
+
+        // Ordinary Escape still cancels the whole draft and leaves the field.
+        edit.frame(vec![key(Key::Escape, Modifiers::NONE)]);
+        assert_eq!(edit.applied(), OLD);
+        assert!(!edit.ctx.memory(|memory| memory.has_focus(field)));
+        let restored = edit.frame(vec![]);
+        assert!(painted(&restored, "使用変数: x").is_some());
+        assert!(painted(&restored, "確定済み").is_some());
+    }
+
+    #[test]
+    fn expression_ime_commit_and_conversion_enter_do_not_commit_or_defocus() {
+        let mut edit = Formula::new(NodeKind::Expression);
+        let field = egui::Id::new(("expression_draft", edit.id)).with("field");
+        edit.click(OLD);
+        edit.frame(vec![key(Key::A, Modifiers::COMMAND | Modifiers::CTRL)]);
+        edit.frame(vec![
+            Event::Ime(egui::ImeEvent::Enabled),
+            Event::Ime(egui::ImeEvent::Preedit("へんかん".into())),
+        ]);
+        assert_eq!(edit.applied(), OLD);
+        let during = edit.frame(vec![key(Key::Enter, Modifiers::NONE)]);
+        assert_eq!(
+            edit.applied(),
+            OLD,
+            "conversion Enter must not commit the node"
+        );
+        assert!(edit.ctx.memory(|memory| memory.has_focus(field)));
+        assert!(
+            painted(&during, "未確定（").is_none(),
+            "preedit is not a committed draft"
+        );
+
+        // The commit frame can still carry the OS conversion Enter.
+        let committed = edit.frame(vec![
+            Event::Ime(egui::ImeEvent::Commit("y + 1".into())),
+            Event::Ime(egui::ImeEvent::Disabled),
+            key(Key::Enter, Modifiers::NONE),
+        ]);
+        assert_eq!(
+            edit.applied(),
+            OLD,
+            "IME commit must not commit the graph node"
+        );
+        assert!(edit.ctx.memory(|memory| memory.has_focus(field)));
+        assert!(painted(&committed, "使用変数: y").is_some());
+        assert!(painted(&committed, "未確定（").is_some());
+
+        // The next ordinary Enter confirms the valid committed draft.
+        edit.frame(vec![key(Key::Enter, Modifiers::NONE)]);
+        assert_eq!(edit.applied(), "y + 1");
+        assert!(!edit.ctx.memory(|memory| memory.has_focus(field)));
+    }
+
+    #[test]
+    fn implicit_formula_ime_cancel_and_commit_keep_preedit_out_of_graph() {
+        let mut edit = Formula::new(NodeKind::ImplicitFormula);
+        let field = egui::Id::new(("expression_buffer", edit.id)).with("field");
+        edit.click(OLD);
+        edit.frame(vec![
+            Event::Ime(egui::ImeEvent::Enabled),
+            Event::Ime(egui::ImeEvent::Preedit("にほん".into())),
+        ]);
+        assert_eq!(edit.applied(), OLD);
+        edit.frame(vec![
+            key(Key::Escape, Modifiers::NONE),
+            Event::Ime(egui::ImeEvent::Preedit(String::new())),
+            Event::Ime(egui::ImeEvent::Disabled),
+        ]);
+        assert_eq!(edit.applied(), OLD);
+        assert!(edit.ctx.memory(|memory| memory.has_focus(field)));
+        let restored = edit.frame(vec![]);
+        assert!(painted(&restored, OLD).is_some());
+
+        // IME Enter confirms only the composition, never the graph node.
+        edit.frame(vec![key(Key::A, Modifiers::COMMAND | Modifiers::CTRL)]);
+        edit.frame(vec![
+            Event::Ime(egui::ImeEvent::Enabled),
+            Event::Ime(egui::ImeEvent::Preedit("へんかん".into())),
+        ]);
+        edit.frame(vec![key(Key::Enter, Modifiers::NONE)]);
+        assert_eq!(edit.applied(), OLD);
+        assert!(edit.ctx.memory(|memory| memory.has_focus(field)));
+        edit.frame(vec![
+            Event::Ime(egui::ImeEvent::Commit("y + 1".into())),
+            Event::Ime(egui::ImeEvent::Disabled),
+        ]);
+        assert_eq!(
+            edit.applied(),
+            OLD,
+            "commit text is still an unapplied draft"
+        );
+        assert!(edit.ctx.memory(|memory| memory.has_focus(field)));
+
+        // Ordinary Enter (single-line blur) applies the valid committed draft.
+        edit.frame(vec![key(Key::Enter, Modifiers::NONE)]);
+        assert_eq!(edit.applied(), "y + 1");
+        assert!(!edit.applied().contains('\n'));
+    }
+
+    #[test]
+    fn implicit_formula_does_not_apply_an_invalid_draft_on_enter_blur_or_button() {
+        let mut edit = Formula::new(NodeKind::ImplicitFormula);
+        edit.click(OLD);
+        edit.frame(vec![
+            key(Key::A, Modifiers::COMMAND | Modifiers::CTRL),
+            Event::Paste("x +".into()),
+        ]);
+        assert_eq!(edit.applied(), OLD);
+        edit.frame(vec![key(Key::Enter, Modifiers::NONE)]);
+        assert_eq!(edit.applied(), OLD, "Enter must validate before applying");
+
+        edit.click("x +");
+        edit.click("適用");
+        assert_eq!(edit.applied(), OLD, "button must validate before applying");
+
+        edit.click("x +");
+        edit.ctx
+            .memory_mut(|memory| memory.request_focus(egui::Id::new("elsewhere")));
+        edit.frame(vec![]);
+        assert_eq!(edit.applied(), OLD, "blur must validate before applying");
+    }
+}
+
+#[cfg(test)]
+mod script_editor_ime_tests {
+    use super::*;
+    use egui::{
+        Event, FullOutput, ImeEvent, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, vec2,
+    };
+    use nodes::model::NodeKind;
+
+    const ORIGINAL: &str = "a * 2";
+
+    struct ScriptEditor {
+        ctx: egui::Context,
+        graph: Graph,
+        id: NodeId,
+    }
+
+    impl ScriptEditor {
+        fn new() -> Self {
+            let mut graph = Graph::default();
+            let id = graph.add(NodeKind::Script, [0., 0.]).unwrap();
+            graph.node_mut(id).unwrap().script = ORIGINAL.into();
+            Self {
+                ctx: egui::Context::default(),
+                graph,
+                id,
+            }
+        }
+
+        fn field_id(&self) -> egui::Id {
+            egui::Id::new(("script_buffer", self.id)).with("field")
+        }
+
+        fn frame(&mut self, events: Vec<Event>) -> FullOutput {
+            self.ctx.run(
+                RawInput {
+                    focused: true,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(700., 520.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let _ = ui.button("別のボタン");
+                        script_editor(ui, &mut self.graph, self.id);
+                    });
+                },
+            )
+        }
+
+        fn focus(&mut self) {
+            self.frame(vec![]);
+            let field = self.field_id();
+            self.ctx.memory_mut(|memory| memory.request_focus(field));
+            self.frame(vec![]);
+            assert_eq!(self.ctx.memory(|memory| memory.focused()), Some(field));
+        }
+
+        fn click(&mut self, at: Pos2) {
+            self.frame(vec![Event::PointerMoved(at)]);
+            for pressed in [true, false] {
+                self.frame(vec![Event::PointerButton {
+                    pos: at,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                }]);
+            }
+        }
+
+        fn text(&self) -> &str {
+            &self.graph.node(self.id).unwrap().script
+        }
+    }
+
+    fn key(key: Key, modifiers: Modifiers) -> Event {
+        Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    fn ime(event: ImeEvent) -> Event {
+        Event::Ime(event)
+    }
+
+    fn painted(frame: &FullOutput, caption: &str) -> Option<Pos2> {
+        fn visit(shape: &egui::Shape, clip: Rect, caption: &str) -> Option<Pos2> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text().contains(caption) => {
+                    let pos = t.visual_bounding_rect().center();
+                    clip.contains(pos).then_some(pos)
+                }
+                egui::Shape::Vec(children) => children.iter().find_map(|s| visit(s, clip, caption)),
+                _ => None,
+            }
+        }
+        frame
+            .shapes
+            .iter()
+            .find_map(|s| visit(&s.shape, s.clip_rect, caption))
+    }
+
+    #[test]
+    fn ime_cancel_discards_preedit_and_keeps_committed_draft_and_focus() {
+        let mut edit = ScriptEditor::new();
+        edit.focus();
+        let draft = edit.frame(vec![
+            key(Key::A, Modifiers::COMMAND | Modifiers::CTRL),
+            Event::Paste("a = 1".into()),
+        ]);
+        assert_eq!(edit.text(), ORIGINAL);
+        assert!(painted(&draft, "（未適用）").is_some());
+
+        edit.frame(vec![
+            ime(ImeEvent::Enabled),
+            ime(ImeEvent::Preedit("にほん".into())),
+        ]);
+        assert_eq!(edit.text(), ORIGINAL);
+        edit.frame(vec![
+            key(Key::Escape, Modifiers::NONE),
+            ime(ImeEvent::Preedit(String::new())),
+            ime(ImeEvent::Disabled),
+        ]);
+        assert_eq!(edit.text(), ORIGINAL, "IME cancel must not apply the draft");
+        assert_eq!(
+            edit.ctx.memory(|memory| memory.focused()),
+            Some(edit.field_id())
+        );
+        let restored = edit.frame(vec![]);
+        assert!(painted(&restored, "a = 1").is_some());
+        assert!(painted(&restored, "にほん").is_none());
+        assert!(painted(&restored, "（未適用）").is_some());
+
+        let outside = painted(&restored, "別のボタン").unwrap();
+        edit.click(outside);
+        assert_eq!(edit.text(), "a = 1");
+    }
+
+    #[test]
+    fn ime_commit_and_enter_do_not_insert_newline_or_apply_before_blur() {
+        let mut edit = ScriptEditor::new();
+        edit.focus();
+        edit.frame(vec![key(Key::A, Modifiers::COMMAND | Modifiers::CTRL)]);
+        edit.frame(vec![
+            ime(ImeEvent::Enabled),
+            ime(ImeEvent::Preedit("へんかん".into())),
+        ]);
+        assert_eq!(edit.text(), ORIGINAL);
+        let composing = edit.frame(vec![key(Key::Enter, Modifiers::NONE)]);
+        assert_eq!(edit.text(), ORIGINAL, "conversion Enter must not apply");
+        assert_eq!(
+            edit.ctx.memory(|memory| memory.focused()),
+            Some(edit.field_id())
+        );
+        assert!(painted(&composing, "（未適用）").is_none());
+
+        let committed = edit.frame(vec![
+            ime(ImeEvent::Commit("日本".into())),
+            ime(ImeEvent::Disabled),
+            key(Key::Enter, Modifiers::NONE),
+        ]);
+        assert_eq!(
+            edit.text(),
+            ORIGINAL,
+            "committed text is still an unapplied draft"
+        );
+        assert_eq!(
+            edit.ctx.memory(|memory| memory.focused()),
+            Some(edit.field_id())
+        );
+        assert!(painted(&committed, "日本").is_some());
+        assert!(painted(&committed, "（未適用）").is_some());
+
+        let outside = painted(&committed, "別のボタン").unwrap();
+        edit.click(outside);
+        assert_eq!(edit.text(), "日本", "IME Enter must not insert a newline");
+    }
+
+    #[test]
+    fn ordinary_tab_still_inserts_a_tab_and_does_not_blur() {
+        let mut edit = ScriptEditor::new();
+        edit.focus();
+        edit.frame(vec![
+            key(Key::A, Modifiers::COMMAND | Modifiers::CTRL),
+            Event::Paste("a = 1".into()),
+        ]);
+        assert_eq!(edit.text(), ORIGINAL);
+        let tabbed = edit.frame(vec![key(Key::Tab, Modifiers::NONE)]);
+        assert_eq!(edit.text(), ORIGINAL);
+        assert_eq!(
+            edit.ctx.memory(|memory| memory.focused()),
+            Some(edit.field_id())
+        );
+        assert!(painted(&tabbed, "（未適用）").is_some());
+        let outside = painted(&tabbed, "別のボタン").unwrap();
+        edit.click(outside);
+        assert_eq!(edit.text(), "a = 1\t");
+    }
+
+    #[test]
+    fn ordinary_ascii_enter_still_inserts_a_newline_and_blur_applies() {
+        let mut edit = ScriptEditor::new();
+        edit.focus();
+        edit.frame(vec![
+            key(Key::A, Modifiers::COMMAND | Modifiers::CTRL),
+            Event::Paste("a = 1".into()),
+        ]);
+        assert_eq!(edit.text(), ORIGINAL);
+        let newline = edit.frame(vec![key(Key::Enter, Modifiers::NONE)]);
+        assert_eq!(edit.text(), ORIGINAL);
+        assert_eq!(
+            edit.ctx.memory(|memory| memory.focused()),
+            Some(edit.field_id())
+        );
+        assert!(painted(&newline, "（未適用）").is_some());
+        let outside = painted(&newline, "別のボタン").unwrap();
+        edit.click(outside);
+        assert_eq!(edit.text(), "a = 1\n");
     }
 }
