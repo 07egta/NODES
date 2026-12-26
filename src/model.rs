@@ -1264,6 +1264,10 @@ pub enum NodeKind {
     TextFormatList,
     // 2D offset of planar curves with arcs, multiple offsets; appended.
     CurveOffset2d,
+    CurveFormBlend,
+    CurveFormDeviation,
+    SurfaceFormMove,
+    SurfaceFormMatch,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -2299,6 +2303,10 @@ impl NodeKind {
             Self::TextTrim,
             Self::TextFormatList,
             Self::CurveOffset2d,
+            Self::CurveFormBlend,
+            Self::CurveFormDeviation,
+            Self::SurfaceFormMove,
+            Self::SurfaceFormMatch,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
