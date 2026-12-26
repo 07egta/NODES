@@ -1,14 +1,14 @@
 //! The Japanese STL / 3MF / OBJ export dialog. Logic lives in `nodes::stl_export`.
 
-use crate::file_picker::{ExportOverwriteSnapshot, FileTask, export_destination_snapshot};
+use crate::file_picker::{FileTask, export_destination_snapshot};
 use crate::theme;
 use eframe::egui::{self, Align2, Color32, RichText};
 use nodes::model::{Mesh, NodeId, Tree};
 use nodes::stl_export::{
-    BodyStats, Check, ExportOptions, Level, OutputFormat, RepairReport, StoredSettings,
-    WriteFailure, WriteSummary, check_bodies, config_path, default_file_name, detect_slicer,
-    gather_meshes, launch_slicer, load_stored, numbered_path, prepare_bodies, repair_meshes,
-    save_stored, write_bodies_colored,
+    BodyStats, Check, DestinationState, ExportOptions, Level, OutputFormat, RepairReport,
+    StoredSettings, WriteFailure, WriteSummary, check_bodies, config_path, default_file_name,
+    detect_slicer, gather_meshes, launch_slicer, load_stored, numbered_path, prepare_bodies,
+    repair_meshes, save_stored, write_bodies_colored_checked,
 };
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -67,9 +67,15 @@ struct ExportKey {
 struct SplitOverwrite {
     key: ExportKey,
     base: PathBuf,
+    baseline: Vec<(PathBuf, DestinationState)>,
     existing: Vec<PathBuf>,
-    stamps: Vec<ExportOverwriteSnapshot>,
     destinations_changed: bool,
+}
+
+#[cfg(test)]
+enum BeforeCheckedWriteHook {
+    Create(PathBuf, &'static str),
+    Replace(PathBuf, &'static str),
 }
 
 #[derive(Clone, Debug)]
@@ -106,9 +112,12 @@ pub struct StlExportUi {
     settings_loaded: bool,
     project_destination: Option<PathBuf>,
     last_files: Vec<PathBuf>,
+    last_export_stamps: std::collections::HashMap<PathBuf, DestinationState>,
     status: Option<(String, bool)>,
     notice: Option<(String, bool)>,
     output_stl_success: bool,
+    #[cfg(test)]
+    before_checked_write: Option<BeforeCheckedWriteHook>,
 }
 
 impl Default for StlExportUi {
@@ -132,9 +141,12 @@ impl StlExportUi {
             settings_loaded: false,
             project_destination: None,
             last_files: Vec::new(),
+            last_export_stamps: std::collections::HashMap::new(),
             status: None,
             notice: None,
             output_stl_success: false,
+            #[cfg(test)]
+            before_checked_write: None,
         }
     }
 
@@ -349,20 +361,51 @@ impl StlExportUi {
         self.cancel_picker();
         self.project_destination = None;
         self.last_files.clear();
+        self.last_export_stamps.clear();
         self.status = None;
         self.notice = None;
         self.output_stl_success = false;
     }
 
-    pub fn finish_picker(&mut self, sources: &StlSources, base: &Path) {
+    /// Completes a geometry export picker choice using the picker's approved
+    /// `(path, DestinationState)` baseline, including `Missing` targets.
+    pub fn finish_picker(
+        &mut self,
+        sources: &StlSources,
+        base: &Path,
+        approved_export: Option<(PathBuf, DestinationState)>,
+    ) {
         let pending = self.pending_export.take();
+        let Some((approved_path, approved_state)) =
+            approved_export.filter(|(path, _)| path.as_path() == base)
+        else {
+            self.say(
+                "書き出し先の確認内容が一致しません。もう一度確認してください。",
+                true,
+            );
+            return;
+        };
         if let (Some(pending), Ok(current)) = (pending, self.export_key(sources))
             && pending == current
         {
-            self.review_split_destination(sources, base, pending, false);
+            self.review_split_destination(
+                sources,
+                base,
+                pending,
+                false,
+                Some((approved_path, approved_state)),
+            );
         } else {
             self.changed_export_notice();
         }
+    }
+
+    #[cfg(test)]
+    fn finish_picker_for_test(&mut self, sources: &StlSources, base: &Path) {
+        let state = export_destination_snapshot(base)
+            .unwrap()
+            .unwrap_or(DestinationState::Missing);
+        self.finish_picker(sources, base, Some((base.to_path_buf(), state)));
     }
 
     fn changed_export_notice(&mut self) {
@@ -372,34 +415,34 @@ impl StlExportUi {
         );
     }
 
-    fn existing_split_destinations(
+    fn destination_baseline(
         &self,
         sources: &StlSources,
         base: &Path,
-        include_single_base: bool,
-    ) -> Result<Vec<(PathBuf, ExportOverwriteSnapshot)>, String> {
-        let mut existing = Vec::new();
-        if !self.options.split_bodies {
-            // Ordinary picker approval covers this exact base. Quick export
-            // bypasses the picker and must check even a single-file destination.
-            if include_single_base && let Some(stamp) = export_destination_snapshot(base)? {
-                existing.push((base.to_path_buf(), stamp));
+        approved_export: Option<&(PathBuf, DestinationState)>,
+    ) -> Result<Vec<(PathBuf, DestinationState)>, String> {
+        let targets = if self.options.split_bodies {
+            let (bodies, _) = self.prepared(sources)?;
+            if bodies.len() > 1 {
+                (1..=bodies.len())
+                    .map(|index| numbered_path(base, index, bodies.len()))
+                    .collect()
+            } else {
+                vec![base.to_path_buf()]
             }
-            return Ok(existing);
-        }
-        let (bodies, _) = self.prepared(sources)?;
-        if bodies.len() <= 1 && !include_single_base {
-            // The ordinary picker already owns overwrite confirmation for this
-            // exact unnumbered base. Quick export bypasses that picker.
-            return Ok(existing);
-        }
-        for index in 1..=bodies.len() {
-            let target = numbered_path(base, index, bodies.len());
-            if let Some(stamp) = export_destination_snapshot(&target)? {
-                existing.push((target, stamp));
-            }
-        }
-        Ok(existing)
+        } else {
+            vec![base.to_path_buf()]
+        };
+        targets
+            .into_iter()
+            .map(|target| {
+                let state = match approved_export {
+                    Some((path, state)) if path.as_path() == target.as_path() => state.clone(),
+                    _ => export_destination_snapshot(&target)?.unwrap_or(DestinationState::Missing),
+                };
+                Ok((target, state))
+            })
+            .collect()
     }
 
     fn review_split_destination(
@@ -408,33 +451,34 @@ impl StlExportUi {
         base: &Path,
         key: ExportKey,
         quick: bool,
+        approved_export: Option<(PathBuf, DestinationState)>,
     ) {
-        let existing = match self.existing_split_destinations(sources, base, quick) {
-            Ok(existing) => existing,
+        let baseline = match self.destination_baseline(sources, base, approved_export.as_ref()) {
+            Ok(baseline) => baseline,
             Err(error) => {
                 self.say(error, true);
                 return;
             }
         };
-        let (existing, stamps): (Vec<_>, Vec<_>) = existing.into_iter().unzip();
+        let reviewed = overwrite_review_snapshots(&baseline, quick);
+        let (existing, stamps): (Vec<_>, Vec<_>) = reviewed.into_iter().unzip();
         let previously_written = if quick && !existing.is_empty() {
-            let last_files: std::collections::HashSet<_> =
-                self.last_files.iter().map(PathBuf::as_path).collect();
             existing
                 .iter()
-                .all(|path| last_files.contains(path.as_path()))
+                .zip(&stamps)
+                .all(|(path, current)| self.last_export_stamps.get(path) == Some(current))
         } else {
             false
         };
         if existing.is_empty() || previously_written {
-            self.export_to(sources, base);
+            self.export_to(sources, base, &baseline);
         } else {
             self.open = true;
             self.split_overwrite = Some(SplitOverwrite {
                 key,
                 base: base.to_owned(),
+                baseline,
                 existing,
-                stamps,
                 destinations_changed: false,
             });
         }
@@ -448,15 +492,18 @@ impl StlExportUi {
             self.changed_export_notice();
             return;
         }
-        match self.existing_split_destinations(sources, &review.base, true) {
-            Ok(snapshots) => {
-                let (existing, stamps): (Vec<_>, Vec<_>) = snapshots.into_iter().unzip();
-                if (existing == review.existing && stamps == review.stamps) || existing.is_empty() {
-                    self.export_to(sources, &review.base);
+        match self.destination_baseline(sources, &review.base, None) {
+            Ok(baseline) => {
+                let existing: Vec<_> = overwrite_review_snapshots(&baseline, true)
+                    .into_iter()
+                    .map(|(path, _)| path)
+                    .collect();
+                if baseline == review.baseline || existing.is_empty() {
+                    self.export_to(sources, &review.base, &baseline);
                 } else {
                     self.split_overwrite = Some(SplitOverwrite {
+                        baseline,
                         existing,
-                        stamps,
                         destinations_changed: true,
                         ..review
                     });
@@ -467,10 +514,30 @@ impl StlExportUi {
         }
     }
 
+    fn observe_exported_files(&mut self, files: Vec<PathBuf>) {
+        // Metadata is read after writing; an unavailable observation never
+        // turns a path into a known overwrite target for quick re-export.
+        self.last_export_stamps = files
+            .iter()
+            .filter_map(|path| {
+                export_destination_snapshot(path)
+                    .ok()
+                    .flatten()
+                    .map(|stamp| (path.clone(), stamp))
+            })
+            .collect();
+        self.last_files = files;
+    }
+
     /// Writes to `base` (the chosen name; split bodies get numbered suffixes).
-    fn export_to(&mut self, sources: &StlSources, base: &Path) {
+    fn export_to(
+        &mut self,
+        sources: &StlSources,
+        base: &Path,
+        baseline: &[(PathBuf, DestinationState)],
+    ) {
         self.output_stl_success = false;
-        match self.write(sources, base) {
+        match self.write(sources, base, baseline) {
             Ok(summary) => {
                 self.output_stl_success = self.mode == SourceMode::Output
                     && !sources.output_follows_selection
@@ -492,13 +559,13 @@ impl StlExportUi {
                         summary.files.len()
                     ),
                 };
-                self.last_files = summary.files;
+                self.observe_exported_files(summary.files);
                 self.say(text, false);
             }
             Err(error) => {
                 let message = error.to_string();
                 if !error.completed.files.is_empty() {
-                    self.last_files = error.completed.files;
+                    self.observe_exported_files(error.completed.files);
                     self.remember_destination(base);
                 }
                 self.say(message, true);
@@ -513,15 +580,33 @@ impl StlExportUi {
         self.persist();
     }
 
-    fn write(&mut self, sources: &StlSources, base: &Path) -> Result<WriteSummary, WriteFailure> {
+    fn write(
+        &mut self,
+        sources: &StlSources,
+        base: &Path,
+        baseline: &[(PathBuf, DestinationState)],
+    ) -> Result<WriteSummary, WriteFailure> {
         self.options.validate()?;
         let (bodies, _) = self.prepared(sources)?;
-        let summary = write_bodies_colored(
+        #[cfg(test)]
+        if let Some(hook) = self.before_checked_write.take() {
+            match hook {
+                BeforeCheckedWriteHook::Create(path, contents) => {
+                    std::fs::write(path, contents.as_bytes()).unwrap();
+                }
+                BeforeCheckedWriteHook::Replace(path, contents) => {
+                    std::fs::remove_file(&path).unwrap();
+                    std::fs::write(&path, contents.as_bytes()).unwrap();
+                }
+            }
+        }
+        let summary = write_bodies_colored_checked(
             self.options.format,
             base,
             &bodies,
             self.options.split_bodies,
             self.options.color_bodies,
+            baseline,
         )?;
         self.remember_destination(base);
         Ok(summary)
@@ -539,7 +624,7 @@ impl StlExportUi {
         match reusable {
             Some(base) => {
                 match self.export_key(sources) {
-                    Ok(key) => self.review_split_destination(sources, &base, key, true),
+                    Ok(key) => self.review_split_destination(sources, &base, key, true, None),
                     Err(error) => self.say(error, true),
                 }
                 None
@@ -586,6 +671,22 @@ pub fn quick_export_pressed(ctx: &egui::Context) -> bool {
             egui::Key::E,
         )
     })
+}
+
+fn overwrite_review_snapshots(
+    baseline: &[(PathBuf, DestinationState)],
+    include_single_base: bool,
+) -> Vec<(PathBuf, DestinationState)> {
+    if baseline.len() == 1 && !include_single_base {
+        // Ordinary picker approval covers this exact base. Quick export
+        // bypasses the picker and must check even a single-file destination.
+        return Vec::new();
+    }
+    baseline
+        .iter()
+        .filter(|(_, state)| *state != DestinationState::Missing)
+        .cloned()
+        .collect()
 }
 
 fn display_name(path: &Path) -> String {
@@ -1173,19 +1274,19 @@ mod tests {
 
         assert!(dialog.pick_request(&first).is_some());
         dialog.options.scale = 2.0;
-        dialog.finish_picker(&first, &path);
+        dialog.finish_picker_for_test(&first, &path);
         assert!(!path.exists());
         assert!(!dialog.take_output_stl_success());
 
         assert!(dialog.pick_request(&first).is_some());
         first.revision += 1;
-        dialog.finish_picker(&first, &path);
+        dialog.finish_picker_for_test(&first, &path);
         assert!(!path.exists());
         assert!(!dialog.take_output_stl_success());
 
         assert!(dialog.pick_request(&first).is_some());
         first.selection = vec![2];
-        dialog.finish_picker(&first, &path);
+        dialog.finish_picker_for_test(&first, &path);
         assert!(dialog.take_output_stl_success());
         assert!(!dialog.take_output_stl_success());
         let bytes = std::fs::read(&path).unwrap();
@@ -1196,7 +1297,8 @@ mod tests {
 
         assert_eq!(dialog.project_destination.as_deref(), Some(path.as_path()));
         dialog.mode = SourceMode::Selected;
-        dialog.export_to(&first, &path);
+        let baseline = dialog.destination_baseline(&first, &path, None).unwrap();
+        dialog.export_to(&first, &path, &baseline);
         assert!(path.exists());
         assert!(!dialog.take_output_stl_success());
         std::fs::remove_file(&path).unwrap();
@@ -1204,7 +1306,10 @@ mod tests {
         dialog.mode = SourceMode::Output;
         dialog.options.format = OutputFormat::Obj;
         let obj_path = directory.join("result.obj");
-        dialog.export_to(&first, &obj_path);
+        let baseline = dialog
+            .destination_baseline(&first, &obj_path, None)
+            .unwrap();
+        dialog.export_to(&first, &obj_path, &baseline);
         assert!(obj_path.exists());
         assert!(!dialog.take_output_stl_success());
         std::fs::remove_file(&obj_path).unwrap();
@@ -1288,7 +1393,7 @@ mod split_overwrite_tests {
         let src = split_sources(&dir.0);
         let mut ui = split_ui();
         assert!(ui.pick_request(&src).is_some());
-        ui.finish_picker(&src, &base);
+        ui.finish_picker_for_test(&src, &base);
         assert_eq!(
             ui.split_overwrite.as_ref().unwrap().existing,
             [first.clone(), second.clone()]
@@ -1323,7 +1428,7 @@ mod split_overwrite_tests {
         let src = split_sources(&dir.0);
         let mut ui = split_ui();
         assert!(ui.pick_request(&src).is_some());
-        ui.finish_picker(&src, &base);
+        ui.finish_picker_for_test(&src, &base);
         assert!(ui.split_overwrite.is_some());
         std::fs::remove_file(&second).unwrap();
         std::fs::write(&second, b"new same-path target with different bytes").unwrap();
@@ -1359,7 +1464,7 @@ mod split_overwrite_tests {
         let mut src = split_sources(&dir.0);
         let mut ui = split_ui();
         assert!(ui.pick_request(&src).is_some());
-        ui.finish_picker(&src, &base);
+        ui.finish_picker_for_test(&src, &base);
         assert_eq!(
             ui.split_overwrite.as_ref().unwrap().existing.as_slice(),
             std::slice::from_ref(&first)
@@ -1382,7 +1487,7 @@ mod split_overwrite_tests {
         assert!(!ui.take_output_stl_success());
 
         assert!(ui.pick_request(&src).is_some());
-        ui.finish_picker(&src, &base);
+        ui.finish_picker_for_test(&src, &base);
         assert!(ui.split_overwrite.is_some());
         ui.cancel_picker();
         ui.approve_split_overwrite(&src);
@@ -1399,7 +1504,7 @@ mod split_overwrite_tests {
         let src = split_sources(&dir.0);
         let mut ui = split_ui();
         assert!(ui.pick_request(&src).is_some());
-        ui.finish_picker(&src, &base);
+        ui.finish_picker_for_test(&src, &base);
         assert!(ui.split_overwrite.is_none());
         assert!(ui.take_output_stl_success());
         for path in [&first, &second] {
@@ -1415,6 +1520,53 @@ mod split_overwrite_tests {
     }
 
     #[test]
+    fn quick_repeat_does_not_overwrite_a_replaced_known_destination() {
+        for split in [false, true] {
+            let dir = Temp::new(if split {
+                "quick-known-replacement-split"
+            } else {
+                "quick-known-replacement-single"
+            });
+            let base = dir.0.join("part.stl");
+            let src = split_sources(&dir.0);
+            let mut ui = split_ui();
+            ui.options.split_bodies = split;
+            assert!(ui.pick_request(&src).is_some());
+            ui.finish_picker_for_test(&src, &base);
+            assert!(ui.split_overwrite.is_none() && ui.take_output_stl_success());
+            // split_sources has two single-triangle bodies: split exports one
+            // triangle per numbered file, while the single file has both.
+            let (target, triangles) = if split {
+                (dir.0.join("part_02.stl"), 1)
+            } else {
+                (base, 2)
+            };
+            // The untouched previous output still has the one-click path.
+            assert!(ui.quick(&src).is_none());
+            assert!(ui.split_overwrite.is_none() && ui.take_output_stl_success());
+            assert_binary_stl_triangles(&target, triangles);
+
+            std::fs::remove_file(&target).unwrap();
+            std::fs::write(&target, b"externally replaced output").unwrap();
+            assert!(ui.quick(&src).is_none());
+            assert!(
+                ui.split_overwrite.is_some(),
+                "quick must not assume a same-path file is still its own output"
+            );
+            assert_eq!(
+                std::fs::read(&target).unwrap(),
+                b"externally replaced output"
+            );
+            assert!(!ui.take_output_stl_success());
+            ui.approve_split_overwrite(&src);
+            assert!(ui.split_overwrite.is_none() && ui.take_output_stl_success());
+            assert_binary_stl_triangles(&target, triangles);
+            assert!(ui.quick(&src).is_none());
+            assert!(ui.split_overwrite.is_none() && ui.take_output_stl_success());
+        }
+    }
+
+    #[test]
     fn quick_cannot_replace_a_new_numbered_destination_without_review() {
         let dir = Temp::new("quick-new-target");
         let base = dir.0.join("part.stl");
@@ -1422,7 +1574,7 @@ mod split_overwrite_tests {
         let mut src = split_sources(&dir.0);
         let mut ui = split_ui();
         assert!(ui.pick_request(&src).is_some());
-        ui.finish_picker(&src, &base);
+        ui.finish_picker_for_test(&src, &base);
         assert!(ui.take_output_stl_success());
 
         std::fs::write(&third, b"unrelated third").unwrap();
@@ -1454,7 +1606,7 @@ mod split_overwrite_tests {
         let mut src = split_sources(&dir.0);
         let mut ui = split_ui();
         assert!(ui.pick_request(&src).is_some());
-        ui.finish_picker(&src, &base);
+        ui.finish_picker_for_test(&src, &base);
         assert!(ui.take_output_stl_success());
         assert!(!base.exists());
 
@@ -1489,7 +1641,7 @@ mod split_overwrite_tests {
         let src = split_sources(&dir.0);
         let mut ui = split_ui();
         assert!(ui.pick_request(&src).is_some());
-        ui.finish_picker(&src, &base);
+        ui.finish_picker_for_test(&src, &base);
         assert!(ui.take_output_stl_success());
         assert!(!base.exists());
 
@@ -1519,6 +1671,157 @@ mod split_overwrite_tests {
         assert!(ui.take_output_stl_success());
     }
 
+    #[test]
+    fn ordinary_single_file_finish_uses_the_picker_approved_baseline() {
+        for initially_present in [true, false] {
+            let dir = Temp::new(if initially_present {
+                "single-picker-approved-existing"
+            } else {
+                "single-picker-approved-missing"
+            });
+            let base = dir.0.join("part.stl");
+            let approved = if initially_present {
+                std::fs::write(&base, b"approved existing").unwrap();
+                export_destination_snapshot(&base).unwrap().unwrap()
+            } else {
+                DestinationState::Missing
+            };
+            let src = split_sources(&dir.0);
+            let mut ui = StlExportUi::new();
+            ui.load_settings_from(None);
+            ui.open_dialog();
+            assert!(!ui.options.split_bodies);
+            assert!(ui.pick_request(&src).is_some());
+            // The picker approved `base` above; replace or create it before
+            // finish_picker hands the approved baseline to the writer.
+            std::fs::write(&base, b"changed after picker approval").unwrap();
+            ui.finish_picker(&src, &base, Some((base.clone(), approved)));
+            assert!(ui.split_overwrite.is_none());
+            assert!(!ui.take_output_stl_success());
+            let (notice, is_error) = ui.take_notice().unwrap();
+            assert!(is_error);
+            assert!(notice.contains("変わりました"), "{notice}");
+            assert_eq!(
+                std::fs::read(&base).unwrap(),
+                b"changed after picker approval"
+            );
+        }
+    }
+
+    #[test]
+    fn approved_baseline_rejects_existing_replacement_and_new_target_before_write() {
+        for race_new_target in [false, true] {
+            let dir = Temp::new(if race_new_target {
+                "approval-baseline-new-target"
+            } else {
+                "approval-baseline-replaced-existing"
+            });
+            let base = dir.0.join("part.stl");
+            let first = dir.0.join("part_01.stl");
+            let second = dir.0.join("part_02.stl");
+            std::fs::write(&first, b"approved first").unwrap();
+            let src = split_sources(&dir.0);
+            let mut ui = split_ui();
+            assert!(ui.pick_request(&src).is_some());
+            ui.finish_picker_for_test(&src, &base);
+            assert!(ui.split_overwrite.is_some());
+            ui.before_checked_write = Some(if race_new_target {
+                BeforeCheckedWriteHook::Create(second.clone(), "created after approval")
+            } else {
+                BeforeCheckedWriteHook::Replace(first.clone(), "replacement after approval")
+            });
+            ui.approve_split_overwrite(&src);
+            assert!(ui.split_overwrite.is_none());
+            assert!(!ui.take_output_stl_success());
+            let (notice, is_error) = ui.take_notice().unwrap();
+            assert!(is_error);
+            assert!(notice.contains("変わりました"), "{notice}");
+            if race_new_target {
+                assert_eq!(std::fs::read(&first).unwrap(), b"approved first");
+                assert_eq!(std::fs::read(&second).unwrap(), b"created after approval");
+            } else {
+                assert_eq!(
+                    std::fs::read(&first).unwrap(),
+                    b"replacement after approval"
+                );
+                assert!(!second.exists());
+            }
+        }
+    }
+
+    #[test]
+    fn quick_baseline_rejects_replacement_or_new_target_before_write() {
+        for (split, new_target) in [(false, false), (true, false), (false, true), (true, true)] {
+            let dir = Temp::new(if split {
+                if new_target {
+                    "quick-baseline-split-new"
+                } else {
+                    "quick-baseline-split-replaced"
+                }
+            } else if new_target {
+                "quick-baseline-single-new"
+            } else {
+                "quick-baseline-single-replaced"
+            });
+            let base = dir.0.join("part.stl");
+            let targets = if split {
+                vec![dir.0.join("part_01.stl"), dir.0.join("part_02.stl")]
+            } else {
+                vec![base.clone()]
+            };
+            let src = split_sources(&dir.0);
+            let mut ui = split_ui();
+            ui.options.split_bodies = split;
+            assert!(ui.pick_request(&src).is_some());
+            ui.finish_picker_for_test(&src, &base);
+            assert!(ui.split_overwrite.is_none() && ui.take_output_stl_success());
+            let hook_target = targets[0].clone();
+            if new_target {
+                // Removing a prior output leaves a Missing baseline for quick
+                // re-export; creating it during the gap must still be refused.
+                for target in &targets {
+                    std::fs::remove_file(target).unwrap();
+                }
+                ui.before_checked_write = Some(BeforeCheckedWriteHook::Create(
+                    hook_target,
+                    "created after quick gate",
+                ));
+            } else {
+                ui.before_checked_write = Some(BeforeCheckedWriteHook::Replace(
+                    hook_target,
+                    "replaced after quick gate",
+                ));
+            }
+            assert!(ui.quick(&src).is_none());
+            assert!(ui.split_overwrite.is_none());
+            assert!(!ui.take_output_stl_success());
+            let (notice, is_error) = ui.take_notice().unwrap();
+            assert!(is_error);
+            assert!(notice.contains("変わりました"), "{notice}");
+            if new_target {
+                assert_eq!(
+                    std::fs::read(&targets[0]).unwrap(),
+                    b"created after quick gate"
+                );
+                for target in targets.iter().skip(1) {
+                    assert!(!target.exists());
+                }
+            } else {
+                assert_eq!(
+                    std::fs::read(&targets[0]).unwrap(),
+                    b"replaced after quick gate"
+                );
+                for target in targets.iter().skip(1) {
+                    assert!(
+                        std::fs::read(target)
+                            .unwrap()
+                            .starts_with(b"NODES binary STL")
+                    );
+                }
+            }
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn readonly_numbered_targets_are_refused_before_review_and_rechecked_before_write() {
@@ -1536,7 +1839,7 @@ mod split_overwrite_tests {
             let orig_mode = if lock_after_review { 0o644 } else { 0o444 };
             std::fs::set_permissions(&second, std::fs::Permissions::from_mode(orig_mode)).unwrap();
             assert!(ui.pick_request(&src).is_some());
-            ui.finish_picker(&src, &base);
+            ui.finish_picker_for_test(&src, &base);
             assert_eq!(ui.split_overwrite.is_some(), lock_after_review);
             if lock_after_review {
                 std::fs::set_permissions(&second, std::fs::Permissions::from_mode(0o444)).unwrap();

@@ -2,6 +2,7 @@
 //! This module only reads directories and returns a chosen path; the caller writes.
 
 use eframe::egui::{self, RichText};
+use nodes::stl_export::DestinationState;
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -232,7 +233,8 @@ pub struct FilePicker {
     error: Option<String>,
     truncated: bool,
     overwrite: Option<PathBuf>,
-    export_overwrite_snapshot: Option<ExportOverwriteSnapshot>,
+    export_overwrite_snapshot: Option<DestinationState>,
+    approved_export: Option<(PathBuf, DestinationState)>,
     focus_filename: bool,
     focus_overwrite_back: bool,
     capture_return_focus: bool,
@@ -260,6 +262,7 @@ impl FilePicker {
             truncated: false,
             overwrite: None,
             export_overwrite_snapshot: None,
+            approved_export: None,
             focus_filename: true,
             focus_overwrite_back: false,
             capture_return_focus: true,
@@ -356,6 +359,7 @@ impl FilePicker {
                         if back.clicked() {
                             self.overwrite = None;
                             self.export_overwrite_snapshot = None;
+                            self.approved_export = None;
                             self.focus_filename = true;
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -671,6 +675,7 @@ impl FilePicker {
                 self.error = None;
                 self.overwrite = None;
                 self.export_overwrite_snapshot = None;
+                self.approved_export = None;
                 if self.task.picks_existing() {
                     self.filename.clear();
                 }
@@ -728,6 +733,7 @@ impl FilePicker {
     }
 
     fn choose(&mut self) -> Option<PickerEvent> {
+        self.approved_export = None;
         if self.filename.trim().is_empty() || self.filename.contains('\0') {
             self.error = Some("ファイル名を入力してください。".into());
             return None;
@@ -788,7 +794,10 @@ impl FilePicker {
                     self.error = None;
                     None
                 }
-                Ok(None) => Some(PickerEvent::Chosen(path)),
+                Ok(None) => {
+                    self.approved_export = Some((path.clone(), DestinationState::Missing));
+                    Some(PickerEvent::Chosen(path))
+                }
                 Err(error) => {
                     self.error = Some(error);
                     None
@@ -845,10 +854,13 @@ impl FilePicker {
 
     fn confirm_overwrite(&mut self) -> Option<PickerEvent> {
         let path = self.overwrite.take()?;
+        self.approved_export = None;
         if self.task.is_geometry_export() {
             let expected = self.export_overwrite_snapshot.take();
             match export_destination_snapshot(&path) {
-                Ok(Some(current)) if expected.as_ref() == Some(&current) => {}
+                Ok(Some(current)) if expected.as_ref() == Some(&current) => {
+                    self.approved_export = expected.map(|snapshot| (path.clone(), snapshot));
+                }
                 recheck => {
                     self.error = Some(recheck.err().unwrap_or_else(|| {
                         "書き出し先が変わりました。もう一度確認してください。".into()
@@ -859,6 +871,13 @@ impl FilePicker {
             }
         }
         Some(PickerEvent::Chosen(path))
+    }
+
+    /// Snapshot approved for the geometry export path just returned as `Chosen`.
+    /// Call immediately after `show` or `choose` returns; a fresh destination is
+    /// reported as `DestinationState::Missing`. Other picker events return `None`.
+    pub fn take_approved_export_baseline(&mut self) -> Option<(PathBuf, DestinationState)> {
+        self.approved_export.take()
     }
 }
 
@@ -928,35 +947,28 @@ pub(crate) fn export_destination_exists(path: &Path) -> Result<bool, String> {
     export_destination_metadata(path).map(|metadata| metadata.is_some())
 }
 
-#[derive(PartialEq, Eq)]
-pub(crate) struct ExportOverwriteSnapshot {
-    len: u64,
-    modified: std::time::SystemTime,
-    #[cfg(unix)]
-    identity: (u64, u64),
-}
-
 // Recheck the chosen target just before the picker dispatches its path. This
 // avoids stale approvals for detectable changes; it is not an atomic write guard.
 fn export_overwrite_snapshot(
     path: &Path,
     metadata: fs::Metadata,
-) -> Result<ExportOverwriteSnapshot, String> {
+) -> Result<DestinationState, String> {
     #[cfg(unix)]
     use std::os::unix::fs::MetadataExt;
-    Ok(ExportOverwriteSnapshot {
+    Ok(DestinationState::Existing {
         len: metadata.len(),
         modified: metadata
             .modified()
             .map_err(|error| export_access_error(path, &error))?,
+        created: metadata.created().ok(),
         #[cfg(unix)]
-        identity: (metadata.dev(), metadata.ino()),
+        device: metadata.dev(),
+        #[cfg(unix)]
+        inode: metadata.ino(),
     })
 }
 
-pub(crate) fn export_destination_snapshot(
-    path: &Path,
-) -> Result<Option<ExportOverwriteSnapshot>, String> {
+pub(crate) fn export_destination_snapshot(path: &Path) -> Result<Option<DestinationState>, String> {
     export_destination_metadata(path).and_then(|metadata| {
         metadata
             .map(|m| export_overwrite_snapshot(path, m))
@@ -1905,6 +1917,57 @@ mod directory_listing_tests {
         // The picker only hands off a path; even approval does not write.
         assert_eq!(fs::read(&path).unwrap(), b"original");
         assert!(picker.confirm_overwrite().is_none());
+    }
+
+    #[test]
+    fn geometry_picker_returns_its_approved_baseline_including_missing_targets() {
+        let directory = temp_directory("export-picker-baseline");
+        let existing = directory.0.join("existing.stl");
+        fs::write(&existing, b"original").unwrap();
+        let expected = export_destination_snapshot(&existing).unwrap().unwrap();
+        let mut picker =
+            FilePicker::new(FileTask::ExportStl, directory.0.clone(), "existing".into());
+        assert!(picker.choose().is_none());
+        assert!(picker.take_approved_export_baseline().is_none());
+        assert!(matches!(
+            picker.confirm_overwrite(),
+            Some(PickerEvent::Chosen(chosen)) if chosen == existing
+        ));
+        assert_eq!(
+            picker.take_approved_export_baseline(),
+            Some((existing.clone(), expected.clone()))
+        );
+        assert!(picker.take_approved_export_baseline().is_none());
+
+        // The picker hands off the state it approved, not a later observation.
+        assert!(picker.choose().is_none());
+        assert!(matches!(
+            picker.confirm_overwrite(),
+            Some(PickerEvent::Chosen(chosen)) if chosen == existing
+        ));
+        fs::write(&existing, b"replaced after approval").unwrap();
+        assert_eq!(
+            picker.take_approved_export_baseline(),
+            Some((existing.clone(), expected))
+        );
+        assert_eq!(fs::read(&existing).unwrap(), b"replaced after approval");
+
+        // A failed recheck never exposes a stale approved baseline.
+        assert!(picker.choose().is_none());
+        fs::write(&existing, b"changed before confirmation").unwrap();
+        assert!(picker.confirm_overwrite().is_none());
+        assert!(picker.take_approved_export_baseline().is_none());
+
+        let fresh = directory.0.join("fresh.stl");
+        let mut picker = FilePicker::new(FileTask::ExportStl, directory.0.clone(), "fresh".into());
+        assert!(matches!(
+            picker.choose(),
+            Some(PickerEvent::Chosen(chosen)) if chosen == fresh
+        ));
+        assert_eq!(
+            picker.take_approved_export_baseline(),
+            Some((fresh, DestinationState::Missing))
+        );
     }
 
     #[test]

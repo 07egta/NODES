@@ -1206,13 +1206,60 @@ pub fn write_bodies_colored(
     separate: bool,
     color_bodies: bool,
 ) -> Result<WriteSummary, WriteFailure> {
+    write_bodies_inner(format, path, bodies, separate, color_bodies, None)
+}
+
+/// Writes like `write_bodies_colored`, but only when every destination still
+/// matches the caller's approved `expected` state. `expected` must list every
+/// planned destination in target order, including `DestinationState::Missing`
+/// for targets that did not exist when approved. Single-file exports also use
+/// the staged commit path so the baseline is checked before publication.
+///
+/// This narrows the gap between approval and writing; it is not an OS-level
+/// compare-and-swap, so a non-cooperating writer can still change a destination
+/// between the final check and publication.
+pub fn write_bodies_colored_checked(
+    format: OutputFormat,
+    path: &Path,
+    bodies: &[Mesh],
+    separate: bool,
+    color_bodies: bool,
+    expected: &[(PathBuf, DestinationState)],
+) -> Result<WriteSummary, WriteFailure> {
+    write_bodies_inner(format, path, bodies, separate, color_bodies, Some(expected))
+}
+
+fn write_bodies_inner(
+    format: OutputFormat,
+    path: &Path,
+    bodies: &[Mesh],
+    separate: bool,
+    color_bodies: bool,
+    expected: Option<&[(PathBuf, DestinationState)]>,
+) -> Result<WriteSummary, WriteFailure> {
     if bodies.is_empty() {
         return Err(WriteFailure::from(
             "書き出せる立体がありません。".to_owned(),
         ));
     }
     if separate && bodies.len() > 1 {
-        commit_prepared(prepare_split(format, path, bodies, color_bodies)?)
+        let prepared = match expected {
+            Some(expected) => {
+                prepare_split_checked(format, path, bodies, color_bodies, Some(expected))?
+            }
+            None => prepare_split(format, path, bodies, color_bodies)?,
+        };
+        commit_prepared(prepared)
+    } else if let Some(expected) = expected {
+        // Checked single-file writes use the same staged commit path as split
+        // writes, so the approved baseline is checked before publication.
+        commit_prepared(vec![prepare_single(
+            format,
+            path,
+            bodies,
+            color_bodies,
+            expected,
+        )?])
     } else {
         // The existing single-file writers already validate, flush and replace
         // atomically; an additional staging pass would provide no extra safety.
@@ -1231,11 +1278,77 @@ fn export_parent(path: &Path) -> &Path {
         .unwrap_or_else(|| Path::new("."))
 }
 
+// Publishes a completed stage without replacing an existing destination.
+// Windows uses MoveFileExW with flags 0 (no replace and no copy-to-another-volume
+// fallback); actual exFAT/USB support is not verified until tested on a real
+// volume. Other platforms retain hard-link publication: filesystems without
+// hard links are refused, and no Unix FFI or replacing fallback is used here.
+#[cfg(windows)]
+fn publication_wide_path(path: &Path) -> std::io::Result<Vec<u16>> {
+    use std::os::windows::ffi::OsStrExt;
+
+    let name = path.file_name().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "書き出し先のファイル名を指定してください。",
+        )
+    })?;
+    // canonicalize() returns a verbatim absolute path on Windows, handling
+    // relative parents, Unicode and paths beyond MAX_PATH for MoveFileExW.
+    let parent = fs::canonicalize(export_parent(path))?;
+    let mut wide: Vec<u16> = parent.join(name).as_os_str().encode_wide().collect();
+    if wide.contains(&0) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "path contains a NUL character",
+        ));
+    }
+    wide.push(0);
+    Ok(wide)
+}
+
+#[cfg(windows)]
+fn publish_new_no_replace(stage: &Path, destination: &Path) -> std::io::Result<()> {
+    use windows_sys::Win32::{
+        Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS},
+        Storage::FileSystem::MoveFileExW,
+    };
+
+    let source = publication_wide_path(stage)?;
+    let target = publication_wide_path(destination)?;
+    // SAFETY: both buffers are live, NUL-terminated UTF-16 strings and Win32
+    // does not retain their pointers after this synchronous call. Flags 0 omit
+    // MOVEFILE_REPLACE_EXISTING and MOVEFILE_COPY_ALLOWED.
+    let moved = unsafe { MoveFileExW(source.as_ptr(), target.as_ptr(), 0) };
+    if moved != 0 {
+        return Ok(());
+    }
+    let error = std::io::Error::last_os_error();
+    if matches!(
+        error.raw_os_error(),
+        Some(code) if code == ERROR_FILE_EXISTS as i32 || code == ERROR_ALREADY_EXISTS as i32
+    ) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            error,
+        ));
+    }
+    Err(error)
+}
+
+#[cfg(not(windows))]
+fn publish_new_no_replace(stage: &Path, destination: &Path) -> std::io::Result<()> {
+    // Explicit limitation: outside Windows, no-replace publication still
+    // requires hard links and fails closed on filesystems without them.
+    fs::hard_link(stage, destination)
+}
+
 // Match the single-file persistence writer's refusal of read-only, non-regular
 // and symbolic-link targets. Remember the observed state across staging so
 // that a newly created or visibly changed destination is not silently replaced.
-#[derive(Debug, PartialEq, Eq)]
-enum DestinationState {
+/// Observed state of one geometry export destination.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DestinationState {
     Missing,
     Existing {
         len: u64,
@@ -1248,7 +1361,8 @@ enum DestinationState {
     },
 }
 
-fn inspect_destination(path: &Path) -> Result<DestinationState, String> {
+/// Reads the current destination state using the same checks as export writes.
+pub fn inspect_destination(path: &Path) -> Result<DestinationState, String> {
     if path.file_name().is_none() {
         return Err("保存先のファイル名を指定してください。".into());
     }
@@ -1336,27 +1450,54 @@ impl Drop for PreparedOutput {
     }
 }
 
+const DESTINATION_CHANGED: &str = "書き出し先が変わりました。もう一度確認してください。";
+const DESTINATION_BASELINE_MISMATCH: &str = "書き出し先の確認内容が一致しません。";
+
 fn prepare_split(
     format: OutputFormat,
     path: &Path,
     bodies: &[Mesh],
     color_bodies: bool,
 ) -> Result<Vec<PreparedOutput>, WriteFailure> {
+    prepare_split_checked(format, path, bodies, color_bodies, None)
+}
+
+fn prepare_split_checked(
+    format: OutputFormat,
+    path: &Path,
+    bodies: &[Mesh],
+    color_bodies: bool,
+    expected: Option<&[(PathBuf, DestinationState)]>,
+) -> Result<Vec<PreparedOutput>, WriteFailure> {
     let targets: Vec<_> = (0..bodies.len())
         .map(|index| numbered_path(path, index + 1, bodies.len()))
         .collect();
+    if let Some(expected) = expected
+        && (expected.len() != targets.len()
+            || expected
+                .iter()
+                .zip(&targets)
+                .any(|((expected_path, _), target)| expected_path != target))
+    {
+        return Err(WriteFailure::at(path, DESTINATION_BASELINE_MISMATCH));
+    }
     // Reject predictable destination failures before preparing or replacing any file.
     let mut originals = Vec::with_capacity(targets.len());
-    for target in &targets {
+    for (index, target) in targets.iter().enumerate() {
         if !export_parent(target).is_dir() {
             return Err(WriteFailure::at(
                 target,
                 "保存先のフォルダーが見つかりません。",
             ));
         }
-        originals.push(
-            inspect_destination(target).map_err(|message| WriteFailure::at(target, message))?,
-        );
+        let original =
+            inspect_destination(target).map_err(|message| WriteFailure::at(target, message))?;
+        if let Some(expected) = expected
+            && original != expected[index].1
+        {
+            return Err(WriteFailure::at(target, DESTINATION_CHANGED));
+        }
+        originals.push(original);
     }
     let mut prepared = Vec::with_capacity(bodies.len());
     let mut triangles = 0usize;
@@ -1383,6 +1524,34 @@ fn prepare_split(
     Ok(prepared)
 }
 
+fn prepare_single(
+    format: OutputFormat,
+    path: &Path,
+    bodies: &[Mesh],
+    color_bodies: bool,
+    expected: &[(PathBuf, DestinationState)],
+) -> Result<PreparedOutput, WriteFailure> {
+    let expected_state = match expected {
+        [(target, state)] if target.as_path() == path => state,
+        _ => return Err(WriteFailure::at(path, DESTINATION_BASELINE_MISMATCH)),
+    };
+    if !export_parent(path).is_dir() {
+        return Err(WriteFailure::at(
+            path,
+            "保存先のフォルダーが見つかりません。",
+        ));
+    }
+    let original = inspect_destination(path).map_err(|message| WriteFailure::at(path, message))?;
+    if original != *expected_state {
+        return Err(WriteFailure::at(path, DESTINATION_CHANGED));
+    }
+    let mut output = PreparedOutput::reserve(path.to_path_buf(), original)
+        .map_err(|message| WriteFailure::at(path, message))?;
+    output.triangles = write_file(format, &output.stage, bodies, color_bodies, 0)
+        .map_err(|message| WriteFailure::at(path, message))?;
+    Ok(output)
+}
+
 fn commit_prepared(prepared: Vec<PreparedOutput>) -> Result<WriteSummary, WriteFailure> {
     let mut completed = WriteSummary::default();
     for mut output in prepared {
@@ -1394,15 +1563,22 @@ fn commit_prepared(prepared: Vec<PreparedOutput>) -> Result<WriteSummary, WriteF
             Ok(state) if state == output.original => match state {
                 DestinationState::Missing => {
                     // Publish completed bytes without clobbering a file that
-                    // appeared after the check. No unsafe rename fallback on
-                    // filesystems that do not support hard links.
-                    fs::hard_link(&output.stage, &output.destination).map_err(|error| {
+                    // appeared after the check. Windows uses MoveFileExW
+                    // without replace; other platforms retain hard-link
+                    // publication and refuse unsupported filesystems.
+                    let published = publish_new_no_replace(&output.stage, &output.destination);
+                    #[cfg(windows)]
+                    let published = published.map(|()| {
+                        // MoveFileExW moved the stage; Drop must not remove it.
+                        output.committed = true;
+                    });
+                    published.map_err(|error| {
                         format!(
                             "新しい保存先を安全に確定できませんでした。既存ファイルとの競合、権限、またはファイルシステムを確認してください: {error}"
                         )
                     })
-                    // Drop removes only our staging link; the destination
-                    // retains the already flushed bytes.
+                    // On other platforms Drop removes only our staging link;
+                    // the destination retains the already flushed bytes.
                 }
                 DestinationState::Existing { .. } => {
                     // Never unlink the destination before attempting rename.
@@ -2026,6 +2202,34 @@ pub fn save_stored(path: &Path, settings: &StoredSettings) -> Result<(), String>
 mod batch_commit_tests {
     use super::*;
 
+    #[cfg(windows)]
+    struct WindowsTempDirectory(PathBuf);
+
+    #[cfg(windows)]
+    impl WindowsTempDirectory {
+        fn new(case: &str) -> Self {
+            loop {
+                let sequence = EXPORT_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+                let path = std::env::temp_dir().join(format!(
+                    "nodes-export-windows-{case}-{}-{sequence}",
+                    std::process::id()
+                ));
+                match fs::create_dir(&path) {
+                    Ok(()) => return Self(path),
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(error) => panic!("fixture directory: {error}"),
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for WindowsTempDirectory {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[test]
     fn failed_replacement_reports_completed_files_and_cleans_uncommitted_stages() {
         struct TemporaryDirectory(PathBuf);
@@ -2192,6 +2396,109 @@ mod batch_commit_tests {
         assert_eq!(fs::read(&fixture.targets[1]).unwrap(), b"CONCURRENT OUTPUT");
         assert!(!fixture.targets[2].exists());
         fixture.assert_source_and_no_stages();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_no_replace_publishes_absent_unicode_destination() {
+        let temp = WindowsTempDirectory::new("no-replace-absent");
+        let stage = temp.0.join("staging.stage");
+        let destination = temp.0.join("未作成の出力.stl");
+        fs::write(&stage, b"complete staged payload").unwrap();
+        publish_new_no_replace(&stage, &destination).unwrap();
+        assert!(!stage.exists());
+        assert_eq!(fs::read(&destination).unwrap(), b"complete staged payload");
+        assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_no_replace_preserves_existing_unicode_destination() {
+        let temp = WindowsTempDirectory::new("no-replace-existing");
+        let stage = temp.0.join("staging.stage");
+        let destination = temp.0.join("既存の出力.stl");
+        fs::write(&stage, b"new staged payload").unwrap();
+        fs::write(&destination, b"approved existing bytes").unwrap();
+        let error = publish_new_no_replace(&stage, &destination).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists, "{error}");
+        assert_eq!(fs::read(&destination).unwrap(), b"approved existing bytes");
+        assert_eq!(fs::read(&stage).unwrap(), b"new staged payload");
+        assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 2);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_no_replace_handles_relative_unicode_and_long_paths() {
+        let relative = publication_wide_path(Path::new("相対出力.stl")).unwrap();
+        assert_eq!(relative.last().copied(), Some(0));
+        let relative = String::from_utf16(&relative[..relative.len() - 1]).unwrap();
+        assert!(relative.starts_with(r"\\?\"), "{relative}");
+        assert!(relative.ends_with(r"\相対出力.stl"), "{relative}");
+
+        let temp = WindowsTempDirectory::new("no-replace-long");
+        let mut parent = temp.0.clone();
+        for index in 0..6 {
+            parent = parent.join(format!(
+                "長い保存先フォルダー_{index}_0123456789abcdefghijklmnopqrstuvwxyz"
+            ));
+        }
+        fs::create_dir_all(&parent).unwrap();
+        let stage = parent.join("staging.stage");
+        let destination = parent.join("長い名前の出力.stl");
+        let destination_wide = publication_wide_path(&destination).unwrap();
+        assert!(
+            destination_wide.len() - 1 > 260,
+            "test path must exceed MAX_PATH"
+        );
+        fs::write(&stage, b"long path payload").unwrap();
+        publish_new_no_replace(&stage, &destination).unwrap();
+        assert!(!stage.exists());
+        assert_eq!(fs::read(&destination).unwrap(), b"long path payload");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_split_commit_failure_keeps_rollback_state() {
+        let temp = WindowsTempDirectory::new("no-replace-split-rollback");
+        let base = temp.0.join("分割出力.stl");
+        let targets: Vec<_> = (1..=3)
+            .map(|index| numbered_path(&base, index, 3))
+            .collect();
+        let mesh = Mesh {
+            vertices: vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            triangles: vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+        };
+        let prepared = prepare_split(
+            OutputFormat::StlBinary,
+            &base,
+            &[mesh.clone(), mesh.clone(), mesh],
+            false,
+        )
+        .unwrap();
+        // All three numbered targets were absent at preparation. A competing
+        // file appears at the second target before publication starts.
+        let competing = "競合する出力".as_bytes();
+        fs::write(&targets[1], competing).unwrap();
+        let failure = commit_prepared(prepared).unwrap_err();
+        assert_eq!(failure.completed.files, vec![targets[0].clone()]);
+        assert_eq!(failure.completed.triangles, 4);
+        assert_eq!(failure.failed_path.as_ref(), Some(&targets[1]));
+        // The first complete output stays published through MoveFileExW, the
+        // collided second target is preserved, the third target was never
+        // created, and both uncommitted stages were removed during unwinding.
+        let first = fs::read(&targets[0]).unwrap();
+        assert!(first.starts_with(b"NODES binary STL"));
+        assert_eq!(first.len(), 84 + 50 * 4);
+        assert_eq!(fs::read(&targets[1]).unwrap().as_slice(), competing);
+        assert!(!targets[2].exists());
+        assert!(!base.exists());
+        let remaining: Vec<_> = fs::read_dir(&temp.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(remaining.len(), 2);
+        assert!(remaining.contains(&targets[0]));
+        assert!(remaining.contains(&targets[1]));
     }
 
     #[test]
