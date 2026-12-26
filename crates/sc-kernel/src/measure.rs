@@ -631,7 +631,7 @@ mod tests {
         let (small, full) = (sheet(1.0), sheet(100.0));
         assert!(small.is_surface() && small.size() < SMALL_MEASURE);
         let (m, full) = (measure_mass(&small).unwrap(), measure_mass(&full).unwrap());
-        let s = 100.0;
+        let s: f64 = 100.0;
         assert!(rel(m.volume * s.powi(3), full.volume) < 1e-9, "volume {} against {}", m.volume * s.powi(3), full.volume);
         assert!(rel(m.area * s.powi(2), full.area) < 1e-9, "area {} against {}", m.area * s.powi(2), full.area);
         assert!((m.centroid * s).dist(full.centroid) < 1e-9 * full.centroid.len(), "centre {:?} against {:?}", m.centroid * s, full.centroid);
