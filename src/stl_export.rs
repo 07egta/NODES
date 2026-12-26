@@ -1206,13 +1206,60 @@ pub fn write_bodies_colored(
     separate: bool,
     color_bodies: bool,
 ) -> Result<WriteSummary, WriteFailure> {
+    write_bodies_inner(format, path, bodies, separate, color_bodies, None)
+}
+
+/// Writes like `write_bodies_colored`, but only when every destination still
+/// matches the caller's approved `expected` state. `expected` must list every
+/// planned destination in target order, including `DestinationState::Missing`
+/// for targets that did not exist when approved. Single-file exports also use
+/// the staged commit path so the baseline is checked before publication.
+///
+/// This narrows the gap between approval and writing; it is not an OS-level
+/// compare-and-swap, so a non-cooperating writer can still change a destination
+/// between the final check and publication.
+pub fn write_bodies_colored_checked(
+    format: OutputFormat,
+    path: &Path,
+    bodies: &[Mesh],
+    separate: bool,
+    color_bodies: bool,
+    expected: &[(PathBuf, DestinationState)],
+) -> Result<WriteSummary, WriteFailure> {
+    write_bodies_inner(format, path, bodies, separate, color_bodies, Some(expected))
+}
+
+fn write_bodies_inner(
+    format: OutputFormat,
+    path: &Path,
+    bodies: &[Mesh],
+    separate: bool,
+    color_bodies: bool,
+    expected: Option<&[(PathBuf, DestinationState)]>,
+) -> Result<WriteSummary, WriteFailure> {
     if bodies.is_empty() {
         return Err(WriteFailure::from(
             "書き出せる立体がありません。".to_owned(),
         ));
     }
     if separate && bodies.len() > 1 {
-        commit_prepared(prepare_split(format, path, bodies, color_bodies)?)
+        let prepared = match expected {
+            Some(expected) => {
+                prepare_split_checked(format, path, bodies, color_bodies, Some(expected))?
+            }
+            None => prepare_split(format, path, bodies, color_bodies)?,
+        };
+        commit_prepared(prepared)
+    } else if let Some(expected) = expected {
+        // Checked single-file writes use the same staged commit path as split
+        // writes, so the approved baseline is checked before publication.
+        commit_prepared(vec![prepare_single(
+            format,
+            path,
+            bodies,
+            color_bodies,
+            expected,
+        )?])
     } else {
         // The existing single-file writers already validate, flush and replace
         // atomically; an additional staging pass would provide no extra safety.
@@ -1234,8 +1281,9 @@ fn export_parent(path: &Path) -> &Path {
 // Match the single-file persistence writer's refusal of read-only, non-regular
 // and symbolic-link targets. Remember the observed state across staging so
 // that a newly created or visibly changed destination is not silently replaced.
-#[derive(Debug, PartialEq, Eq)]
-enum DestinationState {
+/// Observed state of one geometry export destination.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DestinationState {
     Missing,
     Existing {
         len: u64,
@@ -1248,7 +1296,8 @@ enum DestinationState {
     },
 }
 
-fn inspect_destination(path: &Path) -> Result<DestinationState, String> {
+/// Reads the current destination state using the same checks as export writes.
+pub fn inspect_destination(path: &Path) -> Result<DestinationState, String> {
     if path.file_name().is_none() {
         return Err("保存先のファイル名を指定してください。".into());
     }
@@ -1336,27 +1385,54 @@ impl Drop for PreparedOutput {
     }
 }
 
+const DESTINATION_CHANGED: &str = "書き出し先が変わりました。もう一度確認してください。";
+const DESTINATION_BASELINE_MISMATCH: &str = "書き出し先の確認内容が一致しません。";
+
 fn prepare_split(
     format: OutputFormat,
     path: &Path,
     bodies: &[Mesh],
     color_bodies: bool,
 ) -> Result<Vec<PreparedOutput>, WriteFailure> {
+    prepare_split_checked(format, path, bodies, color_bodies, None)
+}
+
+fn prepare_split_checked(
+    format: OutputFormat,
+    path: &Path,
+    bodies: &[Mesh],
+    color_bodies: bool,
+    expected: Option<&[(PathBuf, DestinationState)]>,
+) -> Result<Vec<PreparedOutput>, WriteFailure> {
     let targets: Vec<_> = (0..bodies.len())
         .map(|index| numbered_path(path, index + 1, bodies.len()))
         .collect();
+    if let Some(expected) = expected
+        && (expected.len() != targets.len()
+            || expected
+                .iter()
+                .zip(&targets)
+                .any(|((expected_path, _), target)| expected_path != target))
+    {
+        return Err(WriteFailure::at(path, DESTINATION_BASELINE_MISMATCH));
+    }
     // Reject predictable destination failures before preparing or replacing any file.
     let mut originals = Vec::with_capacity(targets.len());
-    for target in &targets {
+    for (index, target) in targets.iter().enumerate() {
         if !export_parent(target).is_dir() {
             return Err(WriteFailure::at(
                 target,
                 "保存先のフォルダーが見つかりません。",
             ));
         }
-        originals.push(
-            inspect_destination(target).map_err(|message| WriteFailure::at(target, message))?,
-        );
+        let original =
+            inspect_destination(target).map_err(|message| WriteFailure::at(target, message))?;
+        if let Some(expected) = expected
+            && original != expected[index].1
+        {
+            return Err(WriteFailure::at(target, DESTINATION_CHANGED));
+        }
+        originals.push(original);
     }
     let mut prepared = Vec::with_capacity(bodies.len());
     let mut triangles = 0usize;
@@ -1381,6 +1457,34 @@ fn prepare_split(
         prepared.push(output);
     }
     Ok(prepared)
+}
+
+fn prepare_single(
+    format: OutputFormat,
+    path: &Path,
+    bodies: &[Mesh],
+    color_bodies: bool,
+    expected: &[(PathBuf, DestinationState)],
+) -> Result<PreparedOutput, WriteFailure> {
+    let expected_state = match expected {
+        [(target, state)] if target.as_path() == path => state,
+        _ => return Err(WriteFailure::at(path, DESTINATION_BASELINE_MISMATCH)),
+    };
+    if !export_parent(path).is_dir() {
+        return Err(WriteFailure::at(
+            path,
+            "保存先のフォルダーが見つかりません。",
+        ));
+    }
+    let original = inspect_destination(path).map_err(|message| WriteFailure::at(path, message))?;
+    if original != *expected_state {
+        return Err(WriteFailure::at(path, DESTINATION_CHANGED));
+    }
+    let mut output = PreparedOutput::reserve(path.to_path_buf(), original)
+        .map_err(|message| WriteFailure::at(path, message))?;
+    output.triangles = write_file(format, &output.stage, bodies, color_bodies, 0)
+        .map_err(|message| WriteFailure::at(path, message))?;
+    Ok(output)
 }
 
 fn commit_prepared(prepared: Vec<PreparedOutput>) -> Result<WriteSummary, WriteFailure> {

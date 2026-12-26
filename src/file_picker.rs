@@ -2,6 +2,7 @@
 //! This module only reads directories and returns a chosen path; the caller writes.
 
 use eframe::egui::{self, RichText};
+use nodes::stl_export::DestinationState;
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -232,7 +233,7 @@ pub struct FilePicker {
     error: Option<String>,
     truncated: bool,
     overwrite: Option<PathBuf>,
-    export_overwrite_snapshot: Option<ExportOverwriteSnapshot>,
+    export_overwrite_snapshot: Option<DestinationState>,
     focus_filename: bool,
     focus_overwrite_back: bool,
     capture_return_focus: bool,
@@ -928,35 +929,28 @@ pub(crate) fn export_destination_exists(path: &Path) -> Result<bool, String> {
     export_destination_metadata(path).map(|metadata| metadata.is_some())
 }
 
-#[derive(PartialEq, Eq)]
-pub(crate) struct ExportOverwriteSnapshot {
-    len: u64,
-    modified: std::time::SystemTime,
-    #[cfg(unix)]
-    identity: (u64, u64),
-}
-
 // Recheck the chosen target just before the picker dispatches its path. This
 // avoids stale approvals for detectable changes; it is not an atomic write guard.
 fn export_overwrite_snapshot(
     path: &Path,
     metadata: fs::Metadata,
-) -> Result<ExportOverwriteSnapshot, String> {
+) -> Result<DestinationState, String> {
     #[cfg(unix)]
     use std::os::unix::fs::MetadataExt;
-    Ok(ExportOverwriteSnapshot {
+    Ok(DestinationState::Existing {
         len: metadata.len(),
         modified: metadata
             .modified()
             .map_err(|error| export_access_error(path, &error))?,
+        created: metadata.created().ok(),
         #[cfg(unix)]
-        identity: (metadata.dev(), metadata.ino()),
+        device: metadata.dev(),
+        #[cfg(unix)]
+        inode: metadata.ino(),
     })
 }
 
-pub(crate) fn export_destination_snapshot(
-    path: &Path,
-) -> Result<Option<ExportOverwriteSnapshot>, String> {
+pub(crate) fn export_destination_snapshot(path: &Path) -> Result<Option<DestinationState>, String> {
     export_destination_metadata(path).and_then(|metadata| {
         metadata
             .map(|m| export_overwrite_snapshot(path, m))
