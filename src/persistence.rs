@@ -267,11 +267,6 @@ pub fn decode_project_with_notices(bytes: &[u8]) -> Result<(Project, Vec<String>
     project
         .cad_scene
         .repair_recovered_previews(&cancel, &mut notices)?;
-    // Adopt the loaded bytes of legacy references as their checksum baseline so
-    // a later unbake/re-bake of the same node is detected. See `CadScene`.
-    project
-        .cad_scene
-        .adopt_legacy_reference_fingerprints(&project.graph);
     project.validate()?;
     Ok((project, notices))
 }

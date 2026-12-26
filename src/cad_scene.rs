@@ -182,8 +182,9 @@ pub struct CadReference {
     pub object: ObjectId,
     pub snapshot_revision: u64,
     /// Stable checksum of the exact stored snapshot, not an authentication token.
-    /// Legacy v1 references may omit it; an intact frozen reference node is
-    /// accepted and explicit refresh writes a fresh checksum.
+    /// Legacy v1 references may omit it; an unverifiable snapshot keeps no
+    /// checksum, is diagnosed, and cannot be refreshed until it is detached and
+    /// recreated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     snapshot_fingerprint: Option<u64>,
 }
@@ -337,19 +338,6 @@ impl CadScene {
         Ok(())
     }
 
-    /// Legacy v1 references have no stored checksum. At load, adopt the bytes
-    /// that were just read as the baseline: a later unbake/re-bake of the same
-    /// node changes them and is then detected like any other replacement. A
-    /// node that is already missing or changed keeps no checksum and can never
-    /// be judged intact.
-    pub(crate) fn adopt_legacy_reference_fingerprints(&mut self, graph: &Graph) {
-        for reference in &mut self.references {
-            if reference.snapshot_fingerprint.is_none() {
-                reference.snapshot_fingerprint = reference_fingerprint(graph, reference.node);
-            }
-        }
-    }
-
     /// Add the potential explicit refresh dependencies to ordinary live
     /// graph wires (including wireless parameters). Frozen detached values
     /// do not contribute an edge. Missing nodes are diagnostics, not data loss.
@@ -441,7 +429,9 @@ enum ReferenceState {
     Intact,
     /// The node is gone, no longer a frozen reference, or the bytes changed.
     Changed,
-    /// A legacy reference without a checksum that could not be adopted at load.
+    /// A legacy reference without a checksum. Its stored snapshot cannot be
+    /// verified against the frozen node, so it is never treated as intact or
+    /// refreshed.
     Unverifiable,
 }
 
@@ -454,9 +444,8 @@ fn reference_state(graph: &Graph, reference: &CadReference) -> ReferenceState {
             ReferenceState::Intact
         }
         Some(_) => ReferenceState::Changed,
-        // Load adopts the bytes of an intact legacy reference. Without that
-        // adoption (for example a scene decoded directly) the snapshot is
-        // ambiguous: never treat it as intact.
+        // Legacy v1 references have no checksum, so the frozen bytes are not
+        // matching evidence: keep the snapshot openable but unverifiable.
         None => ReferenceState::Unverifiable,
     }
 }
