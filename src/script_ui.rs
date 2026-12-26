@@ -951,7 +951,9 @@ mod formula_overflow_tests {
         fn frame(&mut self, events: Vec<Event>) -> FullOutput {
             self.ctx.run(
                 RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600., 400.))),
+                    // Oversized pastes wrap into many rows; keep the diagnostic
+                    // below the editor inside the viewport's clip rect.
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600., 1600.))),
                     events,
                     ..Default::default()
                 },
