@@ -116,9 +116,13 @@ fn prepare(ex: &Exchange, job: &Job) -> Prepared {
 pub(super) fn bodies(ex: &Exchange, jobs: &[Job], workers: usize) -> Vec<Prepared> {
     let to_orient = jobs.iter().filter(|j| matches!(j.source, Source::Item { .. })).count();
     if to_orient > 1 && workers > 1 {
-        return crate::par::map_on_threads(jobs, workers.min(8).min(to_orient), |job| prepare(ex, job))
+        return crate::par::map_on_threads_outcomes(jobs, workers.min(8).min(to_orient), |job| prepare(ex, job))
             .into_iter()
-            .map(|r| r.unwrap_or_else(|| Err(Failure { read: false, msg: "STEP body worker panicked".into() })))
+            .map(|outcome| match outcome {
+                crate::par::ItemOutcome::Value(result) => result,
+                crate::par::ItemOutcome::Panicked => Err(Failure { read: false, msg: "STEP body worker panicked".into() }),
+                crate::par::ItemOutcome::Cancelled => Err(Failure { read: false, msg: "STEP body worker cancelled".into() }),
+            })
             .collect();
     }
     jobs.iter().map(|job| prepare(ex, job)).collect()
