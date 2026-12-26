@@ -162,10 +162,12 @@ fn same_normalized_knots(source_domain: [f64; 2], source: &[f64], target_domain:
         return false;
     }
     // A knot refined in normalized coordinates and stored in a distant native
-    // domain loses precision in proportion to |domain| / span.
+    // domain loses precision in proportion to |domain| / span. Cap the normalized
+    // allowance at 128 eps (tested non-dyadic charts reach about 73 eps) so a
+    // huge offset cannot absorb a material normalized knot shift.
     let source_scale = source_domain[0].abs().max(source_domain[1].abs()) / source_span;
     let target_scale = target_domain[0].abs().max(target_domain[1].abs()) / target_span;
-    let tolerance = 4.0 * f64::EPSILON * (1.0 + source_scale + target_scale);
+    let tolerance = (4.0 * f64::EPSILON * (1.0 + source_scale + target_scale)).min(128.0 * f64::EPSILON);
     let mut i = 0;
     while i < source.len() {
         let mut source_end = i + 1;
@@ -620,5 +622,18 @@ mod tests {
         let shifted = [0.0, 0.0, 0.0, next, next.next_up(), 1.0, 1.0, 1.0];
         assert!(!same_normalized_knots(unit, &narrow, unit, &shifted));
         assert!(same_normalized_knots(unit, &narrow, unit, &narrow));
+    }
+
+    #[test]
+    fn large_offset_domain_rejects_material_normalized_knot_shift() {
+        let unit = [0.0, 1.0];
+        let offset = [1e9, 1e9 + 1.0];
+        let exact = [0.0, 0.0, 0.0, 0.0, 0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.0, 1.0, 1.0, 1.0, 1.0];
+        assert!(same_normalized_knots(offset, &exact, unit, &exact));
+        let mut shifted = exact;
+        shifted[8] += 1e-7;
+        assert!(!same_normalized_knots(offset, &exact, unit, &shifted));
+        shifted[8] = exact[8] + 1e-15;
+        assert!(same_normalized_knots(offset, &exact, unit, &shifted));
     }
 }
