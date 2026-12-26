@@ -182,6 +182,9 @@ pub struct CadReference {
     pub object: ObjectId,
     pub snapshot_revision: u64,
     /// Stable checksum of the exact stored snapshot, not an authentication token.
+    /// Legacy v1 references may omit it; an unverifiable snapshot keeps no
+    /// checksum, is diagnosed, and cannot be refreshed until it is detached and
+    /// recreated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     snapshot_fingerprint: Option<u64>,
 }
@@ -260,7 +263,7 @@ impl CadScene {
             let node = reference.node;
             if graph.node(node).is_none() {
                 diagnostics.push(CadDiagnostic::MissingReferenceNode { object, node });
-            } else if !reference_matches(graph, reference) {
+            } else if !matches!(reference_state(graph, reference), ReferenceState::Intact) {
                 diagnostics.push(CadDiagnostic::ChangedReferenceNode { object, node });
             } else if self
                 .get(object)
@@ -317,6 +320,24 @@ impl CadScene {
         Ok(())
     }
 
+    /// Drop recovered display previews that the reader would refuse, keeping
+    /// each CAD object's exact stored geometry. Called before load validation.
+    pub(crate) fn repair_recovered_previews(
+        &mut self,
+        cancel: &dyn Fn() -> bool,
+        notices: &mut Vec<String>,
+    ) -> Result<(), String> {
+        for object in &mut self.objects {
+            let before = notices.len();
+            baked::repair_data(Arc::make_mut(&mut object.geometry), cancel, notices)?;
+            let label = format!("CAD オブジェクト {}", object.id.0);
+            for notice in &mut notices[before..] {
+                *notice = format!("{label}: {notice}");
+            }
+        }
+        Ok(())
+    }
+
     /// Add the potential explicit refresh dependencies to ordinary live
     /// graph wires (including wireless parameters). Frozen detached values
     /// do not contribute an edge. Missing nodes are diagnostics, not data loss.
@@ -336,7 +357,7 @@ impl CadScene {
                 .map(|(target, source)| (source, target)),
         );
         for reference in &self.references {
-            if reference_matches(graph, reference)
+            if matches!(reference_state(graph, reference), ReferenceState::Intact)
                 && let Some(source) = self.get(reference.object).and_then(CadObject::source)
                 && indegree.contains_key(&source.node)
             {
@@ -401,10 +422,32 @@ fn reference_fingerprint(graph: &Graph, id: NodeId) -> Option<u64> {
     }))
 }
 
-fn reference_matches(graph: &Graph, reference: &CadReference) -> bool {
-    reference
-        .snapshot_fingerprint
-        .is_some_and(|expected| reference_fingerprint(graph, reference.node) == Some(expected))
+/// How a stored reference relates to its frozen node right now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReferenceState {
+    /// The exact stored bytes still match the recorded checksum.
+    Intact,
+    /// The node is gone, no longer a frozen reference, or the bytes changed.
+    Changed,
+    /// A legacy reference without a checksum. Its stored snapshot cannot be
+    /// verified against the frozen node, so it is never treated as intact or
+    /// refreshed.
+    Unverifiable,
+}
+
+fn reference_state(graph: &Graph, reference: &CadReference) -> ReferenceState {
+    if !is_reference_node(graph, reference.node) {
+        return ReferenceState::Changed;
+    }
+    match reference.snapshot_fingerprint {
+        Some(expected) if reference_fingerprint(graph, reference.node) == Some(expected) => {
+            ReferenceState::Intact
+        }
+        Some(_) => ReferenceState::Changed,
+        // Legacy v1 references have no checksum, so the frozen bytes are not
+        // matching evidence: keep the snapshot openable but unverifiable.
+        None => ReferenceState::Unverifiable,
+    }
 }
 
 fn geometry_kind(value: &Value) -> Result<(), String> {
@@ -849,8 +892,22 @@ impl Project {
             .iter()
             .position(|r| r.node == node)
             .ok_or("CAD 参照が見つかりません。")?;
-        if !reference_matches(&candidate.graph, &candidate.cad_scene.references[index]) {
-            return Err("CAD 参照ノードが削除または変更されています。".into());
+        // Never overwrite a value the user may have pinned or replaced.
+        // Report the required action instead of refreshing silently.
+        match reference_state(&candidate.graph, &candidate.cad_scene.references[index]) {
+            ReferenceState::Intact => {}
+            ReferenceState::Changed => {
+                return Err(
+                    "CAD 参照ノードが削除または変更されています。リンクを解除して作り直してください。"
+                        .into(),
+                );
+            }
+            ReferenceState::Unverifiable => {
+                return Err(
+                    "CAD 参照の固定値を確認できないため更新できません。リンクを解除して作り直してください。"
+                        .into(),
+                );
+            }
         }
         let object = candidate
             .cad_scene

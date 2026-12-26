@@ -7,7 +7,7 @@ use crate::curve_geometry::{CurveGeometry, NurbsCurve};
 use crate::kernel_bridge::{
     self as kb, BrepValue, R, Stop, brep, kernel, p3, positive, stopped, tol, v3,
 };
-use crate::model::Curve;
+use crate::model::{Curve, Mesh};
 use solidcraft_geom::{Plane, Vec3};
 use solidcraft_kernel::{self as sk, Body};
 
@@ -801,7 +801,43 @@ pub fn transformed_copies(
         let body = kernel(what, cancelled, || {
             sk::transform_matrix(b.body(), mats[index])
         })?;
-        brep(body, cancelled)
+        let mut result = brep(body, cancelled)?;
+        if let Some(preview) = b.recovered_preview()
+            && !result.is_closed()
+        {
+            let m = &mats[index];
+            let mut vertices = Vec::with_capacity(preview.vertices.len());
+            let mut valid = true;
+            for (i, &[x, y, z]) in preview.vertices.iter().enumerate() {
+                if i % 1024 == 0 {
+                    stopped(cancelled)?;
+                }
+                let q = [
+                    m[0][0] * x + m[0][1] * y + m[0][2] * z + m[0][3],
+                    m[1][0] * x + m[1][1] * y + m[1][2] * z + m[1][3],
+                    m[2][0] * x + m[2][1] * y + m[2][2] * z + m[2][3],
+                ];
+                if q.iter()
+                    .any(|v| !v.is_finite() || v.abs() > kb::limits::MAX_COORDINATE)
+                {
+                    valid = false;
+                    break;
+                }
+                vertices.push(q);
+            }
+            if valid {
+                let moved = Mesh {
+                    vertices,
+                    triangles: preview.triangles.clone(),
+                };
+                match result.restore_recovered_preview(moved, cancelled) {
+                    Ok(()) => {}
+                    Err(e) if e == kb::STOPPED => return Err(e),
+                    Err(_) => {}
+                }
+            }
+        }
+        Ok(result)
     })
 }
 

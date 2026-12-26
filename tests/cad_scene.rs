@@ -529,6 +529,389 @@ fn manually_changed_reference_has_no_impossible_refresh_dependency() {
     assert_eq!(evaluation.outputs[&source], Ok(Tree::single(mesh(9.))));
 }
 
+fn legacy_reference_bytes(project: &Project) -> Vec<u8> {
+    let bytes = persistence::encode_normal_copy(project).unwrap();
+    let mut json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let references = json["cad_scene"]["references"].as_array_mut().unwrap();
+    assert!(!references.is_empty());
+    for reference in references {
+        reference
+            .as_object_mut()
+            .unwrap()
+            .remove("snapshot_fingerprint");
+    }
+    serde_json::to_vec(&json).unwrap()
+}
+
+#[test]
+fn legacy_reference_without_fingerprint_is_unverifiable_and_never_refreshes() {
+    let mut p = project();
+    let id = p
+        .cad_insert(&mesh(0.), CadMetadata::default(), &|| false)
+        .unwrap();
+    let reference = p.cad_reference(id, [100., 0.], &|| false).unwrap();
+    let legacy = legacy_reference_bytes(&p);
+
+    let mut loaded = persistence::decode_project(&legacy).unwrap();
+    let diagnostics = loaded.cad_scene.diagnostics(&loaded.graph);
+    assert_eq!(
+        diagnostics,
+        vec![CadDiagnostic::ChangedReferenceNode {
+            object: id,
+            node: reference,
+        }],
+        "{diagnostics:?}"
+    );
+
+    assert_eq!(
+        loaded
+            .cad_scene
+            .get(id)
+            .unwrap()
+            .local_value(&|| false)
+            .unwrap(),
+        mesh(0.)
+    );
+    let evaluation = Evaluator::default().evaluate(&loaded.graph, &|| false);
+    assert_eq!(evaluation.outputs[&reference], Ok(Tree::single(mesh(0.))));
+
+    // Object drift alone never attests the legacy snapshot or lets refresh
+    // overwrite the frozen node.
+    loaded
+        .cad_replace_geometry(id, &mesh(7.), &|| false)
+        .unwrap();
+    let diagnostics = loaded.cad_scene.diagnostics(&loaded.graph);
+    assert_eq!(
+        diagnostics,
+        vec![CadDiagnostic::ChangedReferenceNode {
+            object: id,
+            node: reference,
+        }],
+        "{diagnostics:?}"
+    );
+    let before = loaded.clone();
+    let error = loaded
+        .cad_refresh_reference(reference, &|| false)
+        .unwrap_err();
+    assert!(error.contains("確認できない"), "{error}");
+    assert_eq!(loaded, before);
+    assert_eq!(
+        loaded
+            .cad_scene
+            .get(id)
+            .unwrap()
+            .local_value(&|| false)
+            .unwrap(),
+        mesh(7.)
+    );
+    let evaluation = Evaluator::default().evaluate(&loaded.graph, &|| false);
+    assert_eq!(evaluation.outputs[&reference], Ok(Tree::single(mesh(0.))));
+
+    // Saving preserves the omission instead of inventing a checksum.
+    let saved = persistence::encode_normal_copy(&loaded).unwrap();
+    let saved_json: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    assert!(
+        saved_json["cad_scene"]["references"][0]
+            .get("snapshot_fingerprint")
+            .is_none()
+    );
+    let mut reloaded = persistence::decode_project(&saved).unwrap();
+    assert!(reloaded.cad_scene.diagnostics(&reloaded.graph).contains(
+        &CadDiagnostic::ChangedReferenceNode {
+            object: id,
+            node: reference,
+        }
+    ));
+    assert!(
+        reloaded
+            .cad_refresh_reference(reference, &|| false)
+            .is_err()
+    );
+
+    // Explicit detach/recreate is the supported path back to a verified link.
+    reloaded.cad_detach_reference(reference).unwrap();
+    let fresh = reloaded.cad_reference(id, [200., 0.], &|| false).unwrap();
+    assert!(reloaded.cad_scene.diagnostics(&reloaded.graph).is_empty());
+    reloaded.cad_refresh_reference(fresh, &|| false).unwrap();
+}
+
+#[test]
+fn legacy_reference_drifted_node_is_not_attested_or_overwritten() {
+    let mut p = project();
+    let id = p
+        .cad_insert(&mesh(0.), CadMetadata::default(), &|| false)
+        .unwrap();
+    let reference = p.cad_reference(id, [100., 0.], &|| false).unwrap();
+
+    // Build a legacy file whose frozen node was already re-baked with unrelated
+    // geometry while the CAD object still holds its old snapshot.
+    let legacy = legacy_reference_bytes(&p);
+    let mut drifted = persistence::decode_project(&legacy).unwrap();
+    drifted.graph.unbake_node(reference).unwrap();
+    drifted
+        .graph
+        .bake_node(reference, &Tree::single(mesh(99.)))
+        .unwrap();
+    let drifted_bytes = persistence::encode_normal_copy(&drifted).unwrap();
+    let drifted_json: serde_json::Value = serde_json::from_slice(&drifted_bytes).unwrap();
+    assert!(
+        drifted_json["cad_scene"]["references"][0]
+            .get("snapshot_fingerprint")
+            .is_none()
+    );
+
+    let mut loaded = persistence::decode_project(&drifted_bytes).unwrap();
+    assert_eq!(
+        loaded.cad_scene.diagnostics(&loaded.graph),
+        vec![CadDiagnostic::ChangedReferenceNode {
+            object: id,
+            node: reference,
+        }]
+    );
+    let evaluation = Evaluator::default().evaluate(&loaded.graph, &|| false);
+    assert_eq!(evaluation.outputs[&reference], Ok(Tree::single(mesh(99.))));
+    let before = loaded.clone();
+    assert!(loaded.cad_refresh_reference(reference, &|| false).is_err());
+    assert_eq!(loaded, before);
+    assert_eq!(
+        loaded
+            .cad_scene
+            .get(id)
+            .unwrap()
+            .local_value(&|| false)
+            .unwrap(),
+        mesh(0.)
+    );
+
+    let saved = persistence::encode_normal_copy(&loaded).unwrap();
+    let saved_json: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    assert!(
+        saved_json["cad_scene"]["references"][0]
+            .get("snapshot_fingerprint")
+            .is_none()
+    );
+    let reloaded = persistence::decode_project(&saved).unwrap();
+    assert_eq!(
+        reloaded.cad_scene.diagnostics(&reloaded.graph),
+        vec![CadDiagnostic::ChangedReferenceNode {
+            object: id,
+            node: reference,
+        }]
+    );
+}
+
+#[test]
+fn legacy_reference_still_detects_repurposed_reference_node() {
+    let mut p = project();
+    let id = p
+        .cad_insert(&mesh(0.), CadMetadata::default(), &|| false)
+        .unwrap();
+    let reference = p.cad_reference(id, [100., 0.], &|| false).unwrap();
+    let bytes = persistence::encode_normal_copy(&p).unwrap();
+    let mut json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    json["cad_scene"]["references"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("snapshot_fingerprint");
+    let node = json["graph"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|node| node["id"].as_u64() == Some(reference))
+        .unwrap();
+    node.as_object_mut().unwrap().remove("baked");
+    let legacy = serde_json::to_vec(&json).unwrap();
+
+    let mut loaded = persistence::decode_project(&legacy).unwrap();
+    assert!(loaded.cad_scene.diagnostics(&loaded.graph).contains(
+        &CadDiagnostic::ChangedReferenceNode {
+            object: id,
+            node: reference,
+        }
+    ));
+    let before = loaded.clone();
+    assert!(loaded.cad_refresh_reference(reference, &|| false).is_err());
+    assert_eq!(loaded, before);
+}
+
+#[test]
+fn legacy_reference_reroute_after_load_stays_unverifiable_and_never_overwritten() {
+    let mut p = project();
+    let id = p
+        .cad_insert(&mesh(0.), CadMetadata::default(), &|| false)
+        .unwrap();
+    let reference = p.cad_reference(id, [100., 0.], &|| false).unwrap();
+    let legacy = legacy_reference_bytes(&p);
+
+    let mut loaded = persistence::decode_project(&legacy).unwrap();
+    // No checksum is recorded at load: an untouched legacy reference is
+    // openable but unverifiable, never silently attested.
+    assert_eq!(
+        loaded.cad_scene.diagnostics(&loaded.graph),
+        vec![CadDiagnostic::ChangedReferenceNode {
+            object: id,
+            node: reference,
+        }]
+    );
+
+    // Unbake and re-bake the same reference node with a different value.
+    loaded.graph.unbake_node(reference).unwrap();
+    loaded
+        .graph
+        .bake_node(reference, &Tree::single(mesh(99.)))
+        .unwrap();
+    assert_eq!(
+        loaded.cad_scene.diagnostics(&loaded.graph),
+        vec![CadDiagnostic::ChangedReferenceNode {
+            object: id,
+            node: reference,
+        }]
+    );
+
+    // Refresh must refuse instead of overwriting the pinned value.
+    let before = loaded.clone();
+    let error = loaded
+        .cad_refresh_reference(reference, &|| false)
+        .unwrap_err();
+    assert!(error.contains("確認できない"), "{error}");
+    assert_eq!(loaded, before);
+    assert_eq!(
+        loaded
+            .cad_scene
+            .get(id)
+            .unwrap()
+            .local_value(&|| false)
+            .unwrap(),
+        mesh(0.)
+    );
+    let evaluation = Evaluator::default().evaluate(&loaded.graph, &|| false);
+    assert_eq!(evaluation.outputs[&reference], Ok(Tree::single(mesh(99.))));
+}
+
+#[test]
+fn legacy_reference_cycle_topology_loads_and_saves_without_refresh_edge() {
+    let mut p = project();
+    let upstream = p.graph.add(NodeKind::Reroute, [0., 0.]).unwrap();
+    p.graph
+        .bake_node(upstream, &Tree::single(mesh(0.)))
+        .unwrap();
+    let source = p.graph.add(NodeKind::Reroute, [50., 0.]).unwrap();
+    p.graph.connect(upstream, source, "value").unwrap();
+    let id = p
+        .cad_bake(slot(source), CadMetadata::default(), &|| false)
+        .unwrap();
+    let reference = p.cad_reference(id, [100., 0.], &|| false).unwrap();
+    let legacy = legacy_reference_bytes(&p);
+
+    // A fingerprint-less legacy reference is unverifiable: graph-only wiring
+    // reference -> source (a potential refresh cycle if the reference were
+    // verified) must stay loadable and saveable, matching the base legacy state.
+    let mut loaded = persistence::decode_project(&legacy).unwrap();
+    assert_eq!(
+        loaded.cad_scene.diagnostics(&loaded.graph),
+        vec![CadDiagnostic::ChangedReferenceNode {
+            object: id,
+            node: reference,
+        }]
+    );
+    loaded.graph.connect(reference, source, "value").unwrap();
+    loaded.cad_scene.validate_cycles(&loaded.graph).unwrap();
+    assert!(loaded.cad_refresh_reference(reference, &|| false).is_err());
+    assert_eq!(
+        loaded
+            .cad_scene
+            .get(id)
+            .unwrap()
+            .local_value(&|| false)
+            .unwrap(),
+        mesh(0.)
+    );
+    let saved = persistence::encode_normal_copy(&loaded).unwrap();
+    let saved_json: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    assert!(
+        saved_json["cad_scene"]["references"][0]
+            .get("snapshot_fingerprint")
+            .is_none()
+    );
+    let reopened = persistence::decode_project(&saved).unwrap();
+    assert_eq!(
+        reopened.cad_scene.diagnostics(&reopened.graph),
+        vec![CadDiagnostic::ChangedReferenceNode {
+            object: id,
+            node: reference,
+        }]
+    );
+    reopened.cad_scene.validate_cycles(&reopened.graph).unwrap();
+}
+
+fn points(value: &Value) -> Vec<[f64; 3]> {
+    match value {
+        Value::Mesh(mesh) => mesh.vertices.clone(),
+        _ => panic!("expected a mesh"),
+    }
+}
+
+#[test]
+fn cad_affine_transforms_cover_array_polar_and_reject_degenerate_scale() {
+    let mut p = project();
+    let id = p
+        .cad_insert(&mesh(0.), CadMetadata::default(), &|| false)
+        .unwrap();
+
+    // Array placement: one pitch along X.
+    let mut array = IDENTITY_TRANSFORM;
+    array[0][3] = 25.;
+    p.cad_set_transform(id, array, &|| false).unwrap();
+    let world = p.cad_scene.get(id).unwrap().world_value(&|| false).unwrap();
+    assert_eq!(
+        points(&world),
+        vec![[25., 0., 0.], [26., 0., 0.], [25., 1., 0.]]
+    );
+
+    // Polar placement: 90 degrees about Z.
+    let mut polar = IDENTITY_TRANSFORM;
+    polar[0][0] = 0.;
+    polar[0][1] = -1.;
+    polar[1][0] = 1.;
+    polar[1][1] = 0.;
+    p.cad_set_transform(id, polar, &|| false).unwrap();
+    let world = p.cad_scene.get(id).unwrap().world_value(&|| false).unwrap();
+    assert_eq!(
+        points(&world),
+        vec![[0., 0., 0.], [0., 1., 0.], [-1., 0., 0.]]
+    );
+
+    // CAD affine: uniform scale followed by translation.
+    let mut affine = IDENTITY_TRANSFORM;
+    affine[0][0] = 2.;
+    affine[1][1] = 2.;
+    affine[2][2] = 2.;
+    affine[0][3] = 5.;
+    affine[1][3] = -3.;
+    p.cad_set_transform(id, affine, &|| false).unwrap();
+    let world = p.cad_scene.get(id).unwrap().world_value(&|| false).unwrap();
+    assert_eq!(
+        points(&world),
+        vec![[5., -3., 0.], [7., -3., 0.], [5., -1., 0.]]
+    );
+
+    // Negative (mirrored) and degenerate scale are refused atomically.
+    let before = p.clone();
+    let mut mirrored = affine;
+    mirrored[0][0] = -2.;
+    assert!(p.cad_set_transform(id, mirrored, &|| false).is_err());
+    assert_eq!(p, before);
+    let mut flat = affine;
+    flat[2][2] = 0.;
+    assert!(p.cad_set_transform(id, flat, &|| false).is_err());
+    assert_eq!(p, before);
+
+    let restored =
+        persistence::decode_project(&persistence::encode_normal_copy(&p).unwrap()).unwrap();
+    assert_eq!(restored, p);
+    assert_eq!(restored.cad_scene.get(id).unwrap().transform(), affine);
+}
+
 #[test]
 fn batch_duplicate_preserves_metadata_edit_isolation_and_single_step_undo() {
     let mut p = project();
