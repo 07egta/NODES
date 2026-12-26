@@ -762,6 +762,7 @@ impl NodesApp {
         let theme_mode = ui_polish::load_theme_from(&settings);
         ui_polish::set_nav_preset(ui_polish::load_nav_preset(&settings));
         ui_polish::set_hover_labels(ui_polish::load_hover_labels(&settings));
+        ui_polish::set_profiler(ui_polish::load_profiler(&settings));
         theme::configure(&cc.egui_ctx, theme_mode);
         theme::set_reduce_motion(&cc.egui_ctx, ui_polish::load_reduce_motion(&settings));
         let ui_scale = if screenshot.is_some() {
@@ -1505,6 +1506,7 @@ impl NodesApp {
         ctx: &egui::Context,
     ) {
         crate::gcode_ui::script_project_changed(ctx);
+        crate::script_ui::optimizer_project_changed(ctx);
         self.replaced_document_this_frame = true;
         self.study_window = Default::default();
         // An unaccepted picker or pending target still references the
@@ -3103,6 +3105,17 @@ impl NodesApp {
                                     self.notify(error, true);
                                 }
                             }
+                            let mut profiler = ui_polish::profiler_enabled();
+                            if ui
+                                .checkbox(&mut profiler, "プロファイラ")
+                                .on_hover_text("ノード評価ごとの処理時間を別ウインドウに表示します（既定は off）")
+                                .changed()
+                            {
+                                ui_polish::set_profiler(profiler);
+                                if let Err(error) = ui_polish::save_profiler(profiler) {
+                                    self.notify(error, true);
+                                }
+                            }
                             ui.add_enabled_ui(!self.focus_mode, |ui| {
                                 ui.add_enabled_ui(!self.workspace_mode.is_cad(), |ui| {
                                     ui.checkbox(&mut self.show_library, "ノードライブラリ");
@@ -4588,17 +4601,7 @@ impl NodesApp {
             crate::script_ui::expression_editor(ui, &mut self.project.graph, id, self.revision);
         }
         if nodes::optimization_nodes::default_expression(node.kind).is_some() {
-            ui.label(theme::small(
-                "最適化: x は探索変数。反復: x は前回の値、y は反復番号。",
-            ));
-            if let Some(n) = self.project.graph.node_mut(id) {
-                ui.add(
-                    egui::TextEdit::singleline(&mut n.script).char_limit(nodes::expr::MAX_EXPR_LEN),
-                );
-                if let Err(err) = nodes::expr::parse(&n.script) {
-                    ui.label(theme::small(err));
-                }
-            }
+            crate::script_ui::optimizer_expression_editor(ui, &mut self.project.graph, id);
         }
         if node.kind == NodeKind::OptEvolution {
             // Also check changes earlier in this frame, before EditTracker
@@ -6550,6 +6553,13 @@ impl eframe::App for NodesApp {
                 && !self.keyboard_bindings.ime_blocked,
         );
         let _ui_sample = crate::ui_profile::begin(ctx);
+        if ui_polish::profiler_enabled() {
+            puffin::GlobalProfiler::lock().new_frame();
+            if !puffin_egui::profiler_window(ctx) {
+                // Closing the window turns the session setting off; the saved value is unchanged.
+                ui_polish::set_profiler(false);
+            }
+        }
         self.compute_tick(ctx);
         self.finish_pending_3dm_export();
         self.cage_edit

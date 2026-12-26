@@ -1183,6 +1183,7 @@ pub(crate) fn evaluate_node(
     outputs: &Outputs,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Tree, String> {
+    puffin::profile_scope!("node_eval", node.kind.spec().label);
     // A fixed node returns its stored value and never runs its (cut) upstream computation.
     if let Some(baked) = &node.baked {
         return crate::baked::decode_tree(&baked.data, cancel);

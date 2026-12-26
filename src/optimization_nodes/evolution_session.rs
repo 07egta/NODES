@@ -52,7 +52,13 @@ impl EvolutionRequest {
         let inputs = node_inputs(node, &evaluation.outputs, &|| false)?
             .into_iter()
             .map(Cow::into_owned)
-            .collect();
+            .collect::<Vec<_>>();
+        // The interactive session reports genetic-generation progress, so it
+        // must not silently run the genetic solver when CMA-ES or NSGA-II is
+        // selected on the node.
+        if scalar(&inputs, 6)? != 0. {
+            return Err("対話探索は解法 0（遺伝的）のみ対応しています。".into());
+        }
         Ok(Self {
             inputs,
             script: node.script.clone(),
@@ -67,7 +73,12 @@ impl EvolutionRequest {
         stop: &AtomicBool,
         observe: impl FnMut(GenerationProgress),
     ) -> Result<Vec<f64>, String> {
-        let limit = scalar(&self.inputs, 6)?;
+        // `method` sits before the trailing time limit in the node's inputs;
+        // read the limit from the last slot like `optimization_nodes::run`.
+        let limit = scalar(
+            &self.inputs,
+            self.inputs.len().checked_sub(1).ok_or("入力なし")?,
+        )?;
         if !(1. ..=2000.).contains(&limit) || limit.fract() != 0. {
             return Err("時間上限が無効です。".into());
         }
