@@ -1506,6 +1506,7 @@ impl NodesApp {
         ctx: &egui::Context,
     ) {
         crate::gcode_ui::script_project_changed(ctx);
+        crate::script_ui::optimizer_project_changed(ctx);
         self.replaced_document_this_frame = true;
         self.study_window = Default::default();
         // An unaccepted picker or pending target still references the

@@ -88,6 +88,50 @@ pub fn script_editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) {
     ui.data_mut(|d| d.insert_temp(key, (buffer, base)));
 }
 
+#[derive(Clone, Default)]
+struct OptimizerEditDocument {
+    revision: u64,
+    widgets: std::collections::BTreeSet<NodeId>,
+    buffers: std::collections::BTreeMap<NodeId, (String, String)>,
+}
+
+fn optimizer_edits_key() -> egui::Id {
+    egui::Id::new("optimizer_script_edit_document")
+}
+
+fn optimizer_widget_id(revision: u64, id: NodeId) -> egui::Id {
+    egui::Id::new(("optimizer_script", revision, id))
+}
+
+/// Clear drafts and the TextEdit identity on document replacement. A different
+/// document can have the same numeric NodeId and the same last-saved script.
+pub(crate) fn optimizer_project_changed(ctx: &egui::Context) {
+    let retired = ctx.data_mut(|data| {
+        let edits = data.get_temp_mut_or_default::<OptimizerEditDocument>(optimizer_edits_key());
+        let revision = edits.revision;
+        let widgets = std::mem::take(&mut edits.widgets);
+        edits.revision = edits.revision.wrapping_add(1);
+        edits.buffers.clear();
+        let retired: Vec<_> = widgets
+            .into_iter()
+            .map(|id| optimizer_widget_id(revision, id))
+            .collect();
+        for &id in &retired {
+            data.remove::<egui::text_edit::TextEditState>(id);
+        }
+        retired
+    });
+    if !retired.is_empty() {
+        ctx.memory_mut(|memory| {
+            if let Some(id) = memory.focused()
+                && retired.contains(&id)
+            {
+                memory.surrender_focus(id);
+            }
+        });
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OptimizerScriptKind {
     SingleLine,
@@ -149,17 +193,20 @@ pub fn optimizer_expression_editor(ui: &mut egui::Ui, graph: &mut Graph, id: Nod
             ));
         }
     }
-    let key = egui::Id::new(("optimizer_script_buffer", id));
-    let (mut buffer, mut base): (String, String) = ui
-        .data_mut(|data| data.get_temp::<(String, String)>(key))
-        .unwrap_or_else(|| (node.script.clone(), node.script.clone()));
+    let (revision, draft) = ui.data_mut(|data| {
+        let edits = data.get_temp_mut_or_default::<OptimizerEditDocument>(optimizer_edits_key());
+        edits.widgets.insert(id);
+        (edits.revision, edits.buffers.remove(&id))
+    });
+    let (mut buffer, mut base) =
+        draft.unwrap_or_else(|| (node.script.clone(), node.script.clone()));
     if base != node.script {
         buffer = node.script.clone();
         base = node.script.clone();
     }
     let limit = nodes::script::MAX_SCRIPT_BYTES;
     let mut edit = egui::TextEdit::multiline(&mut buffer)
-        .id(egui::Id::new(("optimizer_script", id)))
+        .id(optimizer_widget_id(revision, id))
         .code_editor()
         .desired_rows(3)
         .desired_width(f32::INFINITY)
@@ -192,7 +239,13 @@ pub fn optimizer_expression_editor(ui: &mut egui::Ui, graph: &mut Graph, id: Nod
             }
         }
     }
-    ui.data_mut(|data| data.insert_temp(key, (buffer, base)));
+    if buffer != base {
+        ui.data_mut(|data| {
+            data.get_temp_mut_or_default::<OptimizerEditDocument>(optimizer_edits_key())
+                .buffers
+                .insert(id, (buffer, base));
+        });
+    }
 }
 
 /// Names are taken from the parsed tree, not guessed from the source text.
@@ -912,7 +965,12 @@ mod formula_overflow_tests {
 
         fn focus(&mut self) {
             self.frame(vec![]);
-            let field = egui::Id::new(("optimizer_script", self.id));
+            let id = self.id;
+            let field = self.ctx.data_mut(|data| {
+                let edits =
+                    data.get_temp_mut_or_default::<OptimizerEditDocument>(optimizer_edits_key());
+                optimizer_widget_id(edits.revision, id)
+            });
             self.ctx.memory_mut(|memory| memory.request_focus(field));
             self.frame(vec![]);
         }
@@ -1009,5 +1067,48 @@ mod formula_overflow_tests {
         assert_eq!(edit.script(), lines);
         let limit_note = format!("上限 {} バイト", script::MAX_SCRIPT_BYTES);
         assert!(painted(&frame, &limit_note).is_some());
+    }
+
+    #[test]
+    fn optimizer_replacement_document_with_same_id_and_script_drops_oversized_draft() {
+        let mut edit = Optimizer::evolution(2.);
+        edit.focus();
+        let oversized = "あ".repeat(3_000);
+        let limit_note = format!("上限 {} バイト", script::MAX_SCRIPT_BYTES);
+        let frame = edit.paste(&oversized);
+        assert_eq!(edit.script(), OLD);
+        assert!(painted(&frame, &limit_note).is_some());
+
+        let mut replacement = Graph::default();
+        let replacement_id = replacement.add(NodeKind::OptEvolution, [0., 0.]).unwrap();
+        assert_eq!(replacement_id, edit.id);
+        let node = replacement.node_mut(replacement_id).unwrap();
+        node.script = OLD.into();
+        node.params.insert("method".into(), 2.);
+        let id = edit.id;
+        let old_widget = edit.ctx.data_mut(|data| {
+            let edits =
+                data.get_temp_mut_or_default::<OptimizerEditDocument>(optimizer_edits_key());
+            optimizer_widget_id(edits.revision, id)
+        });
+        assert!(edit.ctx.data_mut(|data| {
+            data.get_persisted::<egui::text_edit::TextEditState>(old_widget)
+                .is_some()
+        }));
+        optimizer_project_changed(&edit.ctx);
+        assert!(edit.ctx.data_mut(|data| {
+            data.get_persisted::<egui::text_edit::TextEditState>(old_widget)
+                .is_none()
+                && data
+                    .get_temp::<OptimizerEditDocument>(optimizer_edits_key())
+                    .is_some_and(|edits| edits.buffers.is_empty() && edits.widgets.is_empty())
+        }));
+        edit.graph = replacement;
+
+        let frame = edit.frame(vec![]);
+        assert!(painted(&frame, &limit_note).is_none());
+        edit.focus();
+        edit.paste("x + 1");
+        assert_eq!(edit.script(), "x + 1");
     }
 }
