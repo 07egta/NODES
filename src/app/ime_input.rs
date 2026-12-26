@@ -75,6 +75,9 @@ struct Draft {
     base: String,
     text: String,
     frame: u64,
+    // Cursor and local undo history from before preedit entered the temporary
+    // TextEdit state; restoring it on cancel keeps them without the preedit.
+    restore: egui::text_edit::TextEditState,
 }
 
 pub(super) fn discard(ui: &mut egui::Ui, id: egui::Id) {
@@ -85,6 +88,29 @@ pub(super) fn discard_at(ctx: &egui::Context, id: egui::Id) {
     ctx.data_mut(|data| {
         data.remove::<Draft>(id.with("ime_draft"));
         data.remove::<egui::text_edit::TextEditState>(id);
+    });
+}
+
+fn snapshot_state(ctx: &egui::Context, id: egui::Id) -> egui::text_edit::TextEditState {
+    let current = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
+    let mut snapshot = egui::text_edit::TextEditState::default();
+    snapshot.cursor = current.cursor;
+    // Deep-copy the Undoer so later preedit text cannot enter the snapshot.
+    snapshot.set_undoer(current.undoer());
+    snapshot
+}
+
+fn restore_state(ctx: &egui::Context, id: egui::Id, state: Option<egui::text_edit::TextEditState>) {
+    ctx.data_mut(|data| {
+        data.remove::<Draft>(id.with("ime_draft"));
+        match state {
+            Some(state) => {
+                data.insert_persisted(id, state);
+            }
+            None => {
+                data.remove::<egui::text_edit::TextEditState>(id);
+            }
+        }
     });
 }
 
@@ -149,13 +175,23 @@ fn text_field(
     let valid = draft.as_ref().is_some_and(|draft| {
         focused && draft.base == value && frame.saturating_sub(draft.frame) <= 1
     });
-    if draft.is_some() && !valid {
-        discard(ui, id);
-    }
-    let mut text = if valid {
-        draft.expect("validated draft").text
-    } else {
-        value.to_owned()
+    let draft = match draft {
+        Some(draft) if !valid => {
+            if draft.base == value {
+                // Composition was interrupted by focus loss or a skipped frame.
+                // Restore the pre-composition state instead of also discarding
+                // the caret and local undo history with the preedit buffer.
+                restore_state(ui.ctx(), id, Some(draft.restore));
+            } else {
+                discard(ui, id);
+            }
+            None
+        }
+        draft => draft,
+    };
+    let (mut text, restore) = match draft {
+        Some(draft) => (draft.text, Some(draft.restore)),
+        None => (value.to_owned(), None),
     };
     let (state, escape) = ui.input(|i| {
         let events = if focused {
@@ -178,6 +214,11 @@ fn text_field(
             }),
         )
     });
+    let restore = if state.active {
+        Some(restore.unwrap_or_else(|| snapshot_state(ui.ctx(), id)))
+    } else {
+        restore
+    };
     if focused && state.guarded {
         // The OS has already received these keys. Do not let the app's edit
         // widget surrender focus, insert a newline or move the preedit cursor.
@@ -219,6 +260,7 @@ fn text_field(
         });
     }
     if state.active && response.has_focus() {
+        let restore = restore.expect("active composition snapshot");
         ui.data_mut(|data| {
             data.insert_temp(
                 id.with("ime_draft"),
@@ -226,13 +268,14 @@ fn text_field(
                     base: value.to_owned(),
                     text,
                     frame,
+                    restore,
                 },
             );
         });
         return (response, None);
     }
     if state.canceled || (state.active && !response.has_focus()) {
-        discard(ui, id);
+        restore_state(ui.ctx(), id, restore);
         ui.ctx().request_repaint();
         return (response, None);
     }
@@ -263,6 +306,16 @@ mod tests {
 
     fn ime(event: ImeEvent) -> Event {
         Event::Ime(event)
+    }
+
+    fn command_key(key: Key) -> Event {
+        Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND | egui::Modifiers::CTRL,
+        }
     }
 
     fn key(key: Key, repeat: bool) -> Event {
@@ -388,9 +441,14 @@ mod tests {
         }
 
         fn run(&mut self, events: Vec<Event>) -> egui::FullOutput {
+            self.run_with_time(None, events)
+        }
+
+        fn run_with_time(&mut self, time: Option<f64>, events: Vec<Event>) -> egui::FullOutput {
             self.ctx.run(
                 egui::RawInput {
                     focused: true,
+                    time,
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
                         egui::vec2(640., 400.),
@@ -466,6 +524,98 @@ mod tests {
         }]);
         field.run(vec![key(Key::Escape, false)]);
         assert!(!field.ctx.memory(|memory| memory.has_focus(field.id)));
+    }
+
+    #[test]
+    fn native_multiline_cancel_preserves_middle_caret_and_prior_undo_history() {
+        let mut field = Field::new_multiline();
+        // Insert before "A" so the prior undo point is "A" and the caret stays
+        // in the middle of "BA" when composition starts and is canceled.
+        field.run_with_time(Some(1.0), vec![Event::Text("B".into())]);
+        assert_eq!(field.value, "BA");
+        field.run_with_time(Some(3.0), vec![]);
+        let before = egui::text_edit::TextEditState::load(&field.ctx, field.id)
+            .unwrap()
+            .cursor
+            .char_range()
+            .unwrap();
+        assert!(before.is_empty());
+        assert_eq!(before.primary.index, 1);
+
+        field.run_with_time(
+            Some(3.1),
+            vec![
+                ime(ImeEvent::Enabled),
+                ime(ImeEvent::Preedit("にほん".into())),
+            ],
+        );
+        assert_eq!(field.value, "BA");
+        assert!(composing(&field.ctx, field.id));
+
+        field.run_with_time(
+            Some(3.2),
+            vec![
+                key(Key::Escape, false),
+                ime(ImeEvent::Preedit(String::new())),
+                ime(ImeEvent::Disabled),
+            ],
+        );
+        assert_eq!(field.value, "BA");
+        assert!(!field.value.contains("にほん"));
+        assert!(!composing(&field.ctx, field.id));
+        let restored = egui::text_edit::TextEditState::load(&field.ctx, field.id)
+            .expect("cancellation must restore the field state");
+        let caret = restored
+            .cursor
+            .char_range()
+            .expect("cancellation must restore the caret");
+        assert!(caret.is_empty());
+        assert_eq!(caret.primary.index, 1);
+        assert!(restored.undoer().has_undo(&(caret, field.value.clone())));
+
+        field.run_with_time(Some(3.3), vec![command_key(Key::Z)]);
+        assert_eq!(field.value, "A");
+        assert!(!field.value.contains("にほん"));
+        assert!(field.ctx.memory(|memory| memory.has_focus(field.id)));
+    }
+
+    #[test]
+    fn cancellation_restores_state_without_preedit_in_undo_history() {
+        let mut field = Field::new_multiline();
+        field.run_with_time(Some(1.0), vec![Event::Text("B".into())]);
+        field.run_with_time(Some(3.0), vec![]);
+        field.run_with_time(
+            Some(3.1),
+            vec![
+                ime(ImeEvent::Enabled),
+                ime(ImeEvent::Preedit("にほん".into())),
+            ],
+        );
+        assert_eq!(field.value, "BA");
+        // Let egui's Undoer record the preedit as a settled undo point before
+        // an empty commit cancels the composition.
+        field.run_with_time(Some(5.0), vec![]);
+        field.run_with_time(
+            Some(5.1),
+            vec![
+                ime(ImeEvent::Commit(String::new())),
+                ime(ImeEvent::Disabled),
+            ],
+        );
+        assert_eq!(field.value, "BA");
+        assert!(!composing(&field.ctx, field.id));
+        let restored = egui::text_edit::TextEditState::load(&field.ctx, field.id)
+            .expect("cancellation must restore the field state");
+        let caret = restored
+            .cursor
+            .char_range()
+            .expect("cancellation must restore the caret");
+        assert!(caret.is_empty());
+        assert_eq!(caret.primary.index, 1);
+
+        field.run_with_time(Some(5.2), vec![command_key(Key::Z)]);
+        assert_eq!(field.value, "A");
+        assert!(!field.value.contains("にほん"));
     }
 
     #[test]
