@@ -1709,14 +1709,8 @@ impl Viewport {
             {
                 self.precision_measure.clear();
             }
-            self.precision_measure.paint(
-                &painter,
-                rect,
-                camera,
-                ink,
-                self.geometry_generation,
-                self.geometry_hash,
-            );
+            self.precision_measure
+                .paint(&painter, rect, camera, ink, self.geometry_generation);
         }
         if self.dimension_axes.iter().any(|&shown| shown)
             && let Some(bounds) = self.model_box()
@@ -2001,11 +1995,8 @@ impl Viewport {
         // missing, stale or disabled snap never falls through into selection.
         if was_capturing && response.clicked() {
             if !response.double_clicked() && !alt && measuring {
-                self.precision_measure.capture_hit(
-                    measurement_hit,
-                    self.geometry_generation,
-                    self.geometry_hash,
-                );
+                self.precision_measure
+                    .capture_hit(measurement_hit, self.geometry_generation);
             }
             return None;
         }
@@ -2134,7 +2125,7 @@ impl Viewport {
         self.snap.controls(ui);
         egui::CollapsingHeader::new("精密計測（世界XYZ）").show(ui, |ui| {
             self.precision_measure
-                .controls(ui, self.geometry_generation, self.geometry_hash)
+                .controls(ui, self.geometry_generation)
         });
         ui.horizontal_wrapped(|ui| {
             let before = ui_polish::nav_preset();
@@ -4677,24 +4668,22 @@ mod box_select_gesture_tests {
         let legacy_generation = fixture.view.generation;
         let fingerprint = fixture.view.geometry_hash;
         fixture.view.precision_measure.begin_capture();
-        fixture.view.precision_measure.capture_hit(
-            Some(([0., 0., 0.], false)),
-            geometry,
-            fingerprint,
-        );
-        fixture.view.precision_measure.capture_hit(
-            Some(([60., 0., 0.], false)),
-            geometry,
-            fingerprint,
-        );
+        fixture
+            .view
+            .precision_measure
+            .capture_hit(Some(([0., 0., 0.], false)), geometry);
+        fixture
+            .view
+            .precision_measure
+            .capture_hit(Some(([60., 0., 0.], false)), geometry);
         let overlay = |view: &Viewport| {
             view.precision_measure
-                .confirmed_overlay_text(view.geometry_generation, view.geometry_hash)
+                .confirmed_overlay_text(view.geometry_generation)
         };
         assert_eq!(overlay(&fixture.view).as_deref(), Some("60.0 mm"));
 
         // A selection-only update advances the legacy generation for capture
-        // and section caches, but the geometry fingerprint is unchanged.
+        // and section caches, but the geometry generation is unchanged.
         fixture.items[0].selected = true;
         fixture.view.ensure_scene(&fixture.items);
         assert_ne!(fixture.view.generation, legacy_generation);
@@ -4710,30 +4699,27 @@ mod box_select_gesture_tests {
         assert!(fixture.view.geometry_generation > geometry);
         assert_eq!(overlay(&fixture.view).as_deref(), Some("確定時 60.0 mm"));
 
-        // Returning to the exact confirmed fingerprint clears stale even
-        // though the legacy and geometry generations both advanced.
+        // Returning to the same fingerprint cannot clear stale because the
+        // geometry generation advanced; fingerprint reuse is not identity.
         fixture.view.ensure_scene(&fixture.items);
         assert_eq!(fixture.view.geometry_hash, fingerprint);
         assert!(fixture.view.geometry_generation > geometry);
-        assert_eq!(overlay(&fixture.view).as_deref(), Some("60.0 mm"));
+        assert_eq!(overlay(&fixture.view).as_deref(), Some("確定時 60.0 mm"));
 
-        // A different fingerprint marks the same result stale again.
+        // A different fingerprint keeps the same result stale.
         fixture.view.ensure_scene(&moved);
         assert_eq!(overlay(&fixture.view).as_deref(), Some("確定時 60.0 mm"));
 
         let new_geometry = fixture.view.geometry_generation;
-        let new_fingerprint = fixture.view.geometry_hash;
         fixture.view.precision_measure.begin_capture();
-        fixture.view.precision_measure.capture_hit(
-            Some(([10., 0., 0.], false)),
-            new_geometry,
-            new_fingerprint,
-        );
-        fixture.view.precision_measure.capture_hit(
-            Some(([10., 0., 5.], false)),
-            new_geometry,
-            new_fingerprint,
-        );
+        fixture
+            .view
+            .precision_measure
+            .capture_hit(Some(([10., 0., 0.], false)), new_geometry);
+        fixture
+            .view
+            .precision_measure
+            .capture_hit(Some(([10., 0., 5.], false)), new_geometry);
         assert_eq!(overlay(&fixture.view).as_deref(), Some("5.0 mm"));
     }
 
@@ -4746,15 +4732,14 @@ mod box_select_gesture_tests {
         fixture
             .view
             .precision_measure
-            .capture_hit(Some(([0., 0., 0.], false)), geometry, old_hash);
-        fixture.view.precision_measure.capture_hit(
-            Some(([60., 0., 0.], false)),
-            geometry,
-            old_hash,
-        );
+            .capture_hit(Some(([0., 0., 0.], false)), geometry);
+        fixture
+            .view
+            .precision_measure
+            .capture_hit(Some(([60., 0., 0.], false)), geometry);
         let overlay = |view: &Viewport| {
             view.precision_measure
-                .confirmed_overlay_text(view.geometry_generation, view.geometry_hash)
+                .confirmed_overlay_text(view.geometry_generation)
         };
 
         // Keep the old Arc alive so the replacement cannot reuse its address.
@@ -4779,21 +4764,18 @@ mod box_select_gesture_tests {
         assert_eq!(fixture.view.geometry_generation, geometry.wrapping_add(1));
         assert_eq!(overlay(&fixture.view).as_deref(), Some("確定時 60.0 mm"));
 
-        // The rebuilt fingerprint is now current: a fresh confirmation clears
-        // the label and repeating the same fingerprint does not advance it.
+        // The rebuilt generation is now current: a fresh confirmation is
+        // unmarked and repeating the same scene does not advance it.
         let new_geometry = fixture.view.geometry_generation;
-        let new_hash = fixture.view.geometry_hash;
         fixture.view.precision_measure.begin_capture();
-        fixture.view.precision_measure.capture_hit(
-            Some(([0., 0., 0.], false)),
-            new_geometry,
-            new_hash,
-        );
-        fixture.view.precision_measure.capture_hit(
-            Some(([60., 0., 0.], false)),
-            new_geometry,
-            new_hash,
-        );
+        fixture
+            .view
+            .precision_measure
+            .capture_hit(Some(([0., 0., 0.], false)), new_geometry);
+        fixture
+            .view
+            .precision_measure
+            .capture_hit(Some(([60., 0., 0.], false)), new_geometry);
         assert_eq!(overlay(&fixture.view).as_deref(), Some("60.0 mm"));
         let same_hash = fixture.view.geometry_hash;
         fixture.view.ensure_scene(&replacement);
@@ -4806,11 +4788,11 @@ mod box_select_gesture_tests {
     fn active_capture_continues_on_selection_change_and_aborts_on_geometry_change() {
         let mut fixture = BoxGestureFixture::new();
         fixture.view.precision_measure.begin_capture();
-        fixture.view.precision_measure.capture_hit(
-            Some(([0., 0., 0.], false)),
-            fixture.view.geometry_generation,
-            fixture.view.geometry_hash,
-        );
+        let geometry = fixture.view.geometry_generation;
+        fixture
+            .view
+            .precision_measure
+            .capture_hit(Some(([0., 0., 0.], false)), geometry);
         assert!(fixture.view.precision_measure.capturing());
         let legacy_generation = fixture.view.generation;
 
@@ -4821,11 +4803,11 @@ mod box_select_gesture_tests {
         assert_ne!(fixture.view.generation, legacy_generation);
         assert!(fixture.view.precision_measure.capturing());
         assert!(fixture.view.precision_measure.captured_value().is_none());
-        fixture.view.precision_measure.capture_hit(
-            Some(([60., 0., 0.], false)),
-            fixture.view.geometry_generation,
-            fixture.view.geometry_hash,
-        );
+        let geometry = fixture.view.geometry_generation;
+        fixture
+            .view
+            .precision_measure
+            .capture_hit(Some(([60., 0., 0.], false)), geometry);
         assert!(!fixture.view.precision_measure.capturing());
         assert_eq!(fixture.view.precision_measure.captured_value(), Some(60.0));
 
@@ -4836,7 +4818,6 @@ mod box_select_gesture_tests {
         fixture.view.precision_measure.capture_hit(
             Some(([0., 0., 0.], false)),
             fixture.view.geometry_generation,
-            fixture.view.geometry_hash,
         );
         fixture.items[0].tree = Tree::single(Value::Point([10., 0., 0.]));
         fixture.frame(egui::Modifiers::NONE, vec![]);
@@ -4846,9 +4827,58 @@ mod box_select_gesture_tests {
         fixture.view.precision_measure.capture_hit(
             Some(([60., 0., 0.], false)),
             fixture.view.geometry_generation,
-            fixture.view.geometry_hash,
         );
         assert!(fixture.view.precision_measure.captured_value().is_none());
+    }
+
+    #[test]
+    fn reused_curve_fingerprint_does_not_clear_historical_overlay() {
+        let mut fixture = BoxGestureFixture::new();
+        let confirmed_geometry = fixture.view.geometry_generation;
+        let confirmed_fingerprint = fixture.view.geometry_hash;
+        fixture.view.precision_measure.begin_capture();
+        fixture
+            .view
+            .precision_measure
+            .capture_hit(Some(([0., 0., 0.], false)), confirmed_geometry);
+        fixture
+            .view
+            .precision_measure
+            .capture_hit(Some(([60., 0., 0.], false)), confirmed_geometry);
+        let overlay = |view: &Viewport| {
+            view.precision_measure
+                .confirmed_overlay_text(view.geometry_generation)
+        };
+        assert_eq!(overlay(&fixture.view).as_deref(), Some("60.0 mm"));
+
+        // Drop the scene's source Arc without reusing its allocation address.
+        let moved = vec![PreviewItem {
+            node_id: POINT_NODE,
+            tree: Tree::single(Value::Point([10., 0., 0.])),
+            selected: false,
+        }];
+        fixture.view.ensure_scene(&moved);
+        assert_eq!(overlay(&fixture.view).as_deref(), Some("確定時 60.0 mm"));
+
+        // A different curve in the same allocation keeps the pointer-based
+        // geometry fingerprint from A while changing the displayed shape.
+        let value = fixture
+            .items
+            .iter_mut()
+            .find(|item| item.node_id == CURVE_NODE)
+            .and_then(|item| item.tree.branches.values_mut().next())
+            .and_then(|values| values.first_mut())
+            .expect("curve fixture value");
+        let Value::Curve(curve) = value else {
+            panic!("expected curve fixture value");
+        };
+        let curve = Arc::get_mut(curve).expect("old scene released its source Arc");
+        curve.points = vec![[-20., 0., 0.], [20., 0., 0.]];
+
+        fixture.view.ensure_scene(&fixture.items);
+        assert_eq!(fixture.view.geometry_hash, confirmed_fingerprint);
+        assert!(fixture.view.geometry_generation > confirmed_geometry);
+        assert_eq!(overlay(&fixture.view).as_deref(), Some("確定時 60.0 mm"));
     }
 
     impl BoxGestureFixture {
