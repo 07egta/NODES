@@ -1354,6 +1354,11 @@ fn outward(ring: &[[f64; 2]], d: f64) -> Option<Vec<[f64; 2]>> {
 const FIRST_LAYER_PATH_LIMIT: &str =
     "経路が多すぎます。層の高さやサンプル間隔を大きくするか、形状を小さくしてください。";
 const FIRST_LAYER_OVERLAP: &str = "ブリムまたはスカートが別の輪郭、または別のブリム・スカートと重なります。物体どうしを離すか、ブリム幅やスカート隙間を小さくしてください。";
+const FIRST_LAYER_SELF_INTERSECTION: &str = "ブリムまたはスカートが細い凹部で自己交差します。形状を単純化するか、ブリム幅やスカート隙間を小さくしてください。";
+const FIRST_LAYER_SELF_INTERSECTION_LIMIT: &str = "ブリムまたはスカートの自己交差確認が計算量上限を超えました。形状を単純化するか、サンプル間隔を大きくしてください。";
+/// Segment-pair candidates one contour job may test for self-intersection.
+const MAX_FIRST_LAYER_SELF_INTERSECTION_CHECKS: usize = 8_000_000;
+const SELF_INTERSECTION_CANCEL_STRIDE: usize = 1024;
 
 #[derive(Clone, Copy, Debug)]
 struct RingBounds {
@@ -1474,6 +1479,97 @@ fn ring_touches_path(ring: &[[f64; 2]], path: &PathSeg, margin: f64) -> bool {
         }
     }
     false
+}
+
+/// Test a closed ring for crossings or touches between non-adjacent edges.
+/// A simple x-sweep keeps the candidate pairs bounded; the shared `remaining`
+/// budget and cancellation are checked explicitly during the scan.
+fn ring_self_intersects(
+    ring: &[[f64; 2]],
+    remaining: &mut usize,
+    cancel: &dyn Fn() -> bool,
+) -> Result<bool, String> {
+    const EPS: f64 = 1e-9;
+    const BOUNDS_CANCEL_STRIDE: usize = 1024;
+    const SEGMENT_CANCEL_STRIDE: usize = 256;
+    let n = ring.len();
+    if n < 4 {
+        return Ok(false);
+    }
+    cancelled(cancel)?;
+    let mut bounds = Vec::with_capacity(n);
+    for (i, &a) in ring.iter().enumerate() {
+        if i.is_multiple_of(BOUNDS_CANCEL_STRIDE) {
+            cancelled(cancel)?;
+        }
+        let b = ring[(i + 1) % n];
+        bounds.push(RingBounds {
+            min: [a[0].min(b[0]), a[1].min(b[1])],
+            max: [a[0].max(b[0]), a[1].max(b[1])],
+        });
+    }
+    let mut by_min: Vec<usize> = (0..n).collect();
+    let mut by_max = by_min.clone();
+    by_min.sort_unstable_by(|&a, &b| {
+        bounds[a].min[0]
+            .total_cmp(&bounds[b].min[0])
+            .then(a.cmp(&b))
+    });
+    by_max.sort_unstable_by(|&a, &b| {
+        bounds[a].max[0]
+            .total_cmp(&bounds[b].max[0])
+            .then(a.cmp(&b))
+    });
+    cancelled(cancel)?;
+    let mut active: Vec<usize> = Vec::new();
+    let mut slot_of: Vec<usize> = vec![usize::MAX; n];
+    let mut expired = 0usize;
+    let mut steps = 0usize;
+    for (step, &i) in by_min.iter().enumerate() {
+        if step.is_multiple_of(SEGMENT_CANCEL_STRIDE) {
+            cancelled(cancel)?;
+        }
+        while expired < n && bounds[by_max[expired]].max[0] + EPS < bounds[i].min[0] {
+            let gone = by_max[expired];
+            let slot = slot_of[gone];
+            if slot != usize::MAX {
+                active.swap_remove(slot);
+                if let Some(&moved) = active.get(slot) {
+                    slot_of[moved] = slot;
+                }
+                slot_of[gone] = usize::MAX;
+            }
+            expired += 1;
+        }
+        let a0 = ring[i];
+        let a1 = ring[(i + 1) % n];
+        for &j in &active {
+            if *remaining == 0 {
+                return Err(FIRST_LAYER_SELF_INTERSECTION_LIMIT.into());
+            }
+            *remaining -= 1;
+            steps += 1;
+            if steps.is_multiple_of(SELF_INTERSECTION_CANCEL_STRIDE) {
+                cancelled(cancel)?;
+            }
+            if j == (i + 1) % n || (j + 1) % n == i {
+                continue;
+            }
+            let a = bounds[i];
+            let b = bounds[j];
+            if a.max[1] + EPS < b.min[1] || b.max[1] + EPS < a.min[1] {
+                continue;
+            }
+            let b0 = ring[j];
+            let b1 = ring[(j + 1) % n];
+            if segments_intersect(a0, a1, b0, b1) {
+                return Ok(true);
+            }
+        }
+        slot_of[i] = active.len();
+        active.push(i);
+    }
+    Ok(false)
 }
 
 /// Validate and count the brim lines before building any ring.
@@ -1777,6 +1873,7 @@ fn contour_paths(
             };
             let footprint_clearance = wall_edge + bead;
             let ring_clearance = bead + bead;
+            let mut self_intersection_budget = MAX_FIRST_LAYER_SELF_INTERSECTION_CHECKS;
             let mut rings: Vec<FirstLayerRingRecord> = Vec::new();
             first_layer_rings(
                 &footprint,
@@ -1800,6 +1897,11 @@ fn contour_paths(
                     let Some(bounds) = ring_bounds(&ring) else {
                         return Ok(());
                     };
+                    // Same-source neighbours may touch by design, but one ring
+                    // folding across itself is invalid.
+                    if ring_self_intersects(&ring, &mut self_intersection_budget, cancel)? {
+                        return Err(FIRST_LAYER_SELF_INTERSECTION.into());
+                    }
                     for (other_index, other) in footprint.iter().enumerate() {
                         if other_index == source {
                             continue;
@@ -2408,6 +2510,64 @@ mod tests {
                 "inset={inset}"
             );
         }
+    }
+
+    #[test]
+    fn self_intersecting_concave_first_layer_ring_is_rejected() {
+        let u = vec![
+            [40.0, 40.0],
+            [70.0, 40.0],
+            [70.0, 60.0],
+            [52.0, 60.0],
+            [52.0, 45.0],
+            [50.0, 45.0],
+            [50.0, 60.0],
+            [40.0, 60.0],
+        ];
+        let job = job_with_loops(vec![u.clone()]);
+        let err = contour_paths(
+            &job,
+            first_layer_cfg(FirstLayer {
+                brim_width: 3.0,
+                ..FirstLayer::default()
+            }),
+            &never,
+        )
+        .unwrap_err();
+        assert_eq!(err, FIRST_LAYER_SELF_INTERSECTION);
+
+        // Two brim lines reach only d = 0.42 and 0.84 mm, below the 1 mm
+        // half-width of the 2 mm notch; expected touching beads stay accepted.
+        let (paths, notes) = contour_paths(
+            &job_with_loops(vec![u]),
+            first_layer_cfg(FirstLayer {
+                brim_width: 0.8,
+                ..FirstLayer::default()
+            }),
+            &never,
+        )
+        .unwrap();
+        assert!(notes.is_empty());
+        assert_eq!(
+            paths
+                .iter()
+                .filter(|p| p.layer == 0 && p.closed && p.kind == PathKind::Outer)
+                .count(),
+            3
+        );
+    }
+
+    #[test]
+    fn first_layer_self_intersection_budget_and_cancel_are_explicit() {
+        let ring = square(0.0, 0.0, 10.0, 10.0);
+        let mut remaining = MAX_FIRST_LAYER_SELF_INTERSECTION_CHECKS;
+        assert!(!ring_self_intersects(&ring, &mut remaining, &never).unwrap());
+        let mut none = 0usize;
+        let err = ring_self_intersects(&ring, &mut none, &never).unwrap_err();
+        assert_eq!(err, FIRST_LAYER_SELF_INTERSECTION_LIMIT);
+        let stop = || true;
+        let err = ring_self_intersects(&ring, &mut remaining, &stop).unwrap_err();
+        assert_eq!(err, "計算を停止しました。");
     }
 
     #[test]
