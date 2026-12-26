@@ -4600,17 +4600,16 @@ impl NodesApp {
             crate::script_ui::expression_editor(ui, &mut self.project.graph, id, self.revision);
         }
         if nodes::optimization_nodes::default_expression(node.kind).is_some() {
-            ui.label(theme::small(
-                "最適化: x は探索変数。反復: x は前回の値、y は反復番号。",
-            ));
-            if let Some(n) = self.project.graph.node_mut(id) {
-                ui.add(
-                    egui::TextEdit::singleline(&mut n.script).char_limit(nodes::expr::MAX_EXPR_LEN),
-                );
-                if let Err(err) = nodes::expr::parse(&n.script) {
-                    ui.label(theme::small(err));
-                }
-            }
+            let evaluation_current = !self.stale()
+                && !self.replaced_document_this_frame
+                && same_calculation(&self.edits.previous.graph, &self.project.graph);
+            crate::script_ui::optimizer_expression_editor(
+                ui,
+                &mut self.project.graph,
+                id,
+                self.evaluation.as_ref(),
+                evaluation_current,
+            );
         }
         if node.kind == NodeKind::OptEvolution {
             // Also check changes earlier in this frame, before EditTracker
