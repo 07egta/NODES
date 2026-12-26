@@ -123,6 +123,55 @@ fn panel() -> Surface {
     )
 }
 
+fn flat_quadratic_patch(
+    domain_u: [f64; 2],
+    domain_v: [f64; 2],
+    x0: f64,
+    reverse_v: bool,
+) -> Surface {
+    let mut points = Vec::new();
+    let mut weights = Vec::new();
+    for i in 0..3 {
+        for j in 0..3 {
+            let u = i as f64 / 2.;
+            let v = if reverse_v {
+                1. - j as f64 / 2.
+            } else {
+                j as f64 / 2.
+            };
+            points.push([x0 + 40. * u, 40. * v, 0.]);
+            weights.push(1.);
+        }
+    }
+    Surface::nurbs(
+        NurbsSurface::new(
+            3,
+            3,
+            2,
+            2,
+            vec![
+                domain_u[0],
+                domain_u[0],
+                domain_u[0],
+                domain_u[1],
+                domain_u[1],
+                domain_u[1],
+            ],
+            vec![
+                domain_v[0],
+                domain_v[0],
+                domain_v[0],
+                domain_v[1],
+                domain_v[1],
+                domain_v[1],
+            ],
+            points,
+            weights,
+        )
+        .unwrap(),
+    )
+}
+
 fn section(s: &Surface, constant_u: bool, t: f64, end: bool) -> Vec<[f64; 3]> {
     let g = s.iso_geometry(constant_u, t).unwrap();
     if end {
@@ -195,6 +244,42 @@ fn local_surface_match_holds_both_boundaries_through_g3() {
                 section(&matched, false, t, false),
                 section(&a, false, t, false)
             );
+        }
+    }
+}
+
+#[test]
+fn non_dyadic_auto_refined_matches_preserve_domains_and_reverse_edges() {
+    let make_target = |x, d| {
+        Surface::from_plane(PlaneSurface::new([x, 0., 0.], [40., 0., 0.], [0., 40., 0.]).unwrap())
+            .form_move([0.5, 0.5], [0., 0., d], 0, 0.05, &go)
+            .unwrap()
+    };
+    let a = flat_quadratic_patch([0.1, 0.4], [0.0, 0.3], 0., false);
+    let b = make_target(40., -4.);
+    for g in 0..=3 {
+        let matched = a.form_match(&b, [1, 0], [g, 3], false, 1., &go).unwrap();
+        assert_eq!(matched.native_domain(), a.native_domain());
+        for i in 0..=16 {
+            let t = i as f64 / 16.;
+            let new = section(&matched, false, t, true);
+            let target = section(&b, false, t, false);
+            for k in 0..=g {
+                same(new[k], target[k], [1e-10, 1e-9, 1e-7, 1e-5][k]);
+            }
+        }
+    }
+    let reversed_target = flat_quadratic_patch([1.2, 1.5], [-0.2, 0.1], 40., true);
+    let reversed = a
+        .form_match(&reversed_target, [1, 0], [3, 3], true, 1., &go)
+        .unwrap();
+    assert_eq!(reversed.native_domain(), a.native_domain());
+    for i in 0..=16 {
+        let t = i as f64 / 16.;
+        let new = section(&reversed, false, t, true);
+        let target = section(&reversed_target, false, 1. - t, false);
+        for k in 0..4 {
+            same(new[k], target[k], [1e-10, 1e-9, 1e-7, 1e-5][k]);
         }
     }
 }

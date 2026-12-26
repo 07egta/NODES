@@ -148,6 +148,58 @@ fn chart(s: &NurbsSurface, axis: usize, reverse: bool) -> Result<Vec<f64>> {
     Ok(normalized)
 }
 
+/// Compare normalized along-edge knot vectors within the roundoff of their native
+/// charts. Repeated knots must match as runs, and a tolerance that is not small
+/// compared with either neighboring span is rejected rather than merging a narrow
+/// span.
+fn same_normalized_knots(source_domain: [f64; 2], source: &[f64], target_domain: [f64; 2], target: &[f64]) -> bool {
+    if source.len() != target.len() {
+        return false;
+    }
+    let source_span = source_domain[1] - source_domain[0];
+    let target_span = target_domain[1] - target_domain[0];
+    if source_span <= 0.0 || !source_span.is_finite() || target_span <= 0.0 || !target_span.is_finite() {
+        return false;
+    }
+    // A knot refined in normalized coordinates and stored in a distant native
+    // domain loses precision in proportion to |domain| / span.
+    let source_scale = source_domain[0].abs().max(source_domain[1].abs()) / source_span;
+    let target_scale = target_domain[0].abs().max(target_domain[1].abs()) / target_span;
+    let tolerance = 4.0 * f64::EPSILON * (1.0 + source_scale + target_scale);
+    let mut i = 0;
+    while i < source.len() {
+        let mut source_end = i + 1;
+        while source_end < source.len() && source[source_end] == source[i] {
+            source_end += 1;
+        }
+        let mut target_end = i + 1;
+        while target_end < target.len() && target[target_end] == target[i] {
+            target_end += 1;
+        }
+        if source_end != target_end {
+            return false;
+        }
+        let difference = (source[i] - target[i]).abs();
+        if difference != 0.0 {
+            if !tolerance.is_finite() || difference > tolerance {
+                return false;
+            }
+            let mut gap = f64::INFINITY;
+            if i > 0 {
+                gap = gap.min(source[i] - source[i - 1]).min(target[i] - target[i - 1]);
+            }
+            if source_end < source.len() {
+                gap = gap.min(source[source_end] - source[i]).min(target[target_end] - target[i]);
+            }
+            if !gap.is_finite() || tolerance > gap * 0.125 {
+                return false;
+            }
+        }
+        i = source_end;
+    }
+    true
+}
+
 fn check_along_continuity(knots: &[f64], degree: usize, order: usize) -> Result<()> {
     let mut i = 0;
     while i < knots.len() {
@@ -243,7 +295,8 @@ fn match_impl(
         return Err(invalid("incompatible or excessive along-edge control counts or degrees"));
     }
     let along = chart(source, 1 - sd, false)?;
-    if along != chart(target, 1 - td, o.reverse_target_along)? {
+    let target_along = chart(target, 1 - td, o.reverse_target_along)?;
+    if !same_normalized_knots(source.domain()[1 - sd], &along, target.domain()[1 - td], &target_along) {
         return Err(invalid("normalized along-edge knot vectors differ; refine explicitly before matching"));
     }
     check_along_continuity(&along, source.degree()[1 - sd], order)?;
@@ -545,5 +598,27 @@ mod tests {
         assert!(r.max_position_error < 1e-8);
         assert!(r.max_curvature_error.unwrap() < 1e-8);
         assert_eq!(r.surface.point(0, 0), swapped.point(0, 0));
+    }
+
+    #[test]
+    fn normalized_knots_allow_roundoff_but_keep_multiplicity_and_narrow_spans() {
+        let unit = [0.0, 1.0];
+        let exact = [0.0, 0.0, 0.0, 0.0, 0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.0, 1.0, 1.0, 1.0, 1.0];
+        let mut nudged = exact;
+        nudged[5] = 0.125_f64.next_up();
+        nudged[11] = 0.875_f64.next_down();
+        assert!(same_normalized_knots(unit, &exact, unit, &nudged));
+        nudged[10] += 1e-9;
+        assert!(!same_normalized_knots(unit, &exact, unit, &nudged));
+
+        let repeated = [0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0];
+        let split = [0.0, 0.0, 0.0, 0.5, 0.5_f64.next_up(), 1.0, 1.0, 1.0];
+        assert!(!same_normalized_knots(unit, &repeated, unit, &split));
+
+        let narrow = [0.0, 0.0, 0.0, 0.5, 0.5_f64.next_up(), 1.0, 1.0, 1.0];
+        let next = 0.5_f64.next_up();
+        let shifted = [0.0, 0.0, 0.0, next, next.next_up(), 1.0, 1.0, 1.0];
+        assert!(!same_normalized_knots(unit, &narrow, unit, &shifted));
+        assert!(same_normalized_knots(unit, &narrow, unit, &narrow));
     }
 }
