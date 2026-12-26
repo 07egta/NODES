@@ -2019,35 +2019,59 @@ const WORKING_SIZE_MAX: f64 = 1.0e4;
 /// The size operands larger than [`WORKING_SIZE_MAX`] are brought to.
 const WORKING_SIZE: f64 = 100.0;
 
-/// Whether `m` is affine and its linear part is an orientation-preserving similarity:
-/// translation, rotation and a uniform positive scale, without shear, non-uniform scale or
-/// reflection. Only such transforms preserve a surface of revolution's handedness and profile
-/// representation when they are baked into a rebuilt [`mt::RevolutedCurve`].
-fn similarity_preserving_orientation(m: &mt::Matrix4) -> bool {
+/// A relative column-Gram distortion can move a point at radial distance `r` in the working
+/// frame by about this factor times the distortion times `r`. Sixteen is a conservative bound
+/// for the rotation-axis tilt and profile scaling to first order.
+const WORKING_SIMILARITY_ERROR_FACTOR: f64 = 16.0;
+/// Fraction of truck's absolute `mt::TOLERANCE` spent on a working-frame similarity rebuild.
+const WORKING_SIMILARITY_ERROR_FRACTION: f64 = 1.0e-3;
+
+/// Largest relative column-Gram distortion accepted for a rebuilt revolved profile. The
+/// working frame brings the larger operand to a diagonal of [`WORKING_SIZE`], so a profile point
+/// can move by at most about `WORKING_SIMILARITY_ERROR_FACTOR * d * WORKING_SIZE`; keeping that
+/// within `1e-3 * TOLERANCE` (1e-9 mm) bounds the similarity approximation well inside truck's
+/// absolute tolerance. The previous eight-epsilon rounding allowance remains a floor, and only
+/// the excess above it is new acceptance.
+fn working_similarity_distortion_limit() -> f64 {
+    let budget = WORKING_SIMILARITY_ERROR_FRACTION * mt::TOLERANCE;
+    (budget / (WORKING_SIMILARITY_ERROR_FACTOR * WORKING_SIZE)).max(8.0 * f64::EPSILON)
+}
+
+/// Relative column-Gram deviation of `m` from an orientation-preserving similarity, or `None`
+/// when `m` is not affine, finite, non-degenerate and orientation-preserving.
+fn similarity_distortion(m: &mt::Matrix4) -> Option<f64> {
     if m.x.w != 0.0 || m.y.w != 0.0 || m.z.w != 0.0 || m.w.w != 1.0 {
-        return false;
+        return None;
     }
     let [x, y, z, translation] = [m.x, m.y, m.z, m.w].map(|c| Vec3::new(c.x, c.y, c.z));
     if ![x, y, z, translation].into_iter().all(Vec3::is_finite) {
-        return false;
+        return None;
     }
     let max_component = [x, y, z].into_iter().flat_map(|v| [v.x.abs(), v.y.abs(), v.z.abs()]).fold(0.0, f64::max);
     if max_component == 0.0 {
-        return false;
+        return None;
     }
     // Scale out the magnitude before forming the Gram matrix MᵀM or testing the
     // determinant sign, so neither overflows for large transforms. A similarity
-    // has a scalar Gram matrix. Allow eight epsilons relative to its mean
-    // diagonal for component division, three-term dot products and averaging.
-    // This is a rounding allowance, not a geometric tolerance: a larger
-    // discrepancy must keep the affine surface and its boundary curves aligned.
+    // has a scalar Gram matrix.
     let [x, y, z] = [x / max_component, y / max_component, z / max_component];
     let diagonal = [x.dot(x), y.dot(y), z.dot(z)];
     let scale_squared = diagonal.into_iter().sum::<f64>() / 3.0;
-    let tolerance = 8.0 * f64::EPSILON * scale_squared;
-    diagonal.into_iter().all(|d| (d - scale_squared).abs() <= tolerance)
-        && [x.dot(y), x.dot(z), y.dot(z)].into_iter().all(|d| d.abs() <= tolerance)
-        && x.dot(y.cross(z)) > 0.0
+    let deviation = diagonal
+        .into_iter()
+        .map(|d| (d - scale_squared).abs())
+        .chain([x.dot(y), x.dot(z), y.dot(z)].into_iter().map(|d| d.abs()))
+        .fold(0.0, f64::max);
+    (x.dot(y.cross(z)) > 0.0).then_some(deviation / scale_squared)
+}
+
+/// Whether `m` is affine and its linear part is an orientation-preserving similarity within
+/// the working-frame distortion bound: translation, rotation and a uniform positive scale,
+/// without meaningful shear, non-uniform scale or reflection. Such transforms preserve a
+/// surface of revolution's handedness and profile representation when baked into a rebuilt
+/// [`mt::RevolutedCurve`], while the bound admits rounding drift from accumulated transforms.
+fn similarity_preserving_orientation(m: &mt::Matrix4) -> bool {
+    similarity_distortion(m).is_some_and(|d| d <= working_similarity_distortion_limit())
 }
 
 /// A uniform scaling about the operands' centre that brings them to [`WORKING_SIZE`], and its
@@ -2069,10 +2093,12 @@ impl WorkingFrame {
     /// frame together with any orientation-preserving similarity (translation, rotation, uniform
     /// scale) already recorded on the Processor: truck only records a matrix with it and does
     /// every parameter search on the surface as it was, at the size and pose the frame is there
-    /// to avoid. Reflections, non-uniform scales and shears keep the matrix-record path, where
-    /// rebuilding would change handedness/normals or leave a surface of revolution. Taken back
-    /// out, a rebuilt surface keeps the `back` record, so later searches on the result run at
-    /// the working size too.
+    /// to avoid. Accumulated products of such transforms may drift by a few rounding units; they
+    /// are still rebuilt when that drift fits the geometric bound in
+    /// [`working_similarity_distortion_limit`]. Reflections, meaningful non-uniform scales and
+    /// shears keep the matrix-record path, where rebuilding would change handedness/normals or
+    /// leave a surface of revolution. Taken back out, a rebuilt surface keeps the `back` record,
+    /// so later searches on the result run at the working size too.
     fn placed(&self, solid: &Solid, into: bool) -> Solid {
         use mt::{InnerSpace, Invertible, Transform, Transformed};
         let (matrix, factor) = if into { (self.into, self.scale) } else { (self.back, 1.0 / self.scale) };
@@ -3311,6 +3337,18 @@ mod working_frame_tests {
         assert!(!similarity_preserving_orientation(&shear));
         let large_shear = Matrix4::new(8e159, 6e159, 0., 0., 0., 1e160, 0., 0., 0., 0., 1e160, 0., 0., 0., 0., 1.);
         assert!(!similarity_preserving_orientation(&large_shear));
+        // Twenty small rotations compose to the 0.37 rad rotation of the regression cut,
+        // while their f64 product drifts past the old eight-epsilon check.
+        let step = Matrix4::from_axis_angle(Vector3::new(1., 2., 3.).normalize(), Rad(0.37 / 20.0));
+        let mut chained = Matrix4::from_scale(1.0);
+        for _ in 0..20 {
+            chained = step * chained;
+        }
+        assert!(similarity_preserving_orientation(&chained), "accumulated rigid rotations must stay on the rebuild path");
+        // The working-frame bound is still a real gate: just above it remains on the matrix path.
+        let above_limit = 2.0 * working_similarity_distortion_limit();
+        let over = Matrix4::new(1., 0., 0., 0., above_limit, 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.);
+        assert!(!similarity_preserving_orientation(&over));
     }
 
     #[test]
@@ -3363,6 +3401,27 @@ mod working_frame_tests {
                 let rebuilt = from_p3(after.subs(u, v));
                 assert!(rebuilt.dist(expected) < 1e-10, "surface changed at ({u}, {v}): {rebuilt:?} vs {expected:?}");
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn chained_rigid_transforms_rebuild_revolved_surfaces() -> Result<()> {
+        use mt::{InnerSpace, One, Rad};
+
+        let sphere = crate::sphere(Vec3::ZERO, 4e4)?;
+        let step = mt::Matrix4::from_axis_angle(mt::Vector3::new(1., 2., 3.).normalize(), Rad(0.37 / 20.0));
+        let mut placed = sphere.solid.clone();
+        for _ in 0..20 {
+            placed = placed_topology(&placed, step)?;
+        }
+        let frame = working_frame(&placed, &placed).expect("large sphere needs a working frame");
+        let moved = frame.placed(&placed, true);
+        for face in moved.face_iter() {
+            let mt::Surface::RevolutedCurve(surface) = face.surface() else {
+                panic!("expected a revolved sphere patch");
+            };
+            assert_eq!(*surface.transform(), mt::Matrix4::one(), "the accumulated rigid transform must be baked into the surface");
         }
         Ok(())
     }
