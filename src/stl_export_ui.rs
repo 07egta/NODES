@@ -69,8 +69,13 @@ struct SplitOverwrite {
     base: PathBuf,
     baseline: Vec<(PathBuf, DestinationState)>,
     existing: Vec<PathBuf>,
-    stamps: Vec<DestinationState>,
     destinations_changed: bool,
+}
+
+#[cfg(test)]
+enum BeforeCheckedWriteHook {
+    Create(PathBuf, &'static str),
+    Replace(PathBuf, &'static str),
 }
 
 #[derive(Clone, Debug)]
@@ -112,7 +117,7 @@ pub struct StlExportUi {
     notice: Option<(String, bool)>,
     output_stl_success: bool,
     #[cfg(test)]
-    before_checked_write: Option<Box<dyn FnOnce(&Path)>>,
+    before_checked_write: Option<BeforeCheckedWriteHook>,
 }
 
 impl Default for StlExportUi {
@@ -474,7 +479,6 @@ impl StlExportUi {
                 base: base.to_owned(),
                 baseline,
                 existing,
-                stamps,
                 destinations_changed: false,
             });
         }
@@ -490,15 +494,16 @@ impl StlExportUi {
         }
         match self.destination_baseline(sources, &review.base, None) {
             Ok(baseline) => {
-                let reviewed = overwrite_review_snapshots(&baseline, true);
-                let (existing, stamps): (Vec<_>, Vec<_>) = reviewed.into_iter().unzip();
+                let existing: Vec<_> = overwrite_review_snapshots(&baseline, true)
+                    .into_iter()
+                    .map(|(path, _)| path)
+                    .collect();
                 if baseline == review.baseline || existing.is_empty() {
                     self.export_to(sources, &review.base, &baseline);
                 } else {
                     self.split_overwrite = Some(SplitOverwrite {
                         baseline,
                         existing,
-                        stamps,
                         destinations_changed: true,
                         ..review
                     });
@@ -585,7 +590,15 @@ impl StlExportUi {
         let (bodies, _) = self.prepared(sources)?;
         #[cfg(test)]
         if let Some(hook) = self.before_checked_write.take() {
-            hook(base);
+            match hook {
+                BeforeCheckedWriteHook::Create(path, contents) => {
+                    std::fs::write(path, contents.as_bytes()).unwrap();
+                }
+                BeforeCheckedWriteHook::Replace(path, contents) => {
+                    std::fs::remove_file(&path).unwrap();
+                    std::fs::write(&path, contents.as_bytes()).unwrap();
+                }
+            }
         }
         let summary = write_bodies_colored_checked(
             self.options.format,
@@ -1712,16 +1725,11 @@ mod split_overwrite_tests {
             assert!(ui.pick_request(&src).is_some());
             ui.finish_picker_for_test(&src, &base);
             assert!(ui.split_overwrite.is_some());
-            let hook_first = first.clone();
-            let hook_second = second.clone();
-            ui.before_checked_write = Some(Box::new(move |_| {
-                if race_new_target {
-                    std::fs::write(&hook_second, b"created after approval").unwrap();
-                } else {
-                    std::fs::remove_file(&hook_first).unwrap();
-                    std::fs::write(&hook_first, b"replacement after approval").unwrap();
-                }
-            }));
+            ui.before_checked_write = Some(if race_new_target {
+                BeforeCheckedWriteHook::Create(second.clone(), "created after approval")
+            } else {
+                BeforeCheckedWriteHook::Replace(first.clone(), "replacement after approval")
+            });
             ui.approve_split_overwrite(&src);
             assert!(ui.split_overwrite.is_none());
             assert!(!ui.take_output_stl_success());
@@ -1774,14 +1782,15 @@ mod split_overwrite_tests {
                 for target in &targets {
                     std::fs::remove_file(target).unwrap();
                 }
-                ui.before_checked_write = Some(Box::new(move |_| {
-                    std::fs::write(&hook_target, b"created after quick gate").unwrap();
-                }));
+                ui.before_checked_write = Some(BeforeCheckedWriteHook::Create(
+                    hook_target,
+                    "created after quick gate",
+                ));
             } else {
-                ui.before_checked_write = Some(Box::new(move |_| {
-                    std::fs::remove_file(&hook_target).unwrap();
-                    std::fs::write(&hook_target, b"replaced after quick gate").unwrap();
-                }));
+                ui.before_checked_write = Some(BeforeCheckedWriteHook::Replace(
+                    hook_target,
+                    "replaced after quick gate",
+                ));
             }
             assert!(ui.quick(&src).is_none());
             assert!(ui.split_overwrite.is_none());
