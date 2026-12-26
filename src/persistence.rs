@@ -846,29 +846,19 @@ impl RecoverySlot {
     /// Never remove another session's or the old v1 recovery file. Snapshots
     /// abandoned because they could not be replaced are this session's own
     /// and are removed only here, after the saved document is safely on disk.
+    /// Each generation's checksum is removed only after its payload is gone,
+    /// so a failed removal never leaves a checksum-less recovery candidate.
     pub fn clear(self) -> Result<(), String> {
-        let mut files = Vec::new();
-        for snapshot in std::iter::once(&self.path).chain(&self.abandoned) {
-            let fallback = snapshot.with_file_name("previous.morph");
-            files.push(recovery_checksum_path(snapshot));
-            files.push(recovery_checksum_path(&fallback));
-            files.push(snapshot.clone());
-            files.push(fallback);
-        }
         let mut directories = BTreeSet::new();
-        for path in &files {
-            if let Some(directory) = path.parent() {
+        let mut first_error = None;
+        for snapshot in std::iter::once(&self.path).chain(&self.abandoned) {
+            if let Some(directory) = snapshot.parent() {
                 directories.insert(directory.to_path_buf());
             }
-        }
-        let mut first_error = None;
-        for path in files {
-            match fs::remove_file(path) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => {
-                    first_error
-                        .get_or_insert_with(|| format!("復旧ファイルを削除できませんでした: {e}"));
+            let fallback = snapshot.with_file_name("previous.morph");
+            for payload in [snapshot, &fallback] {
+                if let Err(error) = remove_recovery_generation(payload) {
+                    first_error.get_or_insert(error);
                 }
             }
         }
@@ -880,6 +870,70 @@ impl RecoverySlot {
         match first_error {
             Some(error) => Err(error),
             None => Ok(()),
+        }
+    }
+}
+
+/// Remove one recovery generation, keeping its checksum sidecar until the
+/// payload is gone so a failed removal cannot leave a checksum-less candidate.
+fn remove_recovery_generation(payload: &Path) -> Result<(), String> {
+    let checksum = recovery_checksum_path(payload);
+    // A read-only checksum sidecar cannot be unlinked on Windows either.
+    // Keep the payload and checksum together instead of deleting the payload
+    // and leaving an orphan sidecar behind.
+    #[cfg(windows)]
+    if fs::symlink_metadata(&checksum)
+        .is_ok_and(|metadata| metadata.file_type().is_file() && metadata.permissions().readonly())
+    {
+        return Err(
+            "復旧ファイルを削除できませんでした: チェックサムが読み取り専用です。".to_string(),
+        );
+    }
+    remove_recovery_payload(payload)
+        .map_err(|error| format!("復旧ファイルを削除できませんでした: {error}"))?;
+    match fs::remove_file(&checksum) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("復旧ファイルを削除できませんでした: {error}")),
+    }
+}
+
+fn remove_recovery_payload(path: &Path) -> std::io::Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => {
+            // On Windows a read-only file cannot be unlinked. Only a verified
+            // regular recovery checkpoint belonging to this slot may be
+            // unlocked for this explicit cleanup, never a symlink or an
+            // arbitrary read-only file.
+            #[cfg(windows)]
+            if error.kind() == std::io::ErrorKind::PermissionDenied
+                && readonly_verified_recovery_file(path)
+            {
+                return remove_verified_readonly_recovery_file(path);
+            }
+            Err(error)
+        }
+    }
+}
+
+#[cfg(windows)]
+fn remove_verified_readonly_recovery_file(path: &Path) -> std::io::Result<()> {
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.file_type().is_file() || !metadata.permissions().readonly() {
+        return fs::remove_file(path);
+    }
+    let original = metadata.permissions();
+    let mut writable = original.clone();
+    writable.set_readonly(false);
+    fs::set_permissions(path, writable)?;
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => {
+            let _ = fs::set_permissions(path, original);
+            Err(error)
         }
     }
 }

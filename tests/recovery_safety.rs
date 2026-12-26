@@ -172,6 +172,122 @@ fn read_only_verified_fallback_rotates_when_changed_snapshot_replaces_it() {
 }
 
 #[test]
+fn explicit_clear_removes_preserved_read_only_fallback_pair_after_rotation() {
+    let root = Scratch::new();
+    let legacy = root.0.join("recovery.morph");
+    let mut slot = RecoverySlot::new(&legacy).unwrap();
+    let first = project("First", 3.);
+    let second = project("Second", 5.);
+    let third = project("Third", 9.);
+    slot.save(&first).unwrap();
+    slot.save(&second).unwrap();
+    let old_latest = slot.path().to_path_buf();
+    let old_previous = old_latest.with_file_name("previous.morph");
+    let old_previous_checksum = old_previous.with_extension("morph.checksum");
+    let permissions = fs::metadata(&old_previous).unwrap().permissions();
+    let mut readonly = permissions.clone();
+    readonly.set_readonly(true);
+    fs::set_permissions(&old_previous, readonly).unwrap();
+
+    assert!(slot.save_rotating(&third).unwrap());
+    assert_ne!(slot.path(), old_latest.as_path());
+    // Rotation preserves the old read-only pair until explicit cleanup.
+    assert!(old_latest.exists());
+    assert!(old_previous_checksum.exists());
+    assert!(
+        fs::metadata(&old_previous)
+            .unwrap()
+            .permissions()
+            .readonly()
+    );
+    assert_eq!(persistence::load_recovery(&old_previous).unwrap(), first);
+
+    let old_directory = old_latest.parent().unwrap().to_path_buf();
+    let rotated_directory = slot.path().parent().unwrap().to_path_buf();
+    let result = slot.clear();
+    // Even if the cleanup assertion below fails, restore the attribute so the
+    // temporary fixture can be cleaned up on Windows.
+    if old_previous.exists() {
+        fs::set_permissions(&old_previous, permissions).unwrap();
+    }
+
+    assert!(
+        result.is_ok(),
+        "explicit clear must remove the read-only verified pair: {result:?}"
+    );
+    assert!(!old_latest.exists());
+    assert!(!old_previous.exists());
+    assert!(!old_previous_checksum.exists());
+    assert!(!old_directory.exists());
+    assert!(!rotated_directory.exists());
+    assert!(
+        persistence::list_recovery_paths(&legacy)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn explicit_clear_preserves_locked_read_only_fallback_pair_and_attribute() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let root = Scratch::new();
+    let legacy = root.0.join("recovery.morph");
+    let mut slot = RecoverySlot::new(&legacy).unwrap();
+    let first = project("First", 3.);
+    let second = project("Second", 5.);
+    let third = project("Third", 9.);
+    slot.save(&first).unwrap();
+    slot.save(&second).unwrap();
+    let old_latest = slot.path().to_path_buf();
+    let old_previous = old_latest.with_file_name("previous.morph");
+    let old_previous_checksum = old_previous.with_extension("morph.checksum");
+    let permissions = fs::metadata(&old_previous).unwrap().permissions();
+    let mut readonly = permissions.clone();
+    readonly.set_readonly(true);
+    fs::set_permissions(&old_previous, readonly).unwrap();
+    assert!(slot.save_rotating(&third).unwrap());
+
+    let old_bytes = fs::read(&old_previous).unwrap();
+    let old_checksum = fs::read(&old_previous_checksum).unwrap();
+    // Permit reads and attribute updates, but deny deletion/replacement.
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0x0000_0003) // FILE_SHARE_READ | FILE_SHARE_WRITE
+        .open(&old_previous)
+        .unwrap();
+    let result = slot.clear();
+    drop(lock);
+    let still_readonly = fs::metadata(&old_previous)
+        .unwrap()
+        .permissions()
+        .readonly();
+    let preserved = (
+        fs::read(&old_previous).unwrap(),
+        fs::read(&old_previous_checksum).unwrap(),
+    );
+    fs::set_permissions(&old_previous, permissions).unwrap();
+
+    assert!(
+        result.is_err(),
+        "a locked read-only fallback cannot be safely removed"
+    );
+    assert!(
+        still_readonly,
+        "failed cleanup must restore the read-only attribute"
+    );
+    assert_eq!(preserved.0, old_bytes);
+    assert_eq!(preserved.1, old_checksum);
+    assert_eq!(persistence::load_recovery(&old_previous).unwrap(), first);
+    assert!(
+        persistence::list_recovery_paths(&legacy)
+            .unwrap()
+            .contains(&old_previous)
+    );
+}
+
+#[test]
 fn unchanged_snapshot_keeps_slot_with_read_only_verified_fallback() {
     let root = Scratch::new();
     let legacy = root.0.join("recovery.morph");
