@@ -217,7 +217,10 @@ fn explicit_clear_removes_preserved_read_only_fallback_on_unix() {
 
 #[cfg(windows)]
 #[test]
-fn explicit_clear_preserves_verified_read_only_fallback_pair_on_windows() {
+fn explicit_clear_preserves_locked_fallback_pair_on_windows() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
     let root = Scratch::new();
     let legacy = root.0.join("recovery.morph");
     let mut slot = RecoverySlot::new(&legacy).unwrap();
@@ -236,7 +239,15 @@ fn explicit_clear_preserves_verified_read_only_fallback_pair_on_windows() {
     fs::set_permissions(&old_previous, readonly).unwrap();
 
     assert!(slot.save_rotating(&third).unwrap());
+    // A read-only attribute alone does not prevent deletion on current
+    // Windows/Rust. Hold a handle that explicitly denies delete sharing.
+    let locked = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(&old_previous)
+        .unwrap();
     let result = slot.clear();
+    drop(locked);
     let preserved = (
         fs::read(&old_previous).unwrap(),
         fs::read(&old_previous_checksum).unwrap(),
@@ -252,7 +263,7 @@ fn explicit_clear_preserves_verified_read_only_fallback_pair_on_windows() {
 
     assert!(
         result.is_err(),
-        "a read-only fallback cannot be removed on Windows"
+        "a fallback opened without delete sharing cannot be removed"
     );
     assert_eq!(preserved.0, old_bytes);
     assert_eq!(preserved.1, old_checksum);
