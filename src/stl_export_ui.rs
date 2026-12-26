@@ -362,15 +362,45 @@ impl StlExportUi {
         self.output_stl_success = false;
     }
 
-    pub fn finish_picker(&mut self, sources: &StlSources, base: &Path) {
+    /// Completes a geometry export picker choice using the picker's approved
+    /// `(path, DestinationState)` baseline, including `Missing` targets.
+    pub fn finish_picker(
+        &mut self,
+        sources: &StlSources,
+        base: &Path,
+        approved_export: Option<(PathBuf, DestinationState)>,
+    ) {
         let pending = self.pending_export.take();
+        let Some((approved_path, approved_state)) =
+            approved_export.filter(|(path, _)| path.as_path() == base)
+        else {
+            self.say(
+                "書き出し先の確認内容が一致しません。もう一度確認してください。",
+                true,
+            );
+            return;
+        };
         if let (Some(pending), Ok(current)) = (pending, self.export_key(sources))
             && pending == current
         {
-            self.review_split_destination(sources, base, pending, false);
+            self.review_split_destination(
+                sources,
+                base,
+                pending,
+                false,
+                Some((approved_path, approved_state)),
+            );
         } else {
             self.changed_export_notice();
         }
+    }
+
+    #[cfg(test)]
+    fn finish_picker_for_test(&mut self, sources: &StlSources, base: &Path) {
+        let state = export_destination_snapshot(base)
+            .unwrap()
+            .unwrap_or(DestinationState::Missing);
+        self.finish_picker(sources, base, Some((base.to_path_buf(), state)));
     }
 
     fn changed_export_notice(&mut self) {
@@ -384,6 +414,7 @@ impl StlExportUi {
         &self,
         sources: &StlSources,
         base: &Path,
+        approved_export: Option<&(PathBuf, DestinationState)>,
     ) -> Result<Vec<(PathBuf, DestinationState)>, String> {
         let targets = if self.options.split_bodies {
             let (bodies, _) = self.prepared(sources)?;
@@ -400,8 +431,10 @@ impl StlExportUi {
         targets
             .into_iter()
             .map(|target| {
-                let state =
-                    export_destination_snapshot(&target)?.unwrap_or(DestinationState::Missing);
+                let state = match approved_export {
+                    Some((path, state)) if path.as_path() == target.as_path() => state.clone(),
+                    _ => export_destination_snapshot(&target)?.unwrap_or(DestinationState::Missing),
+                };
                 Ok((target, state))
             })
             .collect()
@@ -413,8 +446,9 @@ impl StlExportUi {
         base: &Path,
         key: ExportKey,
         quick: bool,
+        approved_export: Option<(PathBuf, DestinationState)>,
     ) {
-        let baseline = match self.destination_baseline(sources, base) {
+        let baseline = match self.destination_baseline(sources, base, approved_export.as_ref()) {
             Ok(baseline) => baseline,
             Err(error) => {
                 self.say(error, true);
@@ -454,7 +488,7 @@ impl StlExportUi {
             self.changed_export_notice();
             return;
         }
-        match self.destination_baseline(sources, &review.base) {
+        match self.destination_baseline(sources, &review.base, None) {
             Ok(baseline) => {
                 let reviewed = overwrite_review_snapshots(&baseline, true);
                 let (existing, stamps): (Vec<_>, Vec<_>) = reviewed.into_iter().unzip();
@@ -577,7 +611,7 @@ impl StlExportUi {
         match reusable {
             Some(base) => {
                 match self.export_key(sources) {
-                    Ok(key) => self.review_split_destination(sources, &base, key, true),
+                    Ok(key) => self.review_split_destination(sources, &base, key, true, None),
                     Err(error) => self.say(error, true),
                 }
                 None
@@ -1227,19 +1261,19 @@ mod tests {
 
         assert!(dialog.pick_request(&first).is_some());
         dialog.options.scale = 2.0;
-        dialog.finish_picker(&first, &path);
+        dialog.finish_picker_for_test(&first, &path);
         assert!(!path.exists());
         assert!(!dialog.take_output_stl_success());
 
         assert!(dialog.pick_request(&first).is_some());
         first.revision += 1;
-        dialog.finish_picker(&first, &path);
+        dialog.finish_picker_for_test(&first, &path);
         assert!(!path.exists());
         assert!(!dialog.take_output_stl_success());
 
         assert!(dialog.pick_request(&first).is_some());
         first.selection = vec![2];
-        dialog.finish_picker(&first, &path);
+        dialog.finish_picker_for_test(&first, &path);
         assert!(dialog.take_output_stl_success());
         assert!(!dialog.take_output_stl_success());
         let bytes = std::fs::read(&path).unwrap();
@@ -1250,7 +1284,7 @@ mod tests {
 
         assert_eq!(dialog.project_destination.as_deref(), Some(path.as_path()));
         dialog.mode = SourceMode::Selected;
-        let baseline = dialog.destination_baseline(&first, &path).unwrap();
+        let baseline = dialog.destination_baseline(&first, &path, None).unwrap();
         dialog.export_to(&first, &path, &baseline);
         assert!(path.exists());
         assert!(!dialog.take_output_stl_success());
@@ -1259,7 +1293,9 @@ mod tests {
         dialog.mode = SourceMode::Output;
         dialog.options.format = OutputFormat::Obj;
         let obj_path = directory.join("result.obj");
-        let baseline = dialog.destination_baseline(&first, &obj_path).unwrap();
+        let baseline = dialog
+            .destination_baseline(&first, &obj_path, None)
+            .unwrap();
         dialog.export_to(&first, &obj_path, &baseline);
         assert!(obj_path.exists());
         assert!(!dialog.take_output_stl_success());
@@ -1344,7 +1380,7 @@ mod split_overwrite_tests {
         let src = split_sources(&dir.0);
         let mut ui = split_ui();
         assert!(ui.pick_request(&src).is_some());
-        ui.finish_picker(&src, &base);
+        ui.finish_picker_for_test(&src, &base);
         assert_eq!(
             ui.split_overwrite.as_ref().unwrap().existing,
             [first.clone(), second.clone()]
@@ -1379,7 +1415,7 @@ mod split_overwrite_tests {
         let src = split_sources(&dir.0);
         let mut ui = split_ui();
         assert!(ui.pick_request(&src).is_some());
-        ui.finish_picker(&src, &base);
+        ui.finish_picker_for_test(&src, &base);
         assert!(ui.split_overwrite.is_some());
         std::fs::remove_file(&second).unwrap();
         std::fs::write(&second, b"new same-path target with different bytes").unwrap();
@@ -1415,7 +1451,7 @@ mod split_overwrite_tests {
         let mut src = split_sources(&dir.0);
         let mut ui = split_ui();
         assert!(ui.pick_request(&src).is_some());
-        ui.finish_picker(&src, &base);
+        ui.finish_picker_for_test(&src, &base);
         assert_eq!(
             ui.split_overwrite.as_ref().unwrap().existing.as_slice(),
             std::slice::from_ref(&first)
@@ -1438,7 +1474,7 @@ mod split_overwrite_tests {
         assert!(!ui.take_output_stl_success());
 
         assert!(ui.pick_request(&src).is_some());
-        ui.finish_picker(&src, &base);
+        ui.finish_picker_for_test(&src, &base);
         assert!(ui.split_overwrite.is_some());
         ui.cancel_picker();
         ui.approve_split_overwrite(&src);
@@ -1455,7 +1491,7 @@ mod split_overwrite_tests {
         let src = split_sources(&dir.0);
         let mut ui = split_ui();
         assert!(ui.pick_request(&src).is_some());
-        ui.finish_picker(&src, &base);
+        ui.finish_picker_for_test(&src, &base);
         assert!(ui.split_overwrite.is_none());
         assert!(ui.take_output_stl_success());
         for path in [&first, &second] {
@@ -1483,7 +1519,7 @@ mod split_overwrite_tests {
             let mut ui = split_ui();
             ui.options.split_bodies = split;
             assert!(ui.pick_request(&src).is_some());
-            ui.finish_picker(&src, &base);
+            ui.finish_picker_for_test(&src, &base);
             assert!(ui.split_overwrite.is_none() && ui.take_output_stl_success());
             // split_sources has two single-triangle bodies: split exports one
             // triangle per numbered file, while the single file has both.
@@ -1525,7 +1561,7 @@ mod split_overwrite_tests {
         let mut src = split_sources(&dir.0);
         let mut ui = split_ui();
         assert!(ui.pick_request(&src).is_some());
-        ui.finish_picker(&src, &base);
+        ui.finish_picker_for_test(&src, &base);
         assert!(ui.take_output_stl_success());
 
         std::fs::write(&third, b"unrelated third").unwrap();
@@ -1557,7 +1593,7 @@ mod split_overwrite_tests {
         let mut src = split_sources(&dir.0);
         let mut ui = split_ui();
         assert!(ui.pick_request(&src).is_some());
-        ui.finish_picker(&src, &base);
+        ui.finish_picker_for_test(&src, &base);
         assert!(ui.take_output_stl_success());
         assert!(!base.exists());
 
@@ -1592,7 +1628,7 @@ mod split_overwrite_tests {
         let src = split_sources(&dir.0);
         let mut ui = split_ui();
         assert!(ui.pick_request(&src).is_some());
-        ui.finish_picker(&src, &base);
+        ui.finish_picker_for_test(&src, &base);
         assert!(ui.take_output_stl_success());
         assert!(!base.exists());
 
@@ -1623,6 +1659,43 @@ mod split_overwrite_tests {
     }
 
     #[test]
+    fn ordinary_single_file_finish_uses_the_picker_approved_baseline() {
+        for initially_present in [true, false] {
+            let dir = Temp::new(if initially_present {
+                "single-picker-approved-existing"
+            } else {
+                "single-picker-approved-missing"
+            });
+            let base = dir.0.join("part.stl");
+            let approved = if initially_present {
+                std::fs::write(&base, b"approved existing").unwrap();
+                export_destination_snapshot(&base).unwrap().unwrap()
+            } else {
+                DestinationState::Missing
+            };
+            let src = split_sources(&dir.0);
+            let mut ui = StlExportUi::new();
+            ui.load_settings_from(None);
+            ui.open_dialog();
+            assert!(!ui.options.split_bodies);
+            assert!(ui.pick_request(&src).is_some());
+            // The picker approved `base` above; replace or create it before
+            // finish_picker hands the approved baseline to the writer.
+            std::fs::write(&base, b"changed after picker approval").unwrap();
+            ui.finish_picker(&src, &base, Some((base.clone(), approved)));
+            assert!(ui.split_overwrite.is_none());
+            assert!(!ui.take_output_stl_success());
+            let (notice, is_error) = ui.take_notice().unwrap();
+            assert!(is_error);
+            assert!(notice.contains("変わりました"), "{notice}");
+            assert_eq!(
+                std::fs::read(&base).unwrap(),
+                b"changed after picker approval"
+            );
+        }
+    }
+
+    #[test]
     fn approved_baseline_rejects_existing_replacement_and_new_target_before_write() {
         for race_new_target in [false, true] {
             let dir = Temp::new(if race_new_target {
@@ -1637,7 +1710,7 @@ mod split_overwrite_tests {
             let src = split_sources(&dir.0);
             let mut ui = split_ui();
             assert!(ui.pick_request(&src).is_some());
-            ui.finish_picker(&src, &base);
+            ui.finish_picker_for_test(&src, &base);
             assert!(ui.split_overwrite.is_some());
             let hook_first = first.clone();
             let hook_second = second.clone();
@@ -1692,7 +1765,7 @@ mod split_overwrite_tests {
             let mut ui = split_ui();
             ui.options.split_bodies = split;
             assert!(ui.pick_request(&src).is_some());
-            ui.finish_picker(&src, &base);
+            ui.finish_picker_for_test(&src, &base);
             assert!(ui.split_overwrite.is_none() && ui.take_output_stl_success());
             let hook_target = targets[0].clone();
             if new_target {
@@ -1757,7 +1830,7 @@ mod split_overwrite_tests {
             let orig_mode = if lock_after_review { 0o644 } else { 0o444 };
             std::fs::set_permissions(&second, std::fs::Permissions::from_mode(orig_mode)).unwrap();
             assert!(ui.pick_request(&src).is_some());
-            ui.finish_picker(&src, &base);
+            ui.finish_picker_for_test(&src, &base);
             assert_eq!(ui.split_overwrite.is_some(), lock_after_review);
             if lock_after_review {
                 std::fs::set_permissions(&second, std::fs::Permissions::from_mode(0o444)).unwrap();

@@ -1628,11 +1628,13 @@ impl NodesApp {
             self.file_picker = None;
             return;
         }
-        let response = self
-            .file_picker
-            .as_mut()
-            .and_then(|picker| picker.show(ctx).map(|r| (picker.task, r)));
-        if let Some((task, event)) = response {
+        let response = self.file_picker.as_mut().and_then(|picker| {
+            picker.show(ctx).map(|r| {
+                let approved_export = picker.take_approved_export_baseline();
+                (picker.task, r, approved_export)
+            })
+        });
+        if let Some((task, event, approved_export)) = response {
             self.file_picker = None;
             match event {
                 PickerEvent::Cancelled if task == FileTask::SaveCopy => {}
@@ -1749,7 +1751,8 @@ impl NodesApp {
                     | FileTask::ExportGlb
                     | FileTask::ExportThreeMf => {
                         let sources = self.stl_sources();
-                        self.stl_export.finish_picker(&sources, &path);
+                        self.stl_export
+                            .finish_picker(&sources, &path, approved_export);
                         self.flush_stl_notice();
                     }
                     FileTask::PickSlicer => {
