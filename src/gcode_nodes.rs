@@ -1376,8 +1376,11 @@ fn ring_bounds(ring: &[[f64; 2]]) -> Option<RingBounds> {
     Some(bounds)
 }
 
-fn bounds_overlap(a: RingBounds, b: RingBounds) -> bool {
-    a.min[0] <= b.max[0] && b.min[0] <= a.max[0] && a.min[1] <= b.max[1] && b.min[1] <= a.max[1]
+fn bounds_overlap(a: RingBounds, b: RingBounds, margin: f64) -> bool {
+    a.min[0] <= b.max[0] + margin
+        && b.min[0] <= a.max[0] + margin
+        && a.min[1] <= b.max[1] + margin
+        && b.min[1] <= a.max[1] + margin
 }
 
 fn on_segment(a: [f64; 2], b: [f64; 2], p: [f64; 2]) -> bool {
@@ -1407,7 +1410,40 @@ fn segments_intersect(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> boo
         || (d4.abs() <= EPS && on_segment(c, d, b))
 }
 
-fn rings_touch_xy(a: &[[f64; 2]], b: &[[f64; 2]]) -> bool {
+fn point_segment_distance_sq(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+    let ab = [b[0] - a[0], b[1] - a[1]];
+    let len2 = ab[0] * ab[0] + ab[1] * ab[1];
+    let t = if len2 > 0.0 {
+        (((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let dx = p[0] - (a[0] + t * ab[0]);
+    let dy = p[1] - (a[1] + t * ab[1]);
+    dx * dx + dy * dy
+}
+
+fn segments_within(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2], margin: f64) -> bool {
+    const EPS: f64 = 1e-9;
+    let reach = margin.max(0.0) + EPS;
+    if a[0].max(b[0]) + reach < c[0].min(d[0])
+        || c[0].max(d[0]) + reach < a[0].min(b[0])
+        || a[1].max(b[1]) + reach < c[1].min(d[1])
+        || c[1].max(d[1]) + reach < a[1].min(b[1])
+    {
+        return false;
+    }
+    if segments_intersect(a, b, c, d) {
+        return true;
+    }
+    let reach_sq = reach * reach;
+    point_segment_distance_sq(a, c, d) <= reach_sq
+        || point_segment_distance_sq(b, c, d) <= reach_sq
+        || point_segment_distance_sq(c, a, b) <= reach_sq
+        || point_segment_distance_sq(d, a, b) <= reach_sq
+}
+
+fn rings_touch_xy(a: &[[f64; 2]], b: &[[f64; 2]], margin: f64) -> bool {
     if a.len() < 2 || b.len() < 2 {
         return false;
     }
@@ -1415,7 +1451,7 @@ fn rings_touch_xy(a: &[[f64; 2]], b: &[[f64; 2]]) -> bool {
         let a1 = a[(i + 1) % a.len()];
         for (j, &b0) in b.iter().enumerate() {
             let b1 = b[(j + 1) % b.len()];
-            if segments_intersect(a0, a1, b0, b1) {
+            if segments_within(a0, a1, b0, b1, margin) {
                 return true;
             }
         }
@@ -1423,7 +1459,7 @@ fn rings_touch_xy(a: &[[f64; 2]], b: &[[f64; 2]]) -> bool {
     false
 }
 
-fn ring_touches_path(ring: &[[f64; 2]], path: &PathSeg) -> bool {
+fn ring_touches_path(ring: &[[f64; 2]], path: &PathSeg, margin: f64) -> bool {
     let pts = &path.pts;
     if ring.len() < 2 || pts.len() < 2 {
         return false;
@@ -1432,7 +1468,7 @@ fn ring_touches_path(ring: &[[f64; 2]], path: &PathSeg) -> bool {
         let a1 = ring[(i + 1) % ring.len()];
         for (j, p0) in pts.iter().enumerate() {
             let p1 = &pts[(j + 1) % pts.len()];
-            if segments_intersect(a0, a1, [p0[0], p0[1]], [p1[0], p1[1]]) {
+            if segments_within(a0, a1, [p0[0], p0[1]], [p1[0], p1[1]], margin) {
                 return true;
             }
         }
@@ -1731,12 +1767,16 @@ fn contour_paths(
             let footprint_bounds: Vec<Option<RingBounds>> =
                 footprint.iter().map(|ring| ring_bounds(ring)).collect();
             // With inset=false the outer wall is centred on the footprint, so
-            // its bead reaches half a line width further out.
+            // its bead reaches half a line width further out. Clearances below
+            // include the half-width of each generated ring bead as well.
+            let bead = 0.5 * width;
             let wall_edge = if cfg.walls > 0 && !cfg.inset {
-                0.5 * width
+                bead
             } else {
                 0.0
             };
+            let footprint_clearance = wall_edge + bead;
+            let ring_clearance = bead + bead;
             let mut rings: Vec<FirstLayerRingRecord> = Vec::new();
             first_layer_rings(
                 &footprint,
@@ -1769,15 +1809,19 @@ fn contour_paths(
                         else {
                             continue;
                         };
-                        if bounds_overlap(bounds, other_bounds) && rings_touch_xy(&ring, other) {
+                        if bounds_overlap(bounds, other_bounds, footprint_clearance)
+                            && rings_touch_xy(&ring, other, footprint_clearance)
+                        {
                             return Err(FIRST_LAYER_OVERLAP.into());
                         }
                     }
                     for other in &rings {
-                        if other.source == source || !bounds_overlap(bounds, other.bounds) {
+                        if other.source == source
+                            || !bounds_overlap(bounds, other.bounds, ring_clearance)
+                        {
                             continue;
                         }
-                        if ring_touches_path(&ring, &paths[other.path_index]) {
+                        if ring_touches_path(&ring, &paths[other.path_index], ring_clearance) {
                             return Err(FIRST_LAYER_OVERLAP.into());
                         }
                     }
@@ -2324,6 +2368,46 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err, FIRST_LAYER_OVERLAP);
+    }
+
+    #[test]
+    fn near_touching_brim_beads_between_objects_are_rejected() {
+        let w = cube_job().profile.width;
+        let lines = (3.0 / w).ceil() as usize;
+        for inset in [false, true] {
+            let wall_edge = if inset { 0.0 } else { 0.5 * w };
+            let outer = wall_edge + (lines as f64 - 0.5) * w;
+            let mut cfg = first_layer_cfg(FirstLayer {
+                brim_width: 3.0,
+                ..FirstLayer::default()
+            });
+            cfg.inset = inset;
+            // Centre lines are half a width apart: the raw rings do not touch,
+            // but their one-width beads overlap by half a width.
+            let near = 50.0 + 2.0 * outer + 0.5 * w;
+            let job = job_with_loops(vec![
+                square(40.0, 40.0, 50.0, 50.0),
+                square(near, 40.0, near + 10.0, 50.0),
+            ]);
+            let err = contour_paths(&job, cfg, &never).unwrap_err();
+            assert_eq!(err, FIRST_LAYER_OVERLAP, "inset={inset}");
+            // A centre-line gap wider than one bead width is still accepted.
+            let clear = 50.0 + 2.0 * outer + 1.5 * w;
+            let job = job_with_loops(vec![
+                square(40.0, 40.0, 50.0, 50.0),
+                square(clear, 40.0, clear + 10.0, 50.0),
+            ]);
+            let (paths, notes) = contour_paths(&job, cfg, &never).unwrap();
+            assert!(notes.is_empty(), "inset={inset}");
+            assert_eq!(
+                paths
+                    .iter()
+                    .filter(|p| p.layer == 0 && p.closed && p.kind == PathKind::Outer)
+                    .count(),
+                2 * (lines + 1),
+                "inset={inset}"
+            );
+        }
     }
 
     #[test]
