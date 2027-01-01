@@ -44,7 +44,7 @@ fn doc(h: &mut impl Host) -> R<J> {
     Ok(d)
 }
 fn fingerprint(h: &mut impl Host, feature: u64) -> R<String> {
-    let info = h
+    let mut info = h
         .call("timeline.inspect", json!({"feature":feature}))
         .map_err(|_| UNSAFE)?;
     if info["id"] != feature
@@ -53,6 +53,10 @@ fn fingerprint(h: &mut impl Host, feature: u64) -> R<String> {
         || !info["error"].is_null()
     {
         return Err(UNSAFE.into());
+    }
+    // SolidCraft names the bodies once the run is over, so their names are no sign of an edit.
+    if let Some(definition) = info["definition"].as_object_mut() {
+        definition.remove("body_names");
     }
     Ok(hash(info.to_string().as_bytes()))
 }
@@ -69,7 +73,7 @@ pub const PREPARED: &str = "交換ファイルを用意しました。もう一�
 /// design has and nobody changed them: what the user added by hand is never lost.
 pub fn build(h: &mut impl Host, graph: &Graph, link: &mut Option<Link>) -> R<bool> {
     let made = match update(h, graph, link.as_ref()) {
-        Err(problem) if problem.starts_with(UNSAFE) && link.is_some() => {
+        Err(problem) if problem.contains(UNSAFE) && link.is_some() => {
             let owned = link.as_ref().map(|l| &l.features).ok_or(UNSAFE)?;
             let rows = doc(h)?["timeline"].as_array().map_or(0, Vec::len);
             // A failed update may have changed some of them, so `update` says who changed them.

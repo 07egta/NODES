@@ -181,6 +181,7 @@ fn panels_show_the_graph_its_values_and_what_is_missing() {
 struct Design {
     stored: J,
     next: u64,
+    named: bool,
     features: BTreeMap<u64, J>,
 }
 impl Host for Design {
@@ -198,7 +199,11 @@ impl Host for Design {
             }
             "timeline.inspect" => {
                 let feature = id(&args, "feature")?;
-                let made = self.features.get(&feature).ok_or("missing")?;
+                let mut made = self.features.get(&feature).ok_or("missing")?.clone();
+                // SolidCraft names bodies between runs.
+                if self.named {
+                    made["body_names"] = json!(["Body1"]);
+                }
                 json!({"id":feature,"error":null,"definition":made})
             }
             "timeline.redefine" => {
@@ -236,6 +241,8 @@ fn a_new_wiring_is_built_anew_and_hand_edits_are_kept() {
     let wire = |from: u64| json!({"from":from,"to":1,"input":"geometry"});
     s.apply(&mut h, "connect", &wire(0)).unwrap();
     s.apply(&mut h, "run", &none).unwrap();
+
+    h.named = true;
 
     // A new value goes into the same feature.
     let value = json!({"node":0,"input":"height","value":7.});
