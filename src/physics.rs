@@ -9,6 +9,10 @@
 #![allow(clippy::needless_range_loop)]
 pub mod ccd;
 pub mod cloth;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) mod rigid_drop;
+#[cfg(target_family = "wasm")]
+#[path = "physics/rigid_drop_unavailable.rs"]
 pub(crate) mod rigid_drop;
 pub mod simulation;
 

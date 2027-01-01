@@ -1,0 +1,5 @@
+# `pack` が作るもの
+/dist/
+/nodes3d-patterns/nodes3d-patterns.wasm
+/nodes3d-patterns/THIRD-PARTY-LICENSES.txt
+target/

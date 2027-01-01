@@ -1,0 +1,127 @@
+{
+  "schema_version": 1,
+  "name": "大小の丸",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "triangular_grid",
+        "name": "三角グリッド",
+        "position": [
+          20,
+          30
+        ],
+        "params": {
+          "nx": 17,
+          "ny": 13,
+          "size": 8
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 1,
+        "kind": "point",
+        "name": "一番大きい所",
+        "position": [
+          280,
+          30
+        ],
+        "params": {
+          "x": 64,
+          "y": 41.57,
+          "z": 0
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 2,
+        "kind": "multi_attractor",
+        "name": "距離",
+        "position": [
+          540,
+          30
+        ],
+        "params": {},
+        "inputs": {
+          "points": 0,
+          "targets": 1
+        },
+        "preview": false
+      },
+      {
+        "id": 3,
+        "kind": "remap",
+        "name": "半径へ",
+        "position": [
+          800,
+          30
+        ],
+        "params": {
+          "target_min": 3,
+          "target_max": 0.75,
+          "use_source": 1,
+          "source_min": 0,
+          "source_max": 72,
+          "clamp": 1
+        },
+        "inputs": {
+          "values": 2
+        },
+        "preview": false
+      },
+      {
+        "id": 4,
+        "kind": "circle",
+        "name": "丸",
+        "position": [
+          1060,
+          30
+        ],
+        "params": {
+          "segments": 64
+        },
+        "inputs": {
+          "radius": 3
+        },
+        "preview": false
+      },
+      {
+        "id": 5,
+        "kind": "move_by_vector",
+        "name": "点へ移動",
+        "position": [
+          1320,
+          30
+        ],
+        "params": {},
+        "inputs": {
+          "geometry": 4,
+          "motion": 0
+        },
+        "preview": false
+      },
+      {
+        "id": 6,
+        "kind": "output",
+        "name": "出力",
+        "position": [
+          1580,
+          30
+        ],
+        "params": {},
+        "inputs": {
+          "geometry": 5
+        },
+        "preview": true
+      }
+    ],
+    "next_id": 7
+  },
+  "pan": [
+    24,
+    80
+  ],
+  "zoom": 0.8
+}
