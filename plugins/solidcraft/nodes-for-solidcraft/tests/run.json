@@ -1,0 +1,7 @@
+{
+  "params": {},
+  "entry": "run",
+  "expect": {
+    "error": "invalid_input"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "params": {
+    "file": "absent.morph"
+  },
+  "entry": "import",
+  "expect": {
+    "error": "invalid_input"
+  }
+}

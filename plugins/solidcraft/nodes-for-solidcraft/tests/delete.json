@@ -1,0 +1,9 @@
+{
+  "params": {
+    "node": 1
+  },
+  "entry": "delete",
+  "expect": {
+    "error": "invalid_input"
+  }
+}

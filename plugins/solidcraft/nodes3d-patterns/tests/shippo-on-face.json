@@ -1,0 +1,33 @@
+{
+  "entry": "pattern",
+  "params": {
+    "pattern": "shippo",
+    "size": 16,
+    "place": "face",
+    "face": [
+      {
+        "type": "face",
+        "body": "Part",
+        "index": 0,
+        "point": [
+          5,
+          30,
+          10
+        ]
+      }
+    ],
+    "margin": 4,
+    "operation": "cut",
+    "depth": 1.5
+  },
+  "design": "designs/plate-with-hole.json",
+  "expect": {
+    "model": {
+      "body_count": 1,
+      "total": {
+        "volume_mm3": 46631.78
+      }
+    },
+    "tolerance": 1e-06
+  }
+}

@@ -533,6 +533,7 @@ pub enum NodeKind {
     ExactVolume,
     ExactStepExport,
     ExactStepImport,
+    SolidcraftCommand,
     SubdBoxCage,
     SubdCylinderCage,
     SubdSubdivide,
@@ -947,6 +948,11 @@ pub enum NodeKind {
     ImplicitBlend,
     // Independent XPBD form finding; append for stable saved identifiers.
     PhysXpbdCloth,
+    NetRelax,
+    NetForces,
+    NetForceDensity,
+    PanelPlanarize,
+    MeshShrinkWrap,
     // Reworked from closed PRs #50 / #7 / #9 (`gh_extra`), appended.
     PointBarycentric,
     PointToPolar,
@@ -1264,6 +1270,34 @@ pub enum NodeKind {
     TextFormatList,
     // 2D offset of planar curves with arcs, multiple offsets; appended.
     CurveOffset2d,
+    // Composable physical goals, solver and result readers. Append only.
+    GoalAnchor,
+    GoalLength,
+    GoalAngle,
+    GoalHinge,
+    GoalCoplanar,
+    GoalCocircular,
+    GoalEqualLength,
+    GoalOnCurve,
+    GoalOnPlane,
+    GoalOnMesh,
+    GoalLoad,
+    GoalPressure,
+    GoalSmooth,
+    GoalSpheres,
+    GoalFloor,
+    GoalBox,
+    GoalPlanarQuad,
+    GoalDevelopable,
+    GoalCombine,
+    GoalSolver,
+    SolverPoints,
+    SolverCurves,
+    SolverMeshes,
+    SolverResiduals,
+    SolverIterations,
+    SolverConverged,
+    SolverReport,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -1669,6 +1703,7 @@ impl NodeKind {
             Self::ExactVolume,
             Self::ExactStepExport,
             Self::ExactStepImport,
+            Self::SolidcraftCommand,
             Self::SubdBoxCage,
             Self::SubdCylinderCage,
             Self::SubdSubdivide,
@@ -2060,6 +2095,11 @@ impl NodeKind {
             Self::TpmsLattice,
             Self::ImplicitBlend,
             Self::PhysXpbdCloth,
+            Self::NetRelax,
+            Self::NetForces,
+            Self::NetForceDensity,
+            Self::PanelPlanarize,
+            Self::MeshShrinkWrap,
             Self::PointBarycentric,
             Self::PointToPolar,
             Self::PointsToNumbers,
@@ -2299,6 +2339,33 @@ impl NodeKind {
             Self::TextTrim,
             Self::TextFormatList,
             Self::CurveOffset2d,
+            Self::GoalAnchor,
+            Self::GoalLength,
+            Self::GoalAngle,
+            Self::GoalHinge,
+            Self::GoalCoplanar,
+            Self::GoalCocircular,
+            Self::GoalEqualLength,
+            Self::GoalOnCurve,
+            Self::GoalOnPlane,
+            Self::GoalOnMesh,
+            Self::GoalLoad,
+            Self::GoalPressure,
+            Self::GoalSmooth,
+            Self::GoalSpheres,
+            Self::GoalFloor,
+            Self::GoalBox,
+            Self::GoalPlanarQuad,
+            Self::GoalDevelopable,
+            Self::GoalCombine,
+            Self::GoalSolver,
+            Self::SolverPoints,
+            Self::SolverCurves,
+            Self::SolverMeshes,
+            Self::SolverResiduals,
+            Self::SolverIterations,
+            Self::SolverConverged,
+            Self::SolverReport,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -3192,6 +3259,8 @@ impl Graph {
                 crate::implicit::DEFAULT_FORMULA.into()
             } else if let Some(default) = crate::optimization_nodes::default_expression(kind) {
                 default.into()
+            } else if kind == NodeKind::SolidcraftCommand {
+                crate::solidcraft_link::DEFAULT_COMMANDS.into()
             } else if kind == NodeKind::PathMapper {
                 "{A;B}->{B;A}".into()
             } else if kind == NodeKind::SplitTree {

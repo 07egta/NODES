@@ -1,3 +1,4 @@
+mod cards;
 #[path = "canvas_midpoint_insert.rs"]
 mod midpoint_insert;
 
@@ -6,7 +7,9 @@ use crate::canvas_touch::TouchGate;
 use crate::data_view;
 use crate::lock_visual;
 use crate::melt;
+use crate::node_icons;
 use crate::theme;
+use crate::theme::CompactButton as _;
 use crate::ui_polish;
 use eframe::egui::epaint::{RectShape, TessellationOptions, Tessellator};
 use eframe::egui::{self, Align2, Color32, FontId, Id, Pos2, Rect, Sense, Shape, Stroke, Vec2};
@@ -78,6 +81,7 @@ pub struct GraphCanvas {
     pub selected: BTreeSet<NodeId>,
     /// How wires that do not touch the selection are displayed (display only).
     pub wire_focus: WireFocus,
+    pub(crate) show_times: bool,
     pub connecting: Option<NodeId>,
     pub fit_requested: bool,
     pub fit_selection_requested: bool,
@@ -597,6 +601,33 @@ fn height(node: &Node) -> f32 {
     HEADER + ROW * node.kind.spec().inputs.len() as f32 + 27.0
 }
 
+/// Move a node added without an explicit position below whatever it would cover.
+/// Bounded: a crowded column gives up and keeps the last candidate.
+fn settle_new_node(graph: &mut Graph, id: NodeId) {
+    const GAP: f32 = 24.;
+    let Some(node) = graph.node(id) else { return };
+    let size = node_size(node);
+    let mut at = node.position;
+    for _ in 0..graph.nodes.len() {
+        let wanted = Rect::from_min_size(Pos2::new(at[0], at[1]), size).expand(GAP * 0.5);
+        let blocking = graph
+            .nodes
+            .iter()
+            .filter(|n| n.id != id)
+            .map(|n| Rect::from_min_size(Pos2::new(n.position[0], n.position[1]), node_size(n)))
+            .filter(|rect| rect.intersects(wanted))
+            .map(|rect| rect.max.y)
+            .fold(f32::NEG_INFINITY, f32::max);
+        if !blocking.is_finite() {
+            break;
+        }
+        at[1] = blocking + GAP;
+    }
+    if let Some(node) = graph.node_mut(id) {
+        node.position = at;
+    }
+}
+
 fn node_size(node: &Node) -> Vec2 {
     if node.kind == NodeKind::Reroute {
         egui::vec2(DOT_W, DOT_H)
@@ -604,6 +635,9 @@ fn node_size(node: &Node) -> Vec2 {
         egui::vec2(WIDTH, height(node))
     }
 }
+
+/// On a narrower canvas the 154-point map would hide the cards it is meant to help find.
+const MINIMAP_MIN_WIDTH: f32 = 460.;
 
 /// A clipped text label cannot contribute pixels outside its existing clip.
 /// Leave widget registration and the card overscan unchanged.
@@ -622,7 +656,7 @@ fn marquee_hits_card(selection: Rect, card: Rect, canvas: Rect) -> bool {
     selection.is_positive() && visible.is_positive() && selection.intersects(visible)
 }
 
-/// Title-only bounds in screen points. Keep the category dot on the left and
+/// Title-only bounds in screen points. Keep the node icon on the left and
 /// reserve the selected help button and preview button even when unselected,
 /// so selecting a node does not change its visible title.
 fn node_title_rect(pos: Pos2, zoom: f32) -> Rect {
@@ -647,7 +681,7 @@ fn paint_node_title(
     }
     let mut job = egui::text::LayoutJob::simple(
         name.replace(['\r', '\n'], " "),
-        FontId::proportional(13.5 * zoom),
+        FontId::proportional((14. * zoom).max(9.)),
         color,
         title.width(),
     );
@@ -692,7 +726,7 @@ fn parameter_number(
             ui.set_clip_rect(ui.clip_rect().intersect(rect));
             ui.spacing_mut().interact_size = rect.size();
             ui.spacing_mut().button_padding = egui::vec2(2., 1.) * zoom;
-            ui.style_mut().override_font_id = Some(FontId::proportional(10. * zoom));
+            ui.style_mut().override_font_id = Some(FontId::proportional((12. * zoom).max(9.)));
             ui.style_mut().explanation_tooltips = false;
             // This helper is used only for unconnected inputs. Keep normal ink
             // while the value is hovered or receives keyboard input.
@@ -1236,7 +1270,7 @@ impl GraphCanvas {
         }
         let minimap = !self.hide_minimap
             && p.graph.nodes.len() >= 10
-            && rect.width() >= 340.
+            && rect.width() >= MINIMAP_MIN_WIDTH
             && rect.height() >= 220.
             && self.connecting.is_none()
             && self.dragging.is_none()
@@ -1288,7 +1322,7 @@ impl GraphCanvas {
         }
         if !self.hide_minimap
             && p.graph.nodes.len() >= 10
-            && rect.width() >= 340.
+            && rect.width() >= MINIMAP_MIN_WIDTH
             && rect.height() >= 220.
             && Rect::from_min_size(
                 rect.right_bottom() - egui::vec2(166., 138.),
@@ -1490,6 +1524,30 @@ impl GraphCanvas {
         );
         (project.pan, project.zoom) = fit_transform(bounds, rect, margin, MIN_CANVAS_ZOOM);
         true
+    }
+    /// Finish placing a node whose position was chosen by the app rather than the user:
+    /// move it off other cards, then scroll just enough to show all of it.
+    pub(crate) fn place_new_node(&self, project: &mut Project, id: NodeId) {
+        settle_new_node(&mut project.graph, id);
+        let Some(rect) = self.last_rect else { return };
+        let Some(node) = project.graph.node(id) else {
+            return;
+        };
+        // The lower edge also holds the selection line and notices.
+        let visible = Rect::from_min_max(
+            rect.min + egui::vec2(24., 24.),
+            rect.max - egui::vec2(24., 72.),
+        );
+        let card = Rect::from_min_size(
+            to_screen(node.position, rect, project.pan, project.zoom),
+            node_size(node) * project.zoom,
+        );
+        for axis in 0..2 {
+            // The top-left corner wins when the card is larger than the view.
+            let over = (card.max[axis] - visible.max[axis]).max(0.);
+            let min = card.min[axis] - over;
+            project.pan[axis] += min.max(visible.min[axis]) - card.min[axis];
+        }
     }
     /// Move the canvas only when an inserted coordinate card would be clipped.
     /// Prefer preserving scale and changing each pan axis by the minimum needed.
@@ -2064,7 +2122,7 @@ impl GraphCanvas {
         }
         let map_rect = (!self.hide_minimap
             && p.graph.nodes.len() >= 10
-            && rect.width() >= 340.
+            && rect.width() >= MINIMAP_MIN_WIDTH
             && rect.height() >= 220.
             && self.connecting.is_none()
             && self.dragging.is_none()
@@ -2262,6 +2320,10 @@ impl GraphCanvas {
         if self.dragging.is_some() {
             self.advance_node_drag(ui, p);
         }
+        // Real widgets on the cards must stay inside the canvas like the painted parts do:
+        // otherwise a scrolled card's sliders and values cover (and take clicks from) the toolbar.
+        // Nothing is drawn in this `ui` below the canvas, so the clip needs no restoring.
+        ui.set_clip_rect(ui.clip_rect().intersect(rect));
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0, theme::canvas_bg());
         let zoom = p.zoom;
@@ -2493,7 +2555,7 @@ impl GraphCanvas {
                     } else if selected {
                         theme::teal()
                     } else {
-                        theme::wire_idle()
+                        theme::port_color(src.kind.spec().output)
                     };
                     let shape = evaluation
                         .and_then(|e| e.outputs.get(from))
@@ -2682,6 +2744,7 @@ impl GraphCanvas {
         // One lazy diagnostic index for all failed cards; successful and
         // stale frames never inspect remote channels.
         let failed_remote = std::cell::OnceCell::new();
+        let show_time = self.show_times || ui.input(|i| i.modifiers.alt);
         for (node_index, n, nr) in &cards {
             let pos = nr.min;
             let nr = *nr;
@@ -2693,8 +2756,12 @@ impl GraphCanvas {
             let graph_error = !stale && report.is_some_and(|r| r.graph_error.is_some());
             let error = evaluation
                 .filter(|e| !stale && !n.off && !e.cancelled && !graph_error)
-                .and_then(|e| e.outputs.get(&n.id))
-                .and_then(|r| r.as_ref().err());
+                .and_then(|e| match e.outputs.get(&n.id) {
+                    Some(Err(message)) => Some(message),
+                    // Usable, but some items are missing: mark the card like a failure.
+                    Some(Ok(_)) => e.warnings.get(&n.id),
+                    None => None,
+                });
             let failure = error
                 .and(report)
                 .and_then(|r| diagnostic_badge::failure(r, n.id));
@@ -2719,8 +2786,13 @@ impl GraphCanvas {
             let status = activity.node_status(status_report, stale, n.id, n.off);
             let root_count = failure.map_or(0, |entry| entry.upstream_root_count);
             // Pass the graph at hover time rather than borrowing it across drag edits.
+            let warned = evaluation.is_some_and(|e| e.warnings.contains_key(&n.id));
             let show_failure = |ui: &mut egui::Ui, graph: &Graph| {
-                if let (Some(report), Some(entry)) = (report, failure) {
+                if let (true, Some(message)) = (warned, error) {
+                    ui.set_max_width(360.);
+                    ui.label("注意 · 一部の値がありません");
+                    ui.add(egui::Label::new(message).wrap());
+                } else if let (Some(report), Some(entry)) = (report, failure) {
                     diagnostic_badge::show_details(ui, graph, report, entry);
                 } else if let (Some(message), Some(remote)) = (error, remote_inputs) {
                     let root = melt::root_cause(graph, &is_failed, remote, n.id);
@@ -2897,13 +2969,6 @@ impl GraphCanvas {
                 }
                 continue;
             }
-            if !overview {
-                painter.rect_filled(
-                    nr.translate(egui::vec2(0., 3.)),
-                    9,
-                    Color32::from_rgba_unmultiplied(39, 60, 48, 15),
-                );
-            }
             painter.rect_filled(
                 nr,
                 9,
@@ -2920,6 +2985,8 @@ impl GraphCanvas {
                     if selected { 2. } else { 1_f32 },
                     if selected {
                         theme::teal()
+                    } else if warned && error.is_some() {
+                        theme::warning()
                     } else if root_error {
                         theme::error()
                     } else {
@@ -2939,7 +3006,7 @@ impl GraphCanvas {
                         sw: 0,
                         se: 0,
                     },
-                    col.gamma_multiply(if n.off { 0.06 } else { 0.18 }),
+                    col.gamma_multiply(if n.off { 0.04 } else { 0.1 }),
                 );
                 painter.line_segment(
                     [
@@ -2949,11 +3016,27 @@ impl GraphCanvas {
                     Stroke::new(1_f32, theme::line()),
                 );
             }
-            let col = if n.off { Color32::from_gray(170) } else { col };
+            if overview {
+                cards::overview(&painter, nr, n, col);
+            }
+            let col = if n.off { theme::muted() } else { col };
             if n.baked.is_some() {
                 lock_visual::paint_value_lock(&painter, pos, p.zoom, theme::ink());
             }
-            painter.circle_filled(pos + egui::vec2(19., 21.) * p.zoom, 4.4 * p.zoom, col);
+            if !overview {
+                let chip = Rect::from_center_size(
+                    pos + egui::vec2(18., 20.) * p.zoom,
+                    egui::Vec2::splat(21. * p.zoom),
+                );
+                painter.rect_filled(chip, 6. * p.zoom, col.gamma_multiply(0.2));
+                node_icons::paint(
+                    &painter,
+                    chip.shrink(1.5 * p.zoom),
+                    n.kind,
+                    n.kind.spec().category,
+                    col,
+                );
+            }
             if !overview && let Some(text_painter) = clipped_card_painter(&painter, nr) {
                 paint_node_title(
                     &text_painter,
@@ -3147,19 +3230,7 @@ impl GraphCanvas {
             {
                 toggle_node_preview(&mut p.graph.nodes[*node_index]);
             }
-            if lod == melt::Lod::Header {
-                // Header only while zoomed out: no ports, rows or footer.
-                continue;
-            }
-            let slider_keys: Vec<&str> = n
-                .kind
-                .spec()
-                .inputs
-                .iter()
-                .filter(|s| s.default.is_some() && !n.inputs.contains_key(s.key))
-                .take(CARD_SLIDERS)
-                .map(|s| s.key)
-                .collect();
+            let mut sliders = 0;
             for (index, spec) in n.kind.spec().inputs.iter().enumerate() {
                 let ip = input_pos(n, index, rect, p.pan, p.zoom);
                 let linked = n.inputs.contains_key(spec.key);
@@ -3303,22 +3374,33 @@ impl GraphCanvas {
                         show_probe_result(ui, evaluation, stale, *source);
                     }
                 });
-                painter.text(
-                    ip + egui::vec2(13., 0.) * p.zoom,
-                    Align2::LEFT_CENTER,
-                    ui_polish::one_line(spec.label, 6),
-                    FontId::proportional(11. * p.zoom),
-                    if linked {
-                        theme::teal()
-                    } else {
-                        theme::muted()
-                    },
+                cards::input(
+                    &painter,
+                    ip,
+                    p.zoom,
+                    n,
+                    spec,
+                    evaluation.filter(|_| !stale && !graph_error && !n.off),
                 );
-                if p.zoom > 0.62
-                    && let Some(default) = spec.default
-                    && slider_keys.contains(&spec.key)
-                    && !linked
+                if p.zoom <= 0.62 || linked {
+                    continue;
+                }
+                let Some(default) = spec.default else {
+                    continue;
+                };
+                if n.kind == NodeKind::ParamToggle
+                    || (spec.integer && spec.min == 0. && spec.max == 1.)
                 {
+                    cards::toggle(
+                        ui,
+                        ip,
+                        p.zoom,
+                        &mut p.graph.nodes[*node_index],
+                        spec,
+                        default,
+                    );
+                } else if sliders < CARD_SLIDERS {
+                    sliders += 1;
                     // The first numeric inputs have a track and a direct-entry field.
                     // A Number's value field follows the contract shared by its
                     // downstream inputs; its own spec still draws the port/label.
@@ -3337,6 +3419,7 @@ impl GraphCanvas {
                     ui.scope_builder(
                         egui::UiBuilder::new().id(("canvas_parameter_track", n.id, spec.key)),
                         |ui| {
+                            ui.spacing_mut().interact_size = track.size();
                             ui.spacing_mut().slider_width = width;
                             ui.put(
                                 track,
@@ -3352,58 +3435,25 @@ impl GraphCanvas {
                     if value.to_bits() != before {
                         m.params.insert(spec.key.into(), value);
                     }
-                } else if p.zoom > 0.62
-                    && let Some(default) = spec.default
-                {
+                } else {
                     let vr = Rect::from_min_size(
                         ip + egui::vec2(122., -10.) * p.zoom,
                         egui::vec2(77., 22.) * p.zoom,
                     );
-                    if linked {
-                        let value = n
-                            .inputs
-                            .get(spec.key)
-                            .and_then(|id| evaluation.and_then(|e| e.outputs.get(id)))
-                            .and_then(|r| r.as_ref().ok())
-                            .map(|t| {
-                                if t.item_count() == 1 {
-                                    t.branches
-                                        .values()
-                                        .flatten()
-                                        .next()
-                                        .map(|v| match v {
-                                            nodes::model::Value::Number(n) => {
-                                                format!("{n:.2}")
-                                            }
-                                            _ => "接続済み".into(),
-                                        })
-                                        .unwrap_or_default()
-                                } else {
-                                    format!("{} 個", t.item_count())
-                                }
-                            })
-                            .unwrap_or_else(|| "接続済み".into());
-                        painter.text(
-                            vr.center(),
-                            Align2::CENTER_CENTER,
-                            value,
-                            FontId::proportional(10. * p.zoom),
-                            theme::teal(),
-                        );
-                    } else {
-                        let m = &mut p.graph.nodes[*node_index];
-                        let mut value = m.params.get(spec.key).copied().unwrap_or(default);
-                        let before = value.to_bits();
-                        parameter_number(ui, vr, n.id, spec, &mut value, p.zoom);
-                        if value.to_bits() != before {
-                            m.params.insert(spec.key.into(), value);
-                        }
+                    let m = &mut p.graph.nodes[*node_index];
+                    let mut value = m.params.get(spec.key).copied().unwrap_or(default);
+                    let before = value.to_bits();
+                    parameter_number(ui, vr, n.id, spec, &mut value, p.zoom);
+                    if value.to_bits() != before {
+                        m.params.insert(spec.key.into(), value);
                     }
                 }
             }
             let op = output_pos(n, rect, p.pan, p.zoom);
             let fanout = output_fanout[*node_index];
-            let out_col = if error.is_some() {
+            let out_col = if warned && error.is_some() {
+                theme::warning()
+            } else if error.is_some() {
                 theme::error()
             } else {
                 theme::port_color(n.kind.spec().output)
@@ -3570,49 +3620,70 @@ impl GraphCanvas {
                     ui.label(theme::small("右クリックでプローブを固定"));
                 }
             });
-            let footer_split = nr.left() + 112. * p.zoom;
-            let status_rect =
-                Rect::from_min_max(nr.left_top(), egui::pos2(footer_split, nr.bottom()));
+            let footer_split = nr.left() + 117. * p.zoom;
+            let status_rect = Rect::from_min_max(
+                nr.left_bottom() + egui::vec2(12., -26.) * p.zoom,
+                egui::pos2(footer_split, nr.bottom()),
+            );
+            let footer_font = (11.5 * p.zoom).max(8.5);
             if let Some(text_painter) = clipped_card_painter(&painter, status_rect) {
                 // The footer can traverse all branches. Do not format a status
                 // that is guaranteed to be clipped, even for large evaluated trees.
                 let text = if graph_error {
                     "グラフエラー".into()
+                } else if error.is_some() && warned {
+                    "注意".into()
                 } else if blocked_by_failure {
                     "上流のエラー".into()
-                } else if let Some(message) = error {
-                    format!("! {}", short(message, 15))
+                } else if error.is_some() {
+                    "! エラー".into()
+                } else if show_time
+                    && matches!(
+                        status,
+                        NodeEvaluationStatus::Complete | NodeEvaluationStatus::Cached
+                    )
+                    && let Some(t) = evaluation.and_then(|e| e.node_timings.get(&n.id))
+                {
+                    format!("{:.2} ms", t.elapsed_ms)
+                } else if lod == melt::Lod::Header
+                    && matches!(
+                        status,
+                        NodeEvaluationStatus::Complete | NodeEvaluationStatus::Cached
+                    )
+                    && let Some(Ok(tree)) = evaluation.and_then(|e| e.outputs.get(&n.id))
+                {
+                    format!("{} 個", tree.item_count())
                 } else {
                     status.footer(status_report, n.id)
                 };
-                text_painter.text(
-                    nr.left_bottom() + egui::vec2(13., -13.) * p.zoom,
-                    Align2::LEFT_CENTER,
-                    text,
-                    FontId::proportional(10. * p.zoom),
-                    if root_error {
-                        theme::error()
-                    } else if matches!(
-                        status,
-                        NodeEvaluationStatus::Complete | NodeEvaluationStatus::Cached
-                    ) {
-                        theme::teal()
-                    } else {
-                        theme::muted()
-                    },
-                );
+                let color = if warned && error.is_some() {
+                    theme::warning()
+                } else if root_error {
+                    theme::error()
+                } else if matches!(
+                    status,
+                    NodeEvaluationStatus::Complete | NodeEvaluationStatus::Cached
+                ) {
+                    theme::teal()
+                } else {
+                    theme::muted()
+                };
+                cards::label(&text_painter, status_rect, &text, footer_font, color, false);
             }
             let output_rect = Rect::from_min_max(
                 egui::pos2(footer_split, nr.bottom() - 26. * p.zoom),
                 nr.right_bottom(),
             );
             if let Some(text_painter) = clipped_card_painter(&painter, output_rect) {
-                text_painter.text(
-                    op - egui::vec2(14., 0.) * p.zoom,
-                    Align2::RIGHT_CENTER,
+                let output =
+                    Rect::from_min_max(output_rect.min, op + egui::vec2(-13., 13.) * p.zoom);
+                cards::label(
+                    &text_painter,
+                    output,
                     n.kind.spec().output.label(),
-                    FontId::proportional(10. * p.zoom),
+                    footer_font,
                     out_col,
+                    true,
                 );
             }
             if error.is_some() {
@@ -3957,7 +4028,7 @@ impl GraphCanvas {
                         // for a pointer, but make dismissal discoverable in
                         // the regular tab order before clipped content.
                         if ui.ctx().content_rect().height() < 150. {
-                            let dismiss = ui.small_button("プローブを閉じる");
+                            let dismiss = ui.compact_button("プローブを閉じる");
                             if dismiss.clicked() {
                                 close_compact = true;
                                 ui.memory_mut(|m| m.surrender_focus(dismiss.id));
@@ -5167,7 +5238,7 @@ impl WireFocus {
     pub fn unrelated_factor(self) -> f32 {
         match self {
             Self::Off => 1.,
-            Self::Faint => 0.35,
+            Self::Faint => 0.6,
             Self::Fainter => 0.12,
             Self::SelectedOnly => 0.,
         }
@@ -6237,6 +6308,98 @@ mod premium_tests {
         let before = graph.clone();
         assert!(insert_reroute(&mut graph, from, to, "a", [220., 0.]).is_err());
         assert_eq!(graph, before);
+    }
+
+    #[test]
+    fn scrolled_node_controls_never_draw_over_the_toolbar() {
+        fn has_text(shape: &Shape) -> bool {
+            match shape {
+                Shape::Text(_) => true,
+                Shape::Vec(shapes) => shapes.iter().any(has_text),
+                _ => false,
+            }
+        }
+        let mut graph = Graph::default();
+        graph.add(NodeKind::Box, [60., 40.]).unwrap();
+        let mut project = Project::new("clip", graph);
+        project.zoom = 1.;
+        let mut canvas = GraphCanvas::default();
+        let ctx = egui::Context::default();
+        for scroll in [0., -60., -90., -120.] {
+            project.pan = [0., scroll];
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(700., 500.))),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.add_space(120.); // the toolbar
+                        canvas.show(ui, &mut project, None, false);
+                    });
+                },
+            );
+            let rect = canvas.last_rect.unwrap();
+            assert!(rect.min.y >= 120.);
+            for shape in output.shapes.iter().filter(|s| has_text(&s.shape)) {
+                assert!(
+                    shape.clip_rect.min.y >= rect.min.y,
+                    "scroll {scroll}: {:?} may draw above {rect:?}",
+                    shape.clip_rect
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn automatically_placed_node_never_covers_another_node() {
+        let mut graph = Graph::default();
+        let mut placed = Vec::new();
+        for _ in 0..6 {
+            let id = graph.add(NodeKind::Box, [100., 80.]).unwrap();
+            settle_new_node(&mut graph, id);
+            placed.push(id);
+        }
+        // The view follows a node that had to move out of sight.
+        let mut project = Project::new("place", graph.clone());
+        let canvas = GraphCanvas {
+            last_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(700., 420.))),
+            ..Default::default()
+        };
+        let last = *placed.last().unwrap();
+        canvas.place_new_node(&mut project, last);
+        let node = project.graph.node(last).unwrap();
+        let card = Rect::from_min_size(
+            to_screen(
+                node.position,
+                canvas.last_rect.unwrap(),
+                project.pan,
+                project.zoom,
+            ),
+            node_size(node) * project.zoom,
+        );
+        assert!(canvas.last_rect.unwrap().contains_rect(card), "{card:?}");
+        // A node already in sight does not scroll the canvas.
+        let pan = project.pan;
+        canvas.place_new_node(&mut project, last);
+        assert_eq!(project.pan, pan);
+        // A free spot is kept exactly as requested.
+        assert_eq!(graph.node(placed[0]).unwrap().position, [100., 80.]);
+        let rects: Vec<Rect> = placed
+            .iter()
+            .map(|id| {
+                let node = graph.node(*id).unwrap();
+                Rect::from_min_size(
+                    Pos2::new(node.position[0], node.position[1]),
+                    node_size(node),
+                )
+            })
+            .collect();
+        for (i, a) in rects.iter().enumerate() {
+            for b in &rects[i + 1..] {
+                assert!(!a.intersects(*b), "{a:?} covers {b:?}");
+            }
+        }
     }
 
     #[test]

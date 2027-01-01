@@ -75,7 +75,17 @@ fn show_with_info(ctx: &egui::Context, open: &mut bool, info: &AboutInfo) -> Opt
                 .id_salt("nodes_about_body")
                 .max_height((available.y - 100.0).max(100.0))
                 .show(ui, |ui| {
-                    ui.heading("NODES");
+                    ui.horizontal(|ui| {
+                        let (r, _) =
+                            ui.allocate_exact_size(egui::vec2(52., 52.), egui::Sense::hover());
+                        crate::svg_icon::paint_logo(
+                            ui.painter(),
+                            r,
+                            "nodes-app-icon",
+                            egui::Color32::WHITE,
+                        );
+                        ui.heading("NODES");
+                    });
                     ui.label("独立型ノード式3Dデザインスタジオ");
                     ui.label(format!("バージョン: {}", info.version));
                     ui.separator();

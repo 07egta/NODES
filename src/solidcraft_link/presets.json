@@ -1,0 +1,467 @@
+[
+ {
+  "id": "fillet_all",
+  "label": "全稜線フィレット",
+  "description": "立体のすべての辺を同じ半径で丸めます。",
+  "bodies": 1,
+  "numbers": {
+   "a": [
+    "半径",
+    3
+   ]
+  },
+  "script": "solid.fillet {\"edges\": $edges0, \"radius\": $a}"
+ },
+ {
+  "id": "chamfer_all",
+  "label": "全稜線 C面取り",
+  "description": "立体のすべての辺を同じ寸法で面取りします。",
+  "bodies": 1,
+  "numbers": {
+   "a": [
+    "面取り寸法",
+    2
+   ]
+  },
+  "script": "solid.chamfer {\"edges\": $edges0, \"distance\": $a}"
+ },
+ {
+  "id": "open_shell",
+  "label": "上面を開けて中空化",
+  "description": "いちばん高い平らな面を開け、残りを同じ肉厚にします。",
+  "bodies": 1,
+  "numbers": {
+   "a": [
+    "肉厚",
+    2
+   ]
+  },
+  "script": "solid.shell {\"faces\": $top0, \"thickness\": $a}"
+ },
+ {
+  "id": "hollow",
+  "label": "密閉の中空化",
+  "description": "外形を変えず、内側を肉厚を残して空洞にします（3Dプリントの軽量化）。",
+  "bodies": 1,
+  "numbers": {
+   "a": [
+    "肉厚",
+    2
+   ]
+  },
+  "script": "solid.shell {\"faces\": [], \"thickness\": $a}"
+ },
+ {
+  "id": "clearance_cut",
+  "label": "すき間付き差し引き",
+  "description": "1つ目から2つ目を引き、まわりに指定のすき間を残します（はめ合い用）。2つ目も残ります。Rhino には無い一手です。",
+  "bodies": 2,
+  "numbers": {
+   "a": [
+    "すき間",
+    0.3
+   ]
+  },
+  "script": "solid.combine {\"target\": \"$0\", \"tools\": [\"$1\"], \"operation\": \"cut\", \"offset\": $a, \"keep_tools\": true}"
+ },
+ {
+  "id": "boolean_split",
+  "label": "ブーリアン分割",
+  "description": "2つの立体を「1だけ」「重なり」「2（元のまま）」の3つに分けます。",
+  "bodies": 2,
+  "numbers": {},
+  "script": "solid.move {\"bodies\": [\"$0\"], \"translate\": [0, 0, 0], \"copy\": true}\nsolid.combine {\"target\": \"$last\", \"tools\": [\"$1\"], \"operation\": \"intersect\", \"keep_tools\": true}\nsolid.combine {\"target\": \"$0\", \"tools\": [\"$1\"], \"operation\": \"cut\", \"keep_tools\": true}"
+ },
+ {
+  "id": "split_z",
+  "label": "高さで切断",
+  "description": "水平面（Z=指定高さ）で立体を2つに分けます。",
+  "bodies": 1,
+  "numbers": {
+   "a": [
+    "切る高さ Z",
+    5
+   ]
+  },
+  "script": "solid.split_body {\"body\": \"$0\", \"plane\": {\"origin\": [0, 0, $a], \"normal\": [0, 0, 1]}}"
+ },
+ {
+  "id": "mirror_join",
+  "label": "対称化して結合",
+  "description": "X=指定位置の面で鏡像を作り、元と結合します。",
+  "bodies": 1,
+  "numbers": {
+   "a": [
+    "鏡の X 座標",
+    40
+   ]
+  },
+  "script": "solid.mirror {\"bodies\": [\"$0\"], \"plane\": {\"origin\": [$a, 0, 0], \"normal\": [1, 0, 0]}, \"combine\": true}"
+ },
+ {
+  "id": "stock_box",
+  "label": "素材ブロック（外接直方体）",
+  "description": "立体を包む直方体を余裕付きで作ります。元の立体も残ります。",
+  "bodies": 1,
+  "numbers": {
+   "a": [
+    "余裕",
+    2
+   ]
+  },
+  "script": "solid.bounding_solid {\"bodies\": $all, \"margin\": $a}"
+ },
+ {
+  "id": "finger_joint",
+  "label": "組み継ぎ（フィンガージョイント）",
+  "description": "重なった2枚の板に、交互にかみ合う継ぎ手を切ります（レーザー加工向け）。Rhino には無い機能です。",
+  "bodies": 2,
+  "numbers": {},
+  "script": "# 読み込んだ立体は部品の中にあるため、ルートへ複製してから継ぎます\nsolid.move {\"bodies\": [\"$0\"], \"translate\": [0, 0, 0], \"copy\": true}\nbody.rename {\"body\": \"$last\", \"name\": \"FJ_A\"}\nsolid.move {\"bodies\": [\"$1\"], \"translate\": [0, 0, 0], \"copy\": true}\nbody.rename {\"body\": \"$last\", \"name\": \"FJ_B\"}\nsolid.remove {\"bodies\": $all}\nsolid.finger_joint {\"bodies\": [\"FJ_A\", \"FJ_B\"], \"count\": 3}"
+ },
+ {
+  "id": "gear",
+  "label": "平歯車（インボリュート）",
+  "description": "SolidCraft の歯車機能で作ります。歯数は整数です。",
+  "bodies": 0,
+  "numbers": {
+   "a": [
+    "モジュール",
+    2
+   ],
+   "b": [
+    "歯数",
+    20
+   ],
+   "c": [
+    "歯幅",
+    8
+   ],
+   "d": [
+    "軸穴の直径",
+    8
+   ]
+  },
+  "script": "gear.insert {\"module\": $a, \"teeth\": $b, \"face_width\": $c, \"bore_diameter\": $d}"
+ },
+ {
+  "id": "helical_gear",
+  "label": "はすば歯車",
+  "description": "ねじれ角 20° の歯車。",
+  "bodies": 0,
+  "numbers": {
+   "a": [
+    "モジュール",
+    2
+   ],
+   "b": [
+    "歯数",
+    20
+   ],
+   "c": [
+    "歯幅",
+    12
+   ],
+   "d": [
+    "ねじれ角（度）",
+    20
+   ]
+  },
+  "script": "gear.insert {\"module\": $a, \"teeth\": $b, \"face_width\": $c, \"helix_angle\": $d}"
+ },
+ {
+  "id": "rack",
+  "label": "ラック（直線の歯車）",
+  "description": "平歯車とかみ合うラック10歯。Rhino には無い機能です。",
+  "bodies": 0,
+  "numbers": {
+   "a": [
+    "モジュール",
+    2
+   ],
+   "b": [
+    "歯幅",
+    8
+   ]
+  },
+  "script": "sketch.create {\"name\": \"K\", \"plane\": \"XY\"}\nsketch.line {\"points\": [[0,-4.25],[0,-1.25],[0.33044,-1.25],[1.14937,1],[1.99222,1],[2.81116,-1.25],[3.47203,-1.25],[4.29096,1],[5.13382,1],[5.95275,-1.25],[6.61362,-1.25],[7.43255,1],[8.27541,1],[9.09434,-1.25],[9.75521,-1.25],[10.5741,1],[11.417,1],[12.2359,-1.25],[12.8968,-1.25],[13.7157,1],[14.5586,1],[15.3775,-1.25],[16.0384,-1.25],[16.8573,1],[17.7002,1],[18.5191,-1.25],[19.18,-1.25],[19.9989,1],[20.8418,1],[21.6607,-1.25],[22.3216,-1.25],[23.1405,1],[23.9834,1],[24.8023,-1.25],[25.4632,-1.25],[26.2821,1],[27.125,1],[27.9439,-1.25],[28.6048,-1.25],[29.4237,1],[30.2666,1],[31.0855,-1.25],[31.4159,-1.25],[31.4159,-4.25]], \"closed\": true}\nsketch.finish {}\nsolid.extrude {\"sketch\": \"K\", \"distance\": \"$b / $a\"}\nsolid.scale {\"bodies\": [\"$last\"], \"factor\": $a}"
+ },
+ {
+  "id": "thread_m10",
+  "label": "M10 ねじ棒（実ねじ山）",
+  "description": "M10×1.5 のねじ山を実形状で切った棒。表示用メッシュに隙間が残るため、STL は SolidCraft から書き出してください。Rhino には無い機能です。",
+  "bodies": 0,
+  "numbers": {
+   "a": [
+    "長さ",
+    30
+   ]
+  },
+  "script": "solid.cylinder {\"radius\": 5, \"height\": $a}\nsolid.thread {\"face\": [5, 0, 1], \"series\": \"iso_metric_coarse\", \"designation\": \"M10x1.5\", \"modeled\": true}"
+ },
+ {
+  "id": "spring",
+  "label": "圧縮ばね（コイル）",
+  "description": "線径・中心径・ピッチ・巻数からばねを作ります。",
+  "bodies": 0,
+  "numbers": {
+   "a": [
+    "コイル中心径",
+    20
+   ],
+   "b": [
+    "ピッチ",
+    6
+   ],
+   "c": [
+    "線径",
+    2
+   ],
+   "d": [
+    "巻数",
+    5
+   ]
+  },
+  "script": "solid.coil {\"diameter\": $a, \"pitch\": $b, \"section_size\": $c, \"revolutions\": \"$d\", \"section_position\": \"center\"}"
+ },
+ {
+  "id": "sheet_L",
+  "label": "板金 L字ブラケット",
+  "description": "板厚2.5・内R2.5の板金。幅・奥行き・立ち上がり高さを指定します。Rhino には無い板金機能です。",
+  "bodies": 0,
+  "numbers": {
+   "a": [
+    "幅",
+    60
+   ],
+   "b": [
+    "奥行き",
+    40
+   ],
+   "c": [
+    "立ち上がり高さ",
+    25
+   ]
+  },
+  "script": "sketch.create {\"name\": \"S\", \"plane\": \"XY\"}\nsketch.line {\"points\": [[0, 0], [\"$a\", 0], [\"$a\", \"$b\"], [0, \"$b\"]], \"closed\": true}\nsketch.finish {}\nsheet.flange {\"sketch\": \"S\"}\nsheet.flange {\"edges\": [[1, 0, 2.5]], \"height\": $c}"
+ },
+ {
+  "id": "sheet_U",
+  "label": "板金 コの字チャンネル",
+  "description": "両側を立ち上げた板金。Rhino には無い板金機能です。",
+  "bodies": 0,
+  "numbers": {
+   "a": [
+    "長さ",
+    80
+   ],
+   "b": [
+    "外幅",
+    40
+   ],
+   "c": [
+    "高さ",
+    20
+   ]
+  },
+  "script": "sketch.create {\"name\": \"S\", \"plane\": \"XY\"}\nsketch.line {\"points\": [[0, 0], [\"$a\", 0], [\"$a\", \"$b\"], [0, \"$b\"]], \"closed\": true}\nsketch.finish {}\nsheet.flange {\"sketch\": \"S\"}\nsheet.flange {\"edges\": [[1, 0, 2.5], [1, $b, 2.5]], \"height\": $c}"
+ },
+ {
+  "id": "sheet_flat",
+  "label": "板金 L字の展開図形状",
+  "description": "L字の板金を平らに展開した形を作ります（K係数0.44）。",
+  "bodies": 0,
+  "numbers": {
+   "a": [
+    "幅",
+    60
+   ],
+   "b": [
+    "奥行き",
+    40
+   ],
+   "c": [
+    "立ち上がり高さ",
+    25
+   ]
+  },
+  "script": "sketch.create {\"name\": \"S\", \"plane\": \"XY\"}\nsketch.line {\"points\": [[0, 0], [\"$a\", 0], [\"$a\", \"$b\"], [0, \"$b\"]], \"closed\": true}\nsketch.finish {}\nsheet.flange {\"sketch\": \"S\"}\nsheet.flange {\"edges\": [[1, 0, 2.5]], \"height\": $c}\nsheet.unfold {}"
+ },
+ {
+  "id": "gusset",
+  "label": "L字金具＋三角リブ",
+  "description": "底板と立ち壁に三角の補強リブを付けます。",
+  "bodies": 0,
+  "numbers": {
+   "a": [
+    "リブ厚",
+    4
+   ],
+   "b": [
+    "リブの大きさ",
+    20
+   ]
+  },
+  "script": "solid.box {\"length\": 40, \"width\": 30, \"height\": 4, \"body_name\": \"base\"}\nsolid.box {\"corner\": [0, 0, 4], \"length\": 4, \"width\": 30, \"height\": 30, \"body_name\": \"wall\"}\nsolid.combine {\"target\": \"base\", \"tools\": [\"wall\"], \"operation\": \"join\"}\nsketch.create {\"name\": \"R\", \"plane\": {\"origin\": [0, 15, 0], \"x_dir\": [1, 0, 0], \"y_dir\": [0, 0, 1]}}\nsketch.line {\"points\": [[4, \"4 + $b\"], [\"4 + $b\", 4]]}\nsketch.finish {}\nsolid.rib {\"sketch\": \"R\", \"curves\": [\"l1\"], \"thickness\": $a, \"symmetric\": true}"
+ },
+ {
+  "id": "boss",
+  "label": "ねじ止めボス付き板",
+  "description": "下穴付きの円筒ボスを板の上に立てます（樹脂部品）。",
+  "bodies": 0,
+  "numbers": {
+   "a": [
+    "ボス外径",
+    8
+   ],
+   "b": [
+    "ボス高さ",
+    10
+   ],
+   "c": [
+    "下穴径",
+    3
+   ]
+  },
+  "script": "solid.box {\"length\": 60, \"width\": 40, \"height\": 3}\nplastic.boss {\"position\": [30, 20, 3], \"diameter\": $a, \"height\": $b, \"hole_diameter\": $c, \"hole_depth\": $b}"
+ },
+ {
+  "id": "dome",
+  "label": "円柱＋楕円ドーム",
+  "description": "円柱の上面を楕円ドームで盛り上げます。",
+  "bodies": 0,
+  "numbers": {
+   "a": [
+    "半径",
+    15
+   ],
+   "b": [
+    "円柱の高さ",
+    10
+   ],
+   "c": [
+    "ドームの高さ",
+    6
+   ]
+  },
+  "script": "solid.cylinder {\"radius\": $a, \"height\": $b}\nsolid.dome {\"face\": [0, 0, $b], \"height\": $c}"
+ },
+ {
+  "id": "draft",
+  "label": "抜き勾配付きブロック",
+  "description": "側面4面に抜き勾配を付けた金型向けのブロックです（40×30×高さ）。",
+  "bodies": 0,
+  "numbers": {
+   "a": [
+    "勾配（度）",
+    5
+   ],
+   "b": [
+    "高さ",
+    20
+   ]
+  },
+  "script": "solid.box {\"length\": 40, \"width\": 30, \"height\": $b}\nsolid.draft {\"faces\": [[0, 15, 1], [40, 15, 1], [20, 0, 1], [20, 30, 1]], \"angle\": $a, \"neutral\": \"XY\"}"
+ },
+ {
+  "id": "open_box",
+  "label": "ふた無しケース",
+  "description": "上面が開いた薄肉の箱を作ります。",
+  "bodies": 0,
+  "numbers": {
+   "a": [
+    "幅",
+    60
+   ],
+   "b": [
+    "奥行き",
+    40
+   ],
+   "c": [
+    "高さ",
+    25
+   ],
+   "d": [
+    "肉厚",
+    2
+   ]
+  },
+  "script": "solid.box {\"length\": $a, \"width\": $b, \"height\": $c}\nsolid.shell {\"faces\": [[1, 1, $c]], \"thickness\": $d}"
+ },
+ {
+  "id": "variable_fillet",
+  "label": "可変半径フィレット",
+  "description": "直方体の縦の1辺を、下と上で違う半径で丸めます。表示用メッシュに隙間が残るため、STL は SolidCraft から書き出してください。",
+  "bodies": 0,
+  "numbers": {
+   "a": [
+    "下の半径",
+    2
+   ],
+   "b": [
+    "上の半径",
+    8
+   ]
+  },
+  "script": "solid.box {\"length\": 40, \"width\": 30, \"height\": 20}\nsolid.fillet {\"edges\": [[0, 0, 10]], \"type\": \"variable\", \"start\": [0, 0, 0], \"radius\": $a, \"radius2\": $b}"
+ },
+ {
+  "id": "pipe_elbow",
+  "label": "曲がりパイプ（中空）",
+  "description": "L字の経路に沿った中空パイプです。",
+  "bodies": 0,
+  "numbers": {
+   "a": [
+    "外径",
+    10
+   ],
+   "b": [
+    "肉厚",
+    1
+   ],
+   "c": [
+    "1辺の長さ",
+    50
+   ]
+  },
+  "script": "sketch.create3d {\"name\": \"P\"}\nsketch.line3d {\"points\": [[0, 0, 0], [$c, 0, 0], [$c, $c, 0]]}\nsketch.finish {}\nsolid.pipe {\"path_sketch\": \"P\", \"path\": [\"w1\", \"w2\"], \"diameter\": $a, \"wall\": $b}"
+ },
+ {
+  "id": "honeycomb",
+  "label": "ハニカム軽量化パネル",
+  "description": "板を六角形の穴で肉抜きします。Rhino には無い一手です。",
+  "bodies": 0,
+  "numbers": {
+   "a": [
+    "六角の内接円径",
+    8
+   ],
+   "b": [
+    "壁の厚み",
+    2
+   ]
+  },
+  "script": "solid.box {\"length\": 80, \"width\": 60, \"height\": 5}\nsketch.create {\"name\": \"H\", \"plane\": {\"origin\": [0, 0, 0], \"x_dir\": [1, 0, 0], \"y_dir\": [0, 1, 0]}}\nsketch.line {\"points\": [[2, 2], [78, 2], [78, 58], [2, 58]], \"closed\": true}\nsketch.finish {}\nsolid.cell_grid {\"sketch\": \"H\", \"size\": $a, \"web\": $b, \"depth\": 5, \"clip\": \"whole\"}"
+ },
+ {
+  "id": "living_hinge",
+  "label": "曲がる板（リビングヒンジ）",
+  "description": "レーザー加工で板が曲がるようになるスリット模様を切ります。Rhino には無い機能です。",
+  "bodies": 0,
+  "numbers": {
+   "a": [
+    "スリット長さ",
+    15
+   ],
+   "b": [
+    "橋の幅",
+    3
+   ],
+   "c": [
+    "列の間隔",
+    2
+   ]
+  },
+  "script": "solid.box {\"length\": 80, \"width\": 40, \"height\": 3}\nsketch.create {\"name\": \"H\", \"plane\": {\"origin\": [0, 0, 3], \"x_dir\": [1, 0, 0], \"y_dir\": [0, 1, 0]}}\nsketch.line {\"points\": [[20, 0], [60, 0], [60, 40], [20, 40]], \"closed\": true}\nsketch.finish {}\nsolid.living_hinge {\"sketch\": \"H\", \"slot_length\": $a, \"bridge\": $b, \"row_spacing\": $c, \"slot_width\": 0.2, \"clip\": \"whole\", \"margin\": 1}"
+ }
+]

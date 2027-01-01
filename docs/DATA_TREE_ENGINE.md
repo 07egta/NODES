@@ -73,6 +73,13 @@ New numeric options use reserved keys in the existing params map:
   forward compatibility promise. Undo/Redo and cache keys already track
   params; path mapping rule text is now included in the extra key.
 
+### Division by zero keeps the other items
+
+`Divide` gives a Null for each item whose divisor is 0, as Grasshopper 1 does (observed:
+`[1] / [2, 0, 4]` = `[0.5, <null>, 0.25]`). `Add`, `Subtract`, `Multiply` and `Divide` pass a Null
+item on as Null; every other node still refuses it. `Evaluation::warnings` names the node, also when
+the division sits inside a cluster. When no item at all could be divided, the node fails as before.
+
 ### Matching policy
 
 For selected item-mode matching and new branchwise list nodes, pick the input

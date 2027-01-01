@@ -1,8 +1,5 @@
 //! Melt 3D style widgets and small painters shared by the canvas and the panels.
-use crate::{
-    node_icons::{self, Part},
-    theme,
-};
+use crate::theme;
 use eframe::egui::{
     self, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Response, Sense, Shape, Stroke,
     StrokeKind, Ui,
@@ -380,31 +377,13 @@ pub fn lod(zoom: f32, connecting: bool) -> Lod {
     }
 }
 
-const EYE: &[Part] = &[
-    Part::Line(&[
-        [0.06, 0.5],
-        [0.28, 0.3],
-        [0.5, 0.24],
-        [0.72, 0.3],
-        [0.94, 0.5],
-        [0.72, 0.7],
-        [0.5, 0.76],
-        [0.28, 0.7],
-        [0.06, 0.5],
-    ]),
-    Part::Ring([0.5, 0.5, 0.13]),
-];
-const EYE_OFF: &[Part] = &[Part::Line(&[[0.15, 0.85], [0.85, 0.15]])];
-
 /// The per-node preview eye: open when the node is shown, struck through when hidden.
 pub fn eye(painter: &Painter, rect: Rect, shown: bool, color: Color32) {
-    node_icons::draw(painter, rect, EYE, color);
-    if !shown {
-        node_icons::draw(painter, rect, EYE_OFF, color);
-    }
+    let name = if shown { "eye" } else { "eye-off" };
+    crate::svg_icon::paint(painter, rect, name, color);
 }
 
-/// Toolbar glyphs, drawn from the same stroke tables as the node icons.
+/// Toolbar icons; each one is a file in `assets/icons/ui`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tool {
     Plus,
@@ -420,100 +399,18 @@ pub enum Tool {
 }
 
 impl Tool {
-    fn glyph(self) -> &'static [Part] {
+    fn icon(self) -> &'static str {
         match self {
-            Tool::Plus => &[
-                Part::Line(&[[0.5, 0.18], [0.5, 0.82]]),
-                Part::Line(&[[0.18, 0.5], [0.82, 0.5]]),
-            ],
-            Tool::Open => &[Part::Line(&[
-                [0.12, 0.8],
-                [0.12, 0.22],
-                [0.4, 0.22],
-                [0.5, 0.34],
-                [0.88, 0.34],
-                [0.88, 0.8],
-                [0.12, 0.8],
-            ])],
-            Tool::Save => &[
-                Part::Line(&[
-                    [0.15, 0.15],
-                    [0.75, 0.15],
-                    [0.85, 0.25],
-                    [0.85, 0.85],
-                    [0.15, 0.85],
-                    [0.15, 0.15],
-                ]),
-                Part::Line(&[[0.3, 0.15], [0.3, 0.4], [0.7, 0.4], [0.7, 0.15]]),
-                Part::Line(&[[0.3, 0.85], [0.3, 0.6], [0.7, 0.6], [0.7, 0.85]]),
-            ],
-            Tool::Export => node_icons::EXPORT,
-            Tool::Library => &[
-                Part::Line(&[
-                    [0.15, 0.15],
-                    [0.45, 0.15],
-                    [0.45, 0.45],
-                    [0.15, 0.45],
-                    [0.15, 0.15],
-                ]),
-                Part::Line(&[
-                    [0.55, 0.15],
-                    [0.85, 0.15],
-                    [0.85, 0.45],
-                    [0.55, 0.45],
-                    [0.55, 0.15],
-                ]),
-                Part::Line(&[
-                    [0.15, 0.55],
-                    [0.45, 0.55],
-                    [0.45, 0.85],
-                    [0.15, 0.85],
-                    [0.15, 0.55],
-                ]),
-                Part::Line(&[
-                    [0.55, 0.55],
-                    [0.85, 0.55],
-                    [0.85, 0.85],
-                    [0.55, 0.85],
-                    [0.55, 0.55],
-                ]),
-            ],
-            Tool::Cube => node_icons::BOX,
-            Tool::Diag => &[Part::Line(&[
-                [0.08, 0.55],
-                [0.3, 0.55],
-                [0.4, 0.2],
-                [0.58, 0.85],
-                [0.68, 0.5],
-                [0.92, 0.5],
-            ])],
-            Tool::Grid => &[
-                Part::Dot([0.2, 0.2]),
-                Part::Dot([0.5, 0.2]),
-                Part::Dot([0.8, 0.2]),
-                Part::Dot([0.2, 0.5]),
-                Part::Dot([0.5, 0.5]),
-                Part::Dot([0.8, 0.5]),
-                Part::Dot([0.2, 0.8]),
-                Part::Dot([0.5, 0.8]),
-                Part::Dot([0.8, 0.8]),
-            ],
-            Tool::Map => &[
-                Part::Line(&[[0.1, 0.2], [0.9, 0.2], [0.9, 0.8], [0.1, 0.8], [0.1, 0.2]]),
-                Part::Line(&[
-                    [0.5, 0.45],
-                    [0.8, 0.45],
-                    [0.8, 0.7],
-                    [0.5, 0.7],
-                    [0.5, 0.45],
-                ]),
-            ],
-            Tool::Fit => &[
-                Part::Line(&[[0.15, 0.38], [0.15, 0.15], [0.38, 0.15]]),
-                Part::Line(&[[0.62, 0.15], [0.85, 0.15], [0.85, 0.38]]),
-                Part::Line(&[[0.85, 0.62], [0.85, 0.85], [0.62, 0.85]]),
-                Part::Line(&[[0.38, 0.85], [0.15, 0.85], [0.15, 0.62]]),
-            ],
+            Tool::Plus => "plus",
+            Tool::Open => "open",
+            Tool::Save => "save",
+            Tool::Export => "export",
+            Tool::Library => "library",
+            Tool::Cube => "cube",
+            Tool::Diag => "diag",
+            Tool::Grid => "grid",
+            Tool::Map => "map",
+            Tool::Fit => "fit",
         }
     }
 }
@@ -529,7 +426,7 @@ pub fn button_colors(hot: f32, on: f32, pressed: bool) -> (Color32, Color32) {
     };
     let fill = base.lerp_to_gamma(theme::BTN_ON, on);
     let edge = theme::BTN_EDGE
-        .lerp_to_gamma(Color32::from_rgb(92, 92, 98), hot * 0.6)
+        .lerp_to_gamma(Color32::from_rgb(88, 102, 130), hot * 0.6)
         .lerp_to_gamma(theme::BTN_ON_EDGE, on);
     (fill, edge)
 }
@@ -551,10 +448,10 @@ pub fn tool_button(
         }
         let response = ui.add_sized([28.0, 28.0], egui::Button::new("").selected(on));
         let icon_rect = Rect::from_center_size(response.rect.center(), egui::vec2(16.0, 16.0));
-        node_icons::draw(
+        crate::svg_icon::paint(
             ui.painter(),
-            icon_rect.expand(2.88),
-            tool.glyph(),
+            icon_rect.expand(1.),
+            tool.icon(),
             ui.style().interact(&response).fg_stroke.color,
         );
         return response.on_hover_text(tip);
@@ -623,12 +520,7 @@ pub fn tool_button(
     } else {
         Rect::from_center_size(rect.center(), egui::vec2(icon_size, icon_size))
     };
-    node_icons::draw(
-        ui.painter(),
-        icon_rect.expand(icon_size * 0.18),
-        tool.glyph(),
-        ink,
-    );
+    crate::svg_icon::paint(ui.painter(), icon_rect.expand(1.), tool.icon(), ink);
     if let Some(g) = galley {
         let pos = egui::pos2(icon_rect.right() + 6.0, rect.center().y - g.size().y / 2.0);
         ui.painter().galley(pos, g, ink);

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 from pathlib import Path, PurePosixPath
 import re
 import struct
@@ -15,6 +16,7 @@ import zipfile
 from packaged_smoke import agent_target
 
 ROOT = Path(__file__).resolve().parents[1]
+LOGO = ROOT / "assets/logo/nodes-app-icon.svg"
 MAX_FILE = 256 * 1024 * 1024
 CRT = re.compile(r"^(?:vcruntime|msvcp|msvcr\d|concrt|vcomp).*\.dll$", re.I)
 BUILD_ID = re.compile(r"[0-9a-f]{12}(?:-test[12])?")
@@ -107,22 +109,41 @@ def pe_imports(data):
 
 
 def icon_bytes():
-    # Original NODES icon: match src/main.rs, encoded as a 32-bit ICO DIB.
+    # assets/logo/nodes-app-icon.svg (one rounded tile, closed M/C paths), drawn from
+    # distances as a 32-bit ICO DIB.
+    def outline(data):
+        start, *curves = data.rstrip("Z").split("C")
+        points = [tuple(map(float, start[1:].split()))]
+        for curve in curves:
+            v = list(map(float, curve.split()))
+            p = [points[-1], *zip(v[::2], v[1::2])]
+            for t in (i/16 for i in range(1, 17)):
+                weights = (1 - t)**3, 3*(1 - t)**2*t, 3*(1 - t)*t*t, t**3
+                points.append(tuple(sum(w*q[i] for w, q in zip(weights, p)) for i in (0, 1)))
+        return list(zip(points, points[1:] + points[:1]))
+
+    def signed(x, y, edges):
+        inside, nearest = False, math.inf
+        for (ax, ay), (bx, by) in edges:
+            dx, dy = bx - ax, by - ay
+            if (ay > y) != (by > y) and x < dx*(y - ay)/dy + ax:
+                inside = not inside
+            t = max(0, min(1, ((x - ax)*dx + (y - ay)*dy) / ((dx*dx + dy*dy) or 1)))
+            nearest = min(nearest, math.hypot(x - ax - t*dx, y - ay - t*dy))
+        return -nearest if inside else nearest
+
+    svg = LOGO.read_text(encoding="utf-8")
+    shapes = [outline(data) for data in re.findall(r'<path d="([^"]+)"', svg)]
+    require(len(shapes) == 3, "unexpected logo shapes")
     pixels = bytearray()
     for y in reversed(range(64)):
         for x in range(64):
-            dx, dy = x - 31.5, y - 31.5
-            r = g = b = a = 0
-            if abs(dx) < 29 and abs(dy) < 29 and (
-                abs(dx) < 21 or abs(dy) < 21 or
-                (abs(dx)-21)**2 + (abs(dy)-21)**2 < 64
-            ):
-                r, g, b, a = 28, 48, 48, 255
-            if abs(abs(dx) - dy*0.5 - 6) < 2.7 and -16 < dy < 17:
-                r, g, b, a = 172, 220, 182, 255
-            if dx*dx + (dy-7)**2 < 16:
-                r, g, b, a = 232, 201, 120, 255
-            pixels.extend((b, g, r, a))
+            px, py = x + 0.5, y + 0.5
+            qx, qy = abs(px - 32) - 18, abs(py - 32) - 18
+            tile = math.hypot(max(qx, 0), max(qy, 0)) + min(max(qx, qy), 0) - 14
+            distance = min(signed(px, py, edges) for edges in shapes)
+            white = round(255*max(0, min(1, 0.5 - distance)))
+            pixels.extend((white, white, white, round(255*max(0, min(1, 0.5 - tile)))))
     mask = bytes(64*8)
     dib = struct.pack("<IiiHHIIiiII", 40, 64, 128, 1, 32, 0, len(pixels),
                       0, 0, 0, 0) + pixels + mask

@@ -326,7 +326,7 @@ impl GcodeDialog {
                             egui::Button::new(
                                 RichText::new("G-code として保存…")
                                     .strong()
-                                    .color(theme::TEAL),
+                                    .color(theme::teal()),
                             ),
                         )
                         .clicked()
@@ -494,6 +494,44 @@ pub(crate) fn apply_valid_script_drafts(
     })
 }
 
+/// Ready-made SolidCraft scripts. Choosing one replaces the text and the number settings.
+fn solidcraft_presets(ui: &mut egui::Ui, node: &mut nodes::model::Node) {
+    let presets = nodes::solidcraft_link::presets();
+    let current = presets.iter().find(|preset| preset.script == node.script);
+    egui::ComboBox::from_id_salt(("solidcraft_presets", node.id))
+        .width(ui.available_width())
+        .selected_text(current.map_or("コマンド集から選ぶ…", |preset| {
+            preset.label.as_str()
+        }))
+        .show_ui(ui, |ui| {
+            for preset in presets {
+                let chosen = current.is_some_and(|current| current.id == preset.id);
+                if ui
+                    .selectable_label(chosen, &preset.label)
+                    .on_hover_text(&preset.description)
+                    .clicked()
+                {
+                    node.script.clone_from(&preset.script);
+                    for (key, (_, value)) in &preset.numbers {
+                        node.params.insert(key.clone(), *value);
+                    }
+                }
+            }
+        });
+    if let Some(preset) = current {
+        ui.label(&preset.description);
+        if preset.bodies > 0 {
+            ui.label(theme::small(format!(
+                "立体を {} 個つなぎます。",
+                preset.bodies
+            )));
+        }
+        for (key, (label, _)) in &preset.numbers {
+            ui.label(theme::small(format!("数値 {key} = {label}")));
+        }
+    }
+}
+
 /// Text box for the 開始Gコード / 終了Gコード nodes. The text is applied when the box
 /// loses focus or the button is pressed, so each key press does not re-run the graph.
 pub fn script_editor(ui: &mut egui::Ui, graph: &mut nodes::model::Graph, id: nodes::model::NodeId) {
@@ -501,10 +539,23 @@ pub fn script_editor(ui: &mut egui::Ui, graph: &mut nodes::model::Graph, id: nod
         return;
     };
     ui.add_space(6.);
-    ui.label(RichText::new("G-code の文章").strong());
-    ui.label(theme::small(
-        "1 行に 1 つ。モードが「標準＋文章」「文章のみ」のときだけ使われます。M82 / M83 と G92 E0 は、あとから必ず出力されます。",
-    ));
+    let solidcraft = node.kind == nodes::model::NodeKind::SolidcraftCommand;
+    let (title, help) = if solidcraft {
+        (
+            "SolidCraft のコマンド",
+            "1 行に「コマンド {パラメーター}」。$0＝1つ目の立体、$all＝全部の立体、$edges0＝その全稜線、$last＝直前に作った立体、$a〜$d＝数値入力。",
+        )
+    } else {
+        (
+            "G-code の文章",
+            "1 行に 1 つ。モードが「標準＋文章」「文章のみ」のときだけ使われます。M82 / M83 と G92 E0 は、あとから必ず出力されます。",
+        )
+    };
+    ui.label(RichText::new(title).strong());
+    if solidcraft {
+        solidcraft_presets(ui, node);
+    }
+    ui.label(theme::small(help));
     let (revision, draft) = ui.data_mut(|data| {
         let edits = data.get_temp_mut_or_default::<ScriptEditDocument>(script_edits_key());
         edits.widgets.insert(id, node.kind);
@@ -535,7 +586,7 @@ pub fn script_editor(ui: &mut egui::Ui, graph: &mut nodes::model::Graph, id: nod
     if buffer.len() > max_bytes {
         ui.colored_label(
             theme::error(),
-            format!("Gコードの文章は {max_bytes} バイトまでです。以前の文章を保持しています。"),
+            format!("文章は {max_bytes} バイトまでです。以前の文章を保持しています。"),
         );
     } else if apply && buffer != node.script {
         node.script = buffer.clone();
@@ -568,7 +619,7 @@ pub fn write_panel(ui: &mut egui::Ui, job: Option<&nodes::gcode_job::GcodeJob>) 
     ui.button(
         RichText::new(".gcode を書き出す…")
             .strong()
-            .color(theme::TEAL),
+            .color(theme::teal()),
     )
     .clicked()
 }

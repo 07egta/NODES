@@ -97,6 +97,7 @@ impl LibraryPurpose {
             | SolarAltitude => Self::Measure,
             ExactMove
             | ExactMirror
+            | SolidcraftCommand
             | ExactFillet
             | ExactChamfer
             | ExactShell

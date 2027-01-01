@@ -141,7 +141,10 @@ pub fn permitted(kind: NodeKind) -> bool {
         || crate::curve_nodes::is_curve_kind(kind)
         || crate::surface_nodes::KINDS.contains(&kind)
         || (crate::nurbs_nodes::is_kind(kind)
-            && !matches!(kind, ExactStepExport | ExactStepImport | Exact3dmImport))
+            && !matches!(
+                kind,
+                ExactStepExport | ExactStepImport | Exact3dmImport | SolidcraftCommand
+            ))
         || crate::gcode_nodes::is_kind(kind)
         || crate::gh_gaps::is_kind(kind)
         || crate::gh_gaps2::is_kind(kind)
@@ -552,6 +555,7 @@ mod tests {
         assert!(permitted(NodeKind::ExactBox));
         assert!(!permitted(NodeKind::ExactStepExport));
         assert!(!permitted(NodeKind::ExactStepImport));
+        assert!(!permitted(NodeKind::SolidcraftCommand));
         assert!(parse_request(br#"{"api_version":2,"edits":[]}"#).is_err());
         assert!(parse_request(&vec![b' '; MAX_REQUEST_BYTES + 1]).is_err());
     }

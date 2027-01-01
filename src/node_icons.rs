@@ -4,6 +4,7 @@
 //! Kinds without an entry use their category's icon, and unknown categories use the
 //! generic one, so node kinds added later still get an icon without code changes here.
 
+use crate::{svg_icon, theme};
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke};
 use nodes::model::NodeKind;
 
@@ -19,8 +20,6 @@ pub enum Part {
 }
 
 type Glyph = &'static [Part];
-
-const GENERIC: Glyph = &[Part::Ring([0.5, 0.5, 0.34]), Part::Dot([0.5, 0.5])];
 
 pub(crate) const BOX: Glyph = &[
     Part::Line(&[
@@ -49,48 +48,6 @@ const IMPORT: Glyph = &[
     Part::Line(&[[0.15, 0.5], [0.15, 0.85], [0.85, 0.85], [0.85, 0.5]]),
     Part::Line(&[[0.5, 0.12], [0.5, 0.65]]),
     Part::Line(&[[0.35, 0.5], [0.5, 0.65], [0.65, 0.5]]),
-];
-
-/// Fallback icon per category (used when a kind has no icon of its own).
-const CATEGORY_GLYPHS: &[(&str, Glyph)] = &[
-    (
-        "数値",
-        &[
-            Part::Line(&[[0.1, 0.5], [0.9, 0.5]]),
-            Part::Dot([0.62, 0.5]),
-        ],
-    ),
-    (
-        "データ",
-        &[
-            Part::Line(&[[0.2, 0.85], [0.2, 0.6]]),
-            Part::Line(&[[0.5, 0.85], [0.5, 0.4]]),
-            Part::Line(&[[0.8, 0.85], [0.8, 0.2]]),
-        ],
-    ),
-    (
-        "曲線",
-        &[Part::Line(&[[0.1, 0.8], [0.45, 0.25], [0.9, 0.7]])],
-    ),
-    ("立体", BOX),
-    ("変形", MOVE),
-    (
-        "配列",
-        &[
-            Part::Dot([0.15, 0.5]),
-            Part::Dot([0.5, 0.5]),
-            Part::Dot([0.85, 0.5]),
-        ],
-    ),
-    ("出力", EXPORT),
-    (
-        "機構",
-        &[
-            Part::Ring([0.28, 0.68, 0.12]),
-            Part::Ring([0.72, 0.32, 0.12]),
-            Part::Line(&[[0.28, 0.68], [0.72, 0.32]]),
-        ],
-    ),
 ];
 
 /// One icon per node kind. Kinds not listed here fall back to their category.
@@ -3455,26 +3412,60 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
 
 /// Draws the icon of `kind` into `rect`. `category` picks the fallback when the kind has no icon.
 pub fn paint(painter: &egui::Painter, rect: Rect, kind: NodeKind, category: &str, color: Color32) {
+    if let Some(icon) = svg_icon::node(kind) {
+        icon.paint(painter, rect, color);
+        return;
+    }
     let glyph = KIND_GLYPHS
         .iter()
         .find(|(k, _)| *k == kind)
         .map(|(_, g)| *g)
-        .or_else(|| crate::node_icons_pm::glyph(kind))
-        .or_else(|| {
-            CATEGORY_GLYPHS
-                .iter()
-                .find(|(c, _)| *c == category)
-                .map(|(_, g)| *g)
-        })
-        .unwrap_or(GENERIC);
-    draw(painter, rect, glyph, color);
+        .or_else(|| crate::node_icons_pm::glyph(kind));
+    match glyph {
+        Some(glyph) => draw(painter, rect, glyph, color),
+        None => svg_icon::paint(painter, rect, category_icon(category), color),
+    }
 }
 
-/// Melt 3D icon proportions: a 64-unit box with 2.55 outlines, round caps and joins,
+/// File in `assets/icons/category` for kinds that have no icon of their own.
+fn category_icon(category: &str) -> &'static str {
+    match category {
+        "数値" => "number",
+        "曲線" => "curve",
+        "精密曲面" => "surface",
+        "立体" => "solid",
+        "変形" => "transform",
+        "配列" => "array",
+        "データ" => "data",
+        "物理" => "physics",
+        "機構" => "mechanism",
+        "Gコード" => "gcode",
+        "分析" => "analysis",
+        _ => "generic",
+    }
+}
+
+/// Melt 3D icon proportions: a 64-unit box with outlines of 4 units, round caps and joins,
 /// and a margin of 6 units. Icons carry no text.
 const BOX_UNITS: f32 = 64.0;
-const OUTLINE_UNITS: f32 = 2.55;
+const OUTLINE_UNITS: f32 = 4.0;
 const MARGIN_UNITS: f32 = 6.0;
+
+/// Closed faces get the same light tint as the SVG icons.
+const FACE_OPACITY: f32 = 0.2;
+
+/// A closed outline that egui can fill as one convex polygon.
+fn convex(points: &[[f32; 2]]) -> bool {
+    let n = points.len().saturating_sub(1);
+    if n < 3 || points[0] != points[n] {
+        return false;
+    }
+    let turn = |i: usize| {
+        let [a, b, c] = [0, 1, 2].map(|k| points[(i + k) % n]);
+        (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0])
+    };
+    (0..n).all(|i| turn(i) > -1e-4) || (0..n).all(|i| turn(i) < 1e-4)
+}
 
 /// Outline width in pixels for an icon drawn in a square of `box_px`.
 pub(crate) fn outline_width(box_px: f32) -> f32 {
@@ -3495,6 +3486,13 @@ pub(crate) fn draw(painter: &egui::Painter, rect: Rect, glyph: Glyph, color: Col
     for part in glyph {
         match *part {
             Part::Line(points) => {
+                if convex(points) {
+                    painter.add(egui::Shape::convex_polygon(
+                        points.iter().map(|p| at(*p)).collect(),
+                        color.gamma_multiply(FACE_OPACITY),
+                        Stroke::NONE,
+                    ));
+                }
                 painter.line(points.iter().map(|p| at(*p)).collect(), stroke);
                 // Round caps and joins.
                 for p in points {
@@ -3502,10 +3500,11 @@ pub(crate) fn draw(painter: &egui::Painter, rect: Rect, glyph: Glyph, color: Col
                 }
             }
             Part::Dot(p) => {
-                painter.circle_filled(at(p), (unit * 0.075).max(width * 0.8), color);
+                painter.circle_filled(at(p), (unit * 0.085).max(width * 0.8), theme::coral());
             }
             Part::Ring(c) => {
-                painter.circle_stroke(at([c[0], c[1]]), c[2] * unit, stroke);
+                let face = color.gamma_multiply(FACE_OPACITY);
+                painter.circle(at([c[0], c[1]]), c[2] * unit, face, stroke);
             }
         }
     }
@@ -3517,8 +3516,20 @@ mod tests {
 
     #[test]
     fn outline_follows_the_64_unit_style_guide() {
-        assert!((outline_width(64.0) - 2.55).abs() < 1e-4);
+        assert!((outline_width(64.0) - 4.0).abs() < 1e-4);
         assert!(outline_width(10.0) >= 1.2);
+    }
+
+    #[test]
+    fn every_node_has_an_icon_of_its_own() {
+        for &kind in NodeKind::all() {
+            assert!(
+                svg_icon::node(kind).is_some()
+                    || KIND_GLYPHS.iter().any(|(k, _)| *k == kind)
+                    || crate::node_icons_pm::glyph(kind).is_some(),
+                "{kind:?} falls back to its category icon"
+            );
+        }
     }
 
     #[test]

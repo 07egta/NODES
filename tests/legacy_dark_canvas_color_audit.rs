@@ -5,7 +5,6 @@
 
 const THEME: &str = include_str!("../src/theme.rs");
 const CANVAS: &str = include_str!("../src/canvas.rs");
-const APP: &str = include_str!("../src/app.rs");
 
 type Pair = (&'static str, &'static str, f64);
 
@@ -105,7 +104,7 @@ fn dark_canvas_source_anchors() {
         "letring=ifselected{theme::teal()}elseifroot_error{theme::error()}else{theme::card_border()};",
         "Stroke::new(ifselected{2.}else{1_f32},ring)",
         "ifn.off{theme::card_off_bg()}else{theme::card_bg()}",
-        "ifselected{2.}else{1_f32},ifselected{theme::teal()}elseifroot_error{theme::error()}else{theme::card_border()}",
+        "ifselected{2.}else{1_f32},ifselected{theme::teal()}elseifwarned&&error.is_some(){theme::warning()}elseifroot_error{theme::error()}else{theme::card_border()}",
         "ifn.off{theme::muted()}else{theme::ink()}",
         "Stroke::new(1_f32,theme::line())",
     ] {
@@ -114,7 +113,11 @@ fn dark_canvas_source_anchors() {
             "review changed paint path: {anchor}"
         );
     }
-    let app = compact(APP);
+    let app = compact(concat!(
+        include_str!("../src/app.rs"),
+        include_str!("../src/app/studio.rs"),
+        include_str!("../src/app/studio_preview.rs")
+    ));
     for token in ["toolbar_bg", "panel_bg", "status_bg", "workspace_bg"] {
         let anchor = format!(".fill(theme::{token}())");
         assert!(app.contains(&anchor), "review changed panel: {token}");

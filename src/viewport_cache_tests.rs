@@ -66,6 +66,7 @@ impl PreviewTest {
         app.pending_compute = false;
         app.canvas.selected.clear();
         app.preview_mode = 0;
+        app.studio.view_options = true; // Exercise the expanded controls in this fixture.
         let result = Self {
             context,
             app,
@@ -1136,7 +1137,8 @@ fn viewport_display_mode_header_and_command_preserve_selection() {
         assert_mode(&frame, false);
         let before = test.app.viewport.test_cache_state();
         assert!(before.triangles > 0);
-        assert!(before.selected_triangles > 0);
+        // The final shape keeps its own colour until its node is selected.
+        assert_eq!(before.selected_triangles > 0, !selection.is_empty());
         let revision = test.app.revision;
         let serial = test.app.evaluation_serial;
         let pending = test.app.pending_compute;

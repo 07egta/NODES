@@ -1,0 +1,7 @@
+{
+  "params": {},
+  "entry": "bake",
+  "expect": {
+    "error": "invalid_input"
+  }
+}

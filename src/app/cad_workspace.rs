@@ -59,29 +59,17 @@ fn quad_rects(rect: egui::Rect, requested: bool) -> Option<[egui::Rect; 4]> {
 }
 
 impl NodesApp {
-    pub(super) fn workspace_switcher(&mut self, ctx: &egui::Context) {
-        egui::TopBottomPanel::top("workspace-switcher")
-            .frame(egui::Frame::new().fill(theme::toolbar_bg()).inner_margin(4))
-            .show(ctx, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for mode in [
-                        WorkspaceMode::Cad,
-                        WorkspaceMode::Nodes,
-                        WorkspaceMode::Mixed,
-                    ] {
-                        let selected = self.workspace_mode == mode;
-                        if ui.selectable_label(selected, mode.label()).clicked() {
-                            self.switch_workspace(mode);
-                        }
-                    }
-                    if !matches!(
-                        self.workspace_mode,
-                        WorkspaceMode::Cad | WorkspaceMode::Nodes | WorkspaceMode::Mixed
-                    ) {
-                        ui.label(self.workspace_mode.label());
-                    }
-                });
-            });
+    pub(super) fn workspace_switcher(&mut self, ui: &mut egui::Ui) {
+        for mode in [
+            WorkspaceMode::Cad,
+            WorkspaceMode::Nodes,
+            WorkspaceMode::Mixed,
+        ] {
+            let selected = self.workspace_mode == mode;
+            if ui.selectable_label(selected, mode.label()).clicked() {
+                self.switch_workspace(mode);
+            }
+        }
     }
 
     fn cad_dock_contents(&mut self, ui: &mut egui::Ui) {
