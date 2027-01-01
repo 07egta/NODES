@@ -127,6 +127,7 @@ pub mod paper_patterns;
 pub mod parameters;
 pub mod path_null;
 pub mod persistence;
+pub mod goal_solver;
 pub mod physics;
 pub mod physics_nodes;
 pub mod planar_region;
