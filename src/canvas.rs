@@ -79,6 +79,7 @@ pub struct GraphCanvas {
     pub selected: BTreeSet<NodeId>,
     /// How wires that do not touch the selection are displayed (display only).
     pub wire_focus: WireFocus,
+    pub(crate) show_times: bool,
     pub connecting: Option<NodeId>,
     pub fit_requested: bool,
     pub fit_selection_requested: bool,

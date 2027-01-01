@@ -254,6 +254,71 @@ impl NodesApp {
         }
     }
 
+    /// The strip uses the same target, cancellation and conflict handling as the full dialog.
+    pub(super) fn solidcraft_strip(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        expanded: bool,
+    ) {
+        let state = &self.solidcraft;
+        let busy = state.job.is_some();
+        let (status, color) = match (&state.job, &state.message) {
+            (Some(job), _) if job.sending => ("送信中", theme::teal()),
+            (Some(_), _) => ("受信中", theme::teal()),
+            (_, Some((_, true))) => ("要確認", theme::error()),
+            _ if state.live => ("自動", theme::teal()),
+            _ if state.to_file => ("ファイル", theme::muted()),
+            _ if state.found.is_some() => ("通信済み", theme::teal()),
+            _ => ("未接続", theme::muted()),
+        };
+        let target = if state.to_file {
+            state.file.as_str()
+        } else {
+            "開いている SolidCraft"
+        };
+        let label = egui::RichText::new(format!("SolidCraft  ·  {status}")).color(color);
+        let details = ui
+            .add(egui::Button::new(label).frame(false))
+            .on_hover_text(format!("連携先と履歴を確認\n{target}"))
+            .clicked();
+        if details {
+            self.solidcraft.open();
+        }
+        if !expanded {
+            return;
+        }
+        let auto_allowed = self.solidcraft.live
+            || (!busy && self.solidcraft.sent_serial.is_some() && self.has_output());
+        ui.add_enabled(
+            auto_allowed,
+            egui::Checkbox::new(&mut self.solidcraft.live, "自動"),
+        )
+        .on_hover_text("再計算後に出力の形状を送ります")
+        .on_disabled_hover_text("出力ノードをつなぎ、一度送ってください");
+        let receive = ui
+            .add_enabled(!busy, egui::Button::new("取り込む"))
+            .on_hover_text("設計の立体を STEP として取り込みます")
+            .clicked();
+        let send = ui
+            .add_enabled(!busy, egui::Button::new("送る"))
+            .on_hover_text(
+                "出力または選択形状を送ります。連携先は SolidCraft ボタンから変更できます",
+            )
+            .clicked();
+        if send || receive {
+            let result = if send {
+                self.send_to_solidcraft(ctx, Care::Ask)
+            } else {
+                self.receive_from_solidcraft(ctx)
+            };
+            if let Err(error) = result {
+                self.solidcraft.message = Some((error, true));
+                self.solidcraft.open();
+            }
+        }
+    }
+
     pub(super) fn solidcraft_window(&mut self, ctx: &egui::Context) {
         if !self.solidcraft.open {
             return;

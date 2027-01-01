@@ -66,6 +66,7 @@ impl PreviewTest {
         app.pending_compute = false;
         app.canvas.selected.clear();
         app.preview_mode = 0;
+        app.studio.view_options = true; // Exercise the expanded controls in this fixture.
         let result = Self {
             context,
             app,

@@ -18,7 +18,10 @@ pub(super) fn focus_until_held(response: &eframe::egui::Response, pending: &mut 
 
 /// True once when Escape should close this window: it is the front window, and nothing
 /// above it (a question, a menu, a list) wants the key first.
-pub(super) fn escape_closes(ctx: &eframe::egui::Context, window: Option<&eframe::egui::Response>) -> bool {
+pub(super) fn escape_closes(
+    ctx: &eframe::egui::Context,
+    window: Option<&eframe::egui::Response>,
+) -> bool {
     use eframe::egui::{Key, Modifiers, Order, Popup};
     let Some(window) = window else {
         return false;

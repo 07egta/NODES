@@ -40,11 +40,11 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 mod about;
-mod dialog_input;
 mod cad_command_ui;
 mod cad_workspace;
 mod cluster_editor;
 mod cold_open;
+mod dialog_input;
 mod evolution_ui;
 mod gui_ipc;
 mod ime_input;
@@ -66,6 +66,8 @@ mod project_open_error;
 mod project_properties;
 mod release_info;
 mod solidcraft_ui;
+mod studio;
+mod studio_preview;
 mod toast;
 mod undo_redo_display;
 mod unsaved_presentation;
@@ -632,6 +634,7 @@ pub struct NodesApp {
     palette_ime: bool,
     library_purpose: Option<LibraryPurpose>,
     library_filter: u8,
+    studio: studio::Studio,
     show_library: bool,
     workspace_mode: WorkspaceMode,
     cad_workspace: cad_workspace::CadWorkspace,
@@ -838,11 +841,12 @@ impl NodesApp {
             node_shelf::restore_lists(&settings, ui_polish::load_favorites);
         let show_tutorial = normal_launch && !workspace_mode.is_cad();
         let layout = if screenshot.is_some() {
-            (true, true, true)
+            (false, true, false)
         } else {
             Self::workspace_layout_from(&settings, workspace_mode)
         };
         let mut app = Self {
+            studio: Default::default(),
             edits: EditTracker::new(&project),
             saved_document: Some(project.clone()),
             project,
@@ -1907,7 +1911,10 @@ impl NodesApp {
         // Graph::connect validates before mutation; a failed new node can be removed.
         let wire_next_id = self.project.graph.next_id;
         let selected = self.canvas.selected.iter().next_back().copied();
-        let placed_automatically = position.is_none() || (self.palette_open && self.palette_position_is_default && position == Some(self.palette_position));
+        let placed_automatically = position.is_none()
+            || (self.palette_open
+                && self.palette_position_is_default
+                && position == Some(self.palette_position));
         let at = position.unwrap_or_else(|| {
             selected
                 .and_then(|id| self.project.graph.node(id))
@@ -2315,6 +2322,7 @@ impl NodesApp {
         if self.workspace_mode.is_cad() {
             return;
         }
+        self.studio.solo_view = false;
         self.wire_source = source;
         self.palette_open = true;
         self.palette_focus = true;
@@ -2807,11 +2815,19 @@ impl NodesApp {
         mode: WorkspaceMode,
     ) -> (bool, bool, bool) {
         let defaults = mode.panels();
+        let compact = matches!(
+            mode,
+            WorkspaceMode::Easy | WorkspaceMode::Advanced | WorkspaceMode::Mixed
+        );
         settings
             .get(&format!("workspace_{}", mode.key()))
             .as_deref()
             .and_then(parse_workspace_layout)
-            .unwrap_or((defaults.0, defaults.1, mode != WorkspaceMode::Presentation))
+            .unwrap_or((
+                defaults.0 && !compact,
+                defaults.1,
+                !compact && mode != WorkspaceMode::Presentation,
+            ))
     }
 
     fn persist_workspace(&mut self) {
@@ -2836,6 +2852,7 @@ impl NodesApp {
 
     /// Restore only the current workspace's panel choices and remembered geometry.
     fn reset_panel_layout(&mut self, ctx: &egui::Context) {
+        self.studio = Default::default();
         self.focus_mode = false;
         (self.show_library, self.show_workspace) = self.workspace_mode.panels();
         self.show_inspector = self.workspace_mode != WorkspaceMode::Presentation;
@@ -2853,6 +2870,7 @@ impl NodesApp {
             self.workspace_mode.key(),
             (self.show_library, self.show_workspace, self.show_inspector),
         );
+        self.studio.solo_view = false;
         self.focus_mode = false;
         self.persist_workspace();
         self.workspace_mode = mode;
@@ -2883,209 +2901,174 @@ impl NodesApp {
         }
     }
 
-    fn topbar(&mut self, ctx: &egui::Context) {
-        egui::TopBottomPanel::top("topbar")
-            .exact_height(44.)
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::toolbar_bg())
-                    .inner_margin(egui::Margin::symmetric(10, 6)),
-            )
-            .show(ctx, |ui| {
-                let full = ui.available_rect_before_wrap();
-                let wide = full.width() >= 1100.;
-                let labels = full.width() >= 900.;
-                // File commands on the left, view controls on the right.
-                ui.scope_builder(
-                    egui::UiBuilder::new()
-                        .max_rect(full)
-                        .layout(Layout::left_to_right(Align::Center)),
-                    |ui| {
-                        let (r, _) = ui.allocate_exact_size(egui::vec2(22., 22.), Sense::hover());
-                        let a = r.left_bottom() + egui::vec2(3., -4.);
-                        let b = r.center_top() + egui::vec2(0., 4.);
-                        let c = r.right_bottom() - egui::vec2(3., 4.);
-                        for pair in [[a, b], [b, c], [a, c]] {
-                            ui.painter()
-                                .line_segment(pair, Stroke::new(1.8_f32, theme::teal()));
+    fn studio_menus(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.menu_button("ファイル", |ui| {
+            if ui.button("新規作品…").clicked() {
+                self.open_new_project_dialog();
+                ui.close();
+            }
+            if ui.button("開く  Ctrl+O").clicked() {
+                self.open_dialog(ctx);
+                ui.close();
+            }
+            ui.menu_button("最近開いた作品", |ui| {
+                use crate::recent_projects_ui::Action;
+                if let Some(action) = self.recent_projects.menu(ui) {
+                    let result = match action {
+                        Action::Open(path) => {
+                            self.request(PendingAction::Open(path), ctx);
+                            Ok(())
                         }
-                        for p in [a, b, c] {
-                            ui.painter().circle_filled(p, 2.6, theme::teal());
-                        }
-                        ui.label(
-                            RichText::new("NODES")
-                                .strong()
-                                .size(18.)
-                                .color(theme::ink()),
-                        );
-                        ui.separator();
-                        ui.menu_button("ファイル", |ui| {
-                            if ui.button("新規作品…").clicked() {
-                                self.open_new_project_dialog();
-                                ui.close();
-                            }
-                            if ui.button("開く  Ctrl+O").clicked() {
-                                self.open_dialog(ctx);
-                                ui.close();
-                            }
-                            ui.menu_button("最近開いた作品", |ui| {
-                                use crate::recent_projects_ui::Action;
-                                if let Some(action) = self.recent_projects.menu(ui) {
-                                    let result = match action {
-                                        Action::Open(path) => {
-                                            self.request(PendingAction::Open(path), ctx);
-                                            Ok(())
-                                        }
-                                        Action::Remove(path) => self.recent_projects.remove(&path),
-                                        Action::Clear => self.recent_projects.clear(),
-                                    };
-                                    if let Err(error) = result {
-                                        self.notify(format!("履歴を更新できません: {error}"), true);
-                                    }
-                                    ui.close();
-                                }
-                            });
-                            if ui.button("保存  Ctrl+S").clicked() {
-                                self.save(false);
-                                ui.close();
-                            }
-                            if ui
-                                .button("名前を付けて保存")
-                                .on_hover_text("保存後は新しいファイルを編集します。")
-                                .clicked()
-                            {
-                                self.save(true);
-                                ui.close();
-                            }
-                            if ui
-                                .button("作品コピーを保存")
-                                .on_hover_text("現在の編集先と未保存状態は変わりません。")
-                                .clicked()
-                            {
-                                self.open_save_copy();
-                                ui.close();
-                            }
-                            if ui.button("バックアップを作成").clicked() {
-                                self.open_manual_backup_dialog();
-                                ui.close();
-                            }
-                            if ui.button("作品プロパティ…").clicked() {
-                                self.project_properties_name = Some(self.project.name.clone());
-                                self.palette_open = false;
-                                self.command_palette.close();
-                                ui.close();
-                            }
-                            ui.separator();
-                            if ui.button("書き出し（STL・OBJ・3MF）").clicked() {
-                                self.stl_export.open_dialog();
-                                ui.close();
-                            }
-                            if ui.button("3DM に書き出す").clicked() {
-                                self.file_picker = Some(FilePicker::new(
-                                    FileTask::Export3dm,
-                                    self.start_directory(),
-                                    export_3dm_file_name(&self.project.name),
-                                ));
-                                ui.close();
-                            }
-                            if ui.button("SolidCraft 連携…").clicked() {
-                                self.solidcraft.open();
-                                ui.close();
-                            }
-                            if ui.button("G-code（花瓶モード・未検証）").clicked() {
-                                self.gcode.open();
-                                ui.close();
-                            }
-                        });
-                        ui.menu_button("編集", |ui| {
-                            use undo_redo_display::{Direction, HistoryActionDisplay};
-                            let undo = HistoryActionDisplay::from_availability(self.can_undo_edit(), Direction::Undo);
-                            let redo = HistoryActionDisplay::from_availability(self.can_redo_edit(), Direction::Redo);
-                            if ui.button("直接モデリング…").clicked() {
-                                self.execute_command(CommandAction::DirectCad, ctx);
-                                ui.close();
-                            }
-                            ui.separator();
-                            if ui
-                                .add_enabled(undo.enabled, egui::Button::new(&undo.menu_label))
-                                .on_disabled_hover_text(&undo.tooltip)
-                                .on_hover_text(&undo.tooltip)
-                                .clicked()
-                            {
-                                self.undo(ctx);
-                                ui.close();
-                            }
-                            if ui
-                                .add_enabled(redo.enabled, egui::Button::new(&redo.menu_label))
-                                .on_disabled_hover_text(&redo.tooltip)
-                                .on_hover_text(&redo.tooltip)
-                                .clicked()
-                            {
-                                self.redo(ctx);
-                                ui.close();
-                            }
-                            ui.separator();
-                            let selected = !self.workspace_mode.is_cad()
-                                && !self.canvas.selected.is_empty();
-                            if ui
-                                .add_enabled(
-                                    !self.workspace_mode.is_cad()
-                                        && !self.project.graph.nodes.is_empty(),
-                                    egui::Button::new("全ノードを選択  Ctrl+A"),
-                                )
-                                .clicked()
-                            {
-                                self.canvas.select_all(&self.project.graph);
-                                ui.close();
-                            }
-                            if ui
-                                .add_enabled(selected, egui::Button::new("ノード選択を解除"))
-                                .clicked()
-                            {
-                                self.canvas.clear_selection();
-                                ui.close();
-                            }
-                            ui.separator();
-                            if ui
-                                .add_enabled(selected, egui::Button::new("コピー  Ctrl+C"))
-                                .clicked()
-                            {
-                                self.copy_selected(ctx);
-                                ui.close();
-                            }
-                            if ui
-                                .add_enabled(
-                                    !self.workspace_mode.is_cad() && !self.clipboard.is_empty(),
-                                    egui::Button::new("貼り付け  Ctrl+V"),
-                                )
-                                .clicked()
-                            {
-                                self.paste_selected();
-                                ui.close();
-                            }
-                            if ui
-                                .add_enabled(selected, egui::Button::new("複製  Ctrl+D"))
-                                .clicked()
-                            {
-                                self.duplicate_selected();
-                                ui.close();
-                            }
-                            if ui
-                                .add_enabled(selected, egui::Button::new("グループ  Ctrl+G"))
-                                .clicked()
-                            {
-                                self.make_group();
-                                ui.close();
-                            }
-                            if ui
-                                .add_enabled(selected, egui::Button::new("削除  Delete"))
-                                .clicked()
-                            {
-                                self.delete_selected();
-                                ui.close();
-                            }
-                        });
-                        ui.menu_button("表示", |ui| {
+                        Action::Remove(path) => self.recent_projects.remove(&path),
+                        Action::Clear => self.recent_projects.clear(),
+                    };
+                    if let Err(error) = result {
+                        self.notify(format!("履歴を更新できません: {error}"), true);
+                    }
+                    ui.close();
+                }
+            });
+            if ui.button("保存  Ctrl+S").clicked() {
+                self.save(false);
+                ui.close();
+            }
+            if ui
+                .button("名前を付けて保存")
+                .on_hover_text("保存後は新しいファイルを編集します。")
+                .clicked()
+            {
+                self.save(true);
+                ui.close();
+            }
+            if ui
+                .button("作品コピーを保存")
+                .on_hover_text("現在の編集先と未保存状態は変わりません。")
+                .clicked()
+            {
+                self.open_save_copy();
+                ui.close();
+            }
+            if ui.button("バックアップを作成").clicked() {
+                self.open_manual_backup_dialog();
+                ui.close();
+            }
+            if ui.button("作品プロパティ…").clicked() {
+                self.project_properties_name = Some(self.project.name.clone());
+                self.palette_open = false;
+                self.command_palette.close();
+                ui.close();
+            }
+            ui.separator();
+            if ui.button("書き出し（STL・OBJ・3MF）").clicked() {
+                self.stl_export.open_dialog();
+                ui.close();
+            }
+            if ui.button("3DM に書き出す").clicked() {
+                self.file_picker = Some(FilePicker::new(
+                    FileTask::Export3dm,
+                    self.start_directory(),
+                    export_3dm_file_name(&self.project.name),
+                ));
+                ui.close();
+            }
+            if ui.button("SolidCraft 連携…").clicked() {
+                self.solidcraft.open();
+                ui.close();
+            }
+            if ui.button("G-code（花瓶モード・未検証）").clicked() {
+                self.gcode.open();
+                ui.close();
+            }
+        });
+        ui.menu_button("編集", |ui| {
+            use undo_redo_display::{Direction, HistoryActionDisplay};
+            let undo =
+                HistoryActionDisplay::from_availability(self.can_undo_edit(), Direction::Undo);
+            let redo =
+                HistoryActionDisplay::from_availability(self.can_redo_edit(), Direction::Redo);
+            if ui.button("直接モデリング…").clicked() {
+                self.execute_command(CommandAction::DirectCad, ctx);
+                ui.close();
+            }
+            ui.separator();
+            if ui
+                .add_enabled(undo.enabled, egui::Button::new(&undo.menu_label))
+                .on_disabled_hover_text(&undo.tooltip)
+                .on_hover_text(&undo.tooltip)
+                .clicked()
+            {
+                self.undo(ctx);
+                ui.close();
+            }
+            if ui
+                .add_enabled(redo.enabled, egui::Button::new(&redo.menu_label))
+                .on_disabled_hover_text(&redo.tooltip)
+                .on_hover_text(&redo.tooltip)
+                .clicked()
+            {
+                self.redo(ctx);
+                ui.close();
+            }
+            ui.separator();
+            let selected = !self.workspace_mode.is_cad() && !self.canvas.selected.is_empty();
+            if ui
+                .add_enabled(
+                    !self.workspace_mode.is_cad() && !self.project.graph.nodes.is_empty(),
+                    egui::Button::new("全ノードを選択  Ctrl+A"),
+                )
+                .clicked()
+            {
+                self.canvas.select_all(&self.project.graph);
+                ui.close();
+            }
+            if ui
+                .add_enabled(selected, egui::Button::new("ノード選択を解除"))
+                .clicked()
+            {
+                self.canvas.clear_selection();
+                ui.close();
+            }
+            ui.separator();
+            if ui
+                .add_enabled(selected, egui::Button::new("コピー  Ctrl+C"))
+                .clicked()
+            {
+                self.copy_selected(ctx);
+                ui.close();
+            }
+            if ui
+                .add_enabled(
+                    !self.workspace_mode.is_cad() && !self.clipboard.is_empty(),
+                    egui::Button::new("貼り付け  Ctrl+V"),
+                )
+                .clicked()
+            {
+                self.paste_selected();
+                ui.close();
+            }
+            if ui
+                .add_enabled(selected, egui::Button::new("複製  Ctrl+D"))
+                .clicked()
+            {
+                self.duplicate_selected();
+                ui.close();
+            }
+            if ui
+                .add_enabled(selected, egui::Button::new("グループ  Ctrl+G"))
+                .clicked()
+            {
+                self.make_group();
+                ui.close();
+            }
+            if ui
+                .add_enabled(selected, egui::Button::new("削除  Delete"))
+                .clicked()
+            {
+                self.delete_selected();
+                ui.close();
+            }
+        });
+        ui.menu_button("表示", |ui| {
                             if let Some(error) = cad_layer_menu::show(
                                 ui,
                                 &mut self.project,
@@ -3095,7 +3078,7 @@ impl NodesApp {
                                 self.notify(error, true);
                             }
                             ui.separator();
-                            ui.label("操作モード");
+ui.menu_button("操作モード",|ui| {
                             for mode in WorkspaceMode::ALL {
                                 if ui
                                     .selectable_label(self.workspace_mode == mode, mode.label())
@@ -3105,6 +3088,7 @@ impl NodesApp {
                                     ui.close();
                                 }
                             }
+});
                             ui.separator();
                             ui.add_enabled(
                                 !self.workspace_mode.is_cad(),
@@ -3125,7 +3109,8 @@ impl NodesApp {
                             ui.add_enabled_ui(!self.focus_mode, |ui| {
                                 ui.add_enabled_ui(!self.workspace_mode.is_cad(), |ui| {
                                     ui.checkbox(&mut self.show_library, "ノードライブラリ");
-                                    ui.checkbox(&mut self.show_workspace, "3D と設定");
+                                    ui.checkbox(&mut self.show_workspace, "3D プレビュー");
+ ui.checkbox(&mut self.studio.shelf,"カテゴリーとおすすめ");
                                 });
                                 ui.checkbox(&mut self.show_inspector, "詳細設定");
                             });
@@ -3217,235 +3202,38 @@ impl NodesApp {
                                 }
                             });
                         });
-                        ui.menu_button("ヘルプ", |ui| {
-                            if ui.button("作品例を開く").clicked() {
-                                self.template_open = true;
-                                ui.close();
-                            }
-                            if ui.button("5ステップで覚える").clicked() {
-                                self.tutorial.start();
-                                ui.close();
-                            }
-                            if ui.button("操作マニュアル（オフライン）").clicked() {
-                                self.manual_open = true;
-                                ui.close();
-                            }
-                            if ui.button("ノード辞典  F1").clicked() {
-                                self.help_window.open_index();
-                                ui.close();
-                            }
-                            if ui.button("はじめての使い方").clicked() {
-                                self.help_open = true;
-                                ui.close();
-                            }
-                            if ui.button("ショートカット一覧").clicked() {
-                                self.shortcuts_open = true;
-                                ui.close();
-                            }
-                            ui.separator();
-                            if ui.button("NODES について").clicked() {
-                                self.about_open = true;
-                                ui.close();
-                            }
-                            release_info::show(ui);
-                        });
-                        ui.separator();
-                        if !self.workspace_mode.is_cad()
-                            && melt::tool_button(
-                            ui,
-                            melt::Tool::Plus,
-                            "ノード",
-                            "ノードを追加  Tab / Ctrl+K",
-                            false,
-                            labels,
-                        )
-                        .clicked()
-                        {
-                            self.open_palette(self.canvas.center_for_add(&self.project), None);
-                        }
-                        if melt::tool_button(
-                            ui,
-                            melt::Tool::Open,
-                            "開く",
-                            "開く  Ctrl+O",
-                            false,
-                            labels,
-                        )
-                        .clicked()
-                        {
-                            self.open_dialog(ctx);
-                        }
-                        if melt::tool_button(
-                            ui,
-                            melt::Tool::Save,
-                            "保存",
-                            "保存  Ctrl+S",
-                            false,
-                            labels,
-                        )
-                        .clicked()
-                        {
-                            self.save(false);
-                        }
-                        if melt::tool_button(
-                            ui,
-                            melt::Tool::Export,
-                            "書き出し",
-                            "形をファイルに書き出す（STL・OBJ・3MF）",
-                            false,
-                            labels,
-                        )
-                        .clicked()
-                        {
-                            self.stl_export.open_dialog();
-                        }
-                        // Compact windows keep the same launcher in Edit / command search.
-                        if full.width() >= 1500.
-                            && ui
-                                .button("CAD")
-                                .on_hover_text("直接モデリング：CAD コマンド入力")
-                                .clicked()
-                        {
-                            self.execute_command(CommandAction::DirectCad, ctx);
-                        }
-                        let name_width = (full.width() * 0.5 - ui.cursor().left() + full.left()
-                            - 150.)
-                            .clamp(0., 170.);
-                        if name_width >= 80. {
-                            // Edit a draft and accept it only when the exact
-                            // byte limit enforced by Project::validate holds.
-                            // The sentinel character lets an oversized paste be
-                            // rejected instead of silently truncated.
-                            let mut draft = self.project.name.clone();
-                            let edit = ui
-                                .add(
-                                    egui::TextEdit::singleline(&mut draft)
-                                        .desired_width(name_width)
-                                        .frame(false)
-                                        .char_limit(persistence::MAX_PROJECT_NAME_BYTES + 1),
-                                )
-                                .on_hover_text("作品名を編集（1024バイトまで）");
-                            if edit.changed() {
-                                if persistence::valid_project_name(&draft) {
-                                    self.project.name = draft;
-                                } else {
-                                    self.notify(
-                                        "作品名は1024バイトまでです。変更前の名前を保持しました。",
-                                        true,
-                                    );
-                                }
-                            }
-                            unsaved_presentation::project_indicator(
-                                ui,
-                                &self.project.name,
-                                self.dirty,
-                                self.file_path.as_deref(),
-                            );
-                        }
-                    },
-                );
-                ui.scope_builder(
-                    egui::UiBuilder::new()
-                        .max_rect(full)
-                        .layout(Layout::right_to_left(Align::Center)),
-                    |ui| {
-                        if melt::tool_button(
-                            ui,
-                            melt::Tool::Fit,
-                            "全体",
-                            "すべてのノードを画面に収める  F",
-                            false,
-                            wide,
-                        )
-                        .clicked()
-                        {
-                            self.canvas.fit_requested = true;
-                            self.fit_preview();
-                        }
-                        if self.workspace_mode.is_cad() {
-                            return;
-                        }
-                        if melt::tool_button(
-                            ui,
-                            melt::Tool::Diag,
-                            "診断",
-                            "エラーの原因と、時間のかかったノードを見る",
-                            self.diagnostics_window.open,
-                            labels,
-                        )
-                        .clicked()
-                        {
-                            self.diagnostics_window.open = !self.diagnostics_window.open;
-                        }
-                        if melt::tool_button(
-                            ui,
-                            melt::Tool::Map,
-                            "地図",
-                            "全体の小さな地図を出す・隠す",
-                            !self.canvas.hide_minimap,
-                            wide,
-                        )
-                        .clicked()
-                        {
-                            self.canvas.hide_minimap = !self.canvas.hide_minimap;
-                        }
-                        if melt::tool_button(
-                            ui,
-                            melt::Tool::Grid,
-                            "格子",
-                            "背景の点（格子）を出す・隠す",
-                            !self.canvas.hide_grid,
-                            wide,
-                        )
-                        .clicked()
-                        {
-                            self.canvas.hide_grid = !self.canvas.hide_grid;
-                            let line = if self.canvas.hide_grid {
-                                "grid=off"
-                            } else {
-                                "grid=on"
-                            };
-                            if let Err(e) = ui_polish::save_setting_line(line) {
-                                self.notify(e, true);
-                            }
-                        }
-                        if melt::tool_button(
-                            ui,
-                            melt::Tool::Cube,
-                            "3D",
-                            "3D プレビューと設定パネルを出す・隠す",
-                            self.show_workspace && !self.focus_mode,
-                            labels,
-                        )
-                        .clicked()
-                        {
-                            if self.focus_mode {
-                                self.focus_mode = false;
-                                self.show_workspace = true;
-                            } else {
-                                self.show_workspace = !self.show_workspace;
-                            }
-                        }
-                        if melt::tool_button(
-                            ui,
-                            melt::Tool::Library,
-                            "ライブラリ",
-                            "ノード一覧（ライブラリ）を出す・隠す",
-                            self.show_library && !self.focus_mode,
-                            labels,
-                        )
-                        .clicked()
-                        {
-                            if self.focus_mode {
-                                self.focus_mode = false;
-                                self.show_library = true;
-                            } else {
-                                self.show_library = !self.show_library;
-                            }
-                        }
-                    },
-                );
-            });
+        ui.menu_button("ヘルプ", |ui| {
+            if ui.button("作品例を開く").clicked() {
+                self.template_open = true;
+                ui.close();
+            }
+            if ui.button("5ステップで覚える").clicked() {
+                self.tutorial.start();
+                ui.close();
+            }
+            if ui.button("操作マニュアル（オフライン）").clicked() {
+                self.manual_open = true;
+                ui.close();
+            }
+            if ui.button("ノード辞典  F1").clicked() {
+                self.help_window.open_index();
+                ui.close();
+            }
+            if ui.button("はじめての使い方").clicked() {
+                self.help_open = true;
+                ui.close();
+            }
+            if ui.button("ショートカット一覧").clicked() {
+                self.shortcuts_open = true;
+                ui.close();
+            }
+            ui.separator();
+            if ui.button("NODES について").clicked() {
+                self.about_open = true;
+                ui.close();
+            }
+            release_info::show(ui);
+        });
     }
     fn library(&mut self, ctx: &egui::Context) {
         let bounds = sidebar_width::library(ctx.available_rect().width());
@@ -3684,11 +3472,11 @@ impl NodesApp {
             has_path: self.file_path.is_some(),
         };
         egui::TopBottomPanel::bottom("status")
-            .exact_height(30.)
+            .exact_height(32.)
             .frame(
                 egui::Frame::new()
                     .fill(theme::status_bg())
-                    .inner_margin(egui::Margin::symmetric(14, 5)),
+                    .inner_margin(egui::Margin::symmetric(10, 3)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -3707,22 +3495,28 @@ impl NodesApp {
                             ui.label(RichText::new("●").size(9.).color(theme::teal()));
                             ui.label(theme::small(metrics.evaluation_label()));
                         } else {
-                            ui.colored_label(theme::error(), metrics.evaluation_label());
-                            ui.label(
-                                RichText::new(format!("!  {} 個の入力を確認", errors))
-                                    .size(11.)
-                                    .color(theme::error()),
-                            );
-                            if let Some(line) = self.error_line(e) {
-                                let short = ui_polish::one_line(
-                                    &line,
-                                    if ui.available_width() > 700. { 42 } else { 12 },
-                                );
-                                ui.label(RichText::new(short).size(11.).color(theme::error()))
-                                    .on_hover_text(line);
+                            if ui
+                                .button(
+                                    egui::RichText::new(metrics.evaluation_label())
+                                        .color(theme::error()),
+                                )
+                                .on_hover_text("診断を開いてエラーの場所を確認")
+                                .clicked()
+                            {
+                                self.studio.diagnostics = true;
+                            }
+                            if ui.available_width() > 680.
+                                && let Some(line) = self.error_line(e)
+                            {
+                                ui.label(
+                                    egui::RichText::new(ui_polish::one_line(&line, 22))
+                                        .color(theme::error())
+                                        .size(12.),
+                                )
+                                .on_hover_text(line);
                             }
                         }
-                        if ui.available_width() > 460. {
+                        if ui.available_width() > 870. {
                             ui.label(theme::small(format!(
                                 "{:.1} ms · 計算 {} / 再利用 {}",
                                 e.elapsed_ms, e.computed, e.cached
@@ -3734,6 +3528,8 @@ impl NodesApp {
                         ui.label(theme::small(metrics.evaluation_label()));
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 5.;
+                        ui.spacing_mut().button_padding = egui::vec2(5., 2.);
                         let ctrl = ui.input(|i| i.modifiers.ctrl && i.pointer.primary_down());
                         let snap_status = self.canvas.snap_status(ctrl);
                         ui.menu_button(snap_status, |ui| {
@@ -3758,50 +3554,51 @@ impl NodesApp {
                             }
                             ui.label(theme::small("Ctrlを押して離すと一時的に吸着しません"));
                         });
-                        if ui
-                            .compact_button(if self.timeline.playing() {
-                                "時間 ▶"
-                            } else {
-                                "時間"
-                            })
-                            .on_hover_text("タイマーとアニメーションの時間制御")
-                            .clicked()
-                        {
-                            self.timeline_open = true;
-                        }
-                        if ui
-                            .compact_button("診断")
-                            .on_hover_text("エラーの原因と、時間のかかったノードを見る")
-                            .clicked()
-                        {
-                            self.diagnostics_window.open = true;
-                        }
-                        self.gui_ipc_menu(ui, ctx);
-                        if ui.compact_button("性能").clicked() {
-                            self.performance.open = true;
-                        }
-                        if !self.partial_3dm_notices.is_empty()
-                            && ui
-                                .compact_button("3DM 一部省略")
-                                .on_hover_text(format!(
-                                    "未確認の書き出し: {} 件",
-                                    self.partial_3dm_notices.len()
-                                ))
+                        if ui.available_width() > 405. {
+                            if ui
+                                .compact_button(if self.timeline.playing() {
+                                    "時間 ▶"
+                                } else {
+                                    "時間"
+                                })
+                                .on_hover_text("タイマーとアニメーションの時間制御")
                                 .clicked()
-                        {
-                            self.partial_3dm_notice_open = true;
+                            {
+                                self.timeline_open = true;
+                            }
+                            if ui
+                                .compact_button("診断")
+                                .on_hover_text("エラーの原因と、時間のかかったノードを見る")
+                                .clicked()
+                            {
+                                self.diagnostics_window.open = true;
+                            }
+                            self.gui_ipc_menu(ui, ctx);
+                            if ui.compact_button("性能").clicked() {
+                                self.performance.open = true;
+                            }
+                            if !self.partial_3dm_notices.is_empty()
+                                && ui
+                                    .compact_button("3DM 一部省略")
+                                    .on_hover_text(format!(
+                                        "未確認の書き出し: {} 件",
+                                        self.partial_3dm_notices.len()
+                                    ))
+                                    .clicked()
+                            {
+                                self.partial_3dm_notice_open = true;
+                            }
                         }
-                        if ui.available_width() > 260. {
-                            ui.label(theme::small("mm / °"));
+                        if ui.available_width() > 200. {
+                            ui.label(theme::small(metrics.save_label()))
+                                .on_hover_text("保存状態は手動保存を基準に表示します");
                             ui.separator();
-                            ui.label(theme::small("オフライン"));
-                            ui.separator();
+                            ui.label(theme::small(metrics.counts_label()))
+                                .on_hover_text("選択中 / 全ノード / 接続数");
                         }
-                        ui.label(theme::small(metrics.save_label()))
-                            .on_hover_text("保存状態は手動保存を基準に表示します");
-                        ui.separator();
-                        ui.label(theme::small(metrics.counts_label()))
-                            .on_hover_text("選択中 / 全ノード / 接続数");
+                        if ui.available_width() > 180. {
+                            ui.menu_button("操作状況", |ui| self.operation_hint(ui));
+                        }
                         if self.focus_mode && ui.compact_button("集中モードを終了").clicked()
                         {
                             self.focus_mode = false;
@@ -4782,228 +4579,6 @@ impl NodesApp {
                 });
             });
     }
-    fn right_panel(&mut self, ctx: &egui::Context) {
-        // Earlier input in this frame may have changed the graph, before
-        // finish_document_edits advances the compute revision. Paint the
-        // adopted geometry, but don't interact with it in that interval.
-        let result_current = interactions_are_current(self.stale())
-            && same_calculation(&self.edits.previous.graph, &self.project.graph);
-        let bounds = sidebar_width::workspace(ctx.available_rect().width());
-        self.sidebar_widths.prepare(ctx, "workspace", bounds);
-        egui::SidePanel::right("workspace")
-            .default_width(bounds.initial)
-            .width_range(bounds.range())
-            .resizable(true)
-            .frame(egui::Frame::new().fill(theme::workspace_bg()))
-            .show(ctx, |ui| {
-                let status_slot = egui::Frame::new()
-                    .inner_margin(egui::Margin::symmetric(14, 10))
-                    .show(ui, |ui| {
-                        let status_slot = ui
-                            .horizontal(|ui| {
-                                ui.label(RichText::new("3D プレビュー").strong().size(13.));
-                                // Status is filled in below, after the preview
-                                // mode controls; reserve the rest of this row.
-                                ui.available_rect_before_wrap()
-                            })
-                            .inner;
-                        ui.horizontal_wrapped(|ui| {
-                            ui.selectable_value(&mut self.preview_mode, 0, "完成形");
-                            ui.selectable_value(&mut self.preview_mode, 1, "選択ノード");
-                            ui.selectable_value(&mut self.preview_mode, 2, "表示中");
-                            self.viewport.gumball.toggle(ui);
-                            // Node preview flags affect the "表示中" filter, not the
-                            // explicit selected-node or final-output inspection modes.
-                            // Reuse the same Ctrl+Q action for mixed multi-selection.
-                            if self.preview_mode == 2 {
-                                let show_selected = self.canvas.selected.iter().any(|id| {
-                                    self.project
-                                        .graph
-                                        .node(*id)
-                                        .is_some_and(|node| !node.preview)
-                                });
-                                let label = if self.canvas.selected.is_empty() {
-                                    "ノードを選択"
-                                } else if show_selected {
-                                    "選択を表示"
-                                } else {
-                                    "選択を隠す"
-                                };
-                                if ui
-                                    .add_enabled(
-                                        !self.canvas.selected.is_empty(),
-                                        egui::Button::new(label),
-                                    )
-                                    .on_hover_text(
-                                        "選択した各ノードの表示だけを変更 · 計算結果と配線は保持",
-                                    )
-                                    .clicked()
-                                {
-                                    self.toggle_preview_selected();
-                                }
-                            }
-                            if ui
-                                .small_button("全体")
-                                .on_hover_text("形を画面に収める · F")
-                                .clicked()
-                            {
-                                self.fit_preview();
-                            }
-                            let current = result_current;
-                            self.viewport.selected_camera_controls(
-                                ui,
-                                &self.canvas.selected,
-                                current,
-                            );
-                        });
-                        ui.horizontal_wrapped(|ui| {
-                            if ui
-                                .small_button("表示切替")
-                                .on_hover_text("シェーディングと従来のワイヤー表示を切り替えます")
-                                .clicked()
-                            {
-                                self.viewport.wireframe = !self.viewport.wireframe;
-                            }
-                            let current = if self.viewport.wireframe {
-                                "現在: ワイヤー（面＋辺）"
-                            } else {
-                                "現在: シェーディング"
-                            };
-                            ui.label(theme::small(current))
-                                .on_hover_text("ワイヤーは半透明面とメッシュ辺の表示です");
-                        });
-                        ui.horizontal_wrapped(|ui| {
-                            ui.selectable_value(&mut self.viewport.wireframe, false, "シェード")
-                                .on_hover_text("面をシェーディング表示します");
-                            ui.selectable_value(&mut self.viewport.wireframe, true, "ワイヤー")
-                                .on_hover_text("従来の半透明面とメッシュの辺を表示します");
-                            ui.label(theme::small(if self.viewport.wireframe {
-                                "現在：ワイヤー"
-                            } else {
-                                "現在：シェード"
-                            }));
-                        });
-                        status_slot
-                    })
-                    .inner;
-                // Read-only, current geometry only. Never change Node.preview,
-                // selection or the ordinary preview cache for a held key.
-                let hovered = if self.coordinate_popup_allowed()
-                    && !self.command_palette.open
-                    && result_current
-                {
-                    self.canvas.temporary_preview_target(ctx, &self.project)
-                } else {
-                    None
-                };
-                let temporary = hovered.filter(|id| {
-                    self.evaluation
-                        .as_ref()
-                        .and_then(|e| e.outputs.get(id))
-                        .and_then(|result| result.as_ref().ok())
-                        .is_some_and(crate::diagnostics_ui::temporary_preview_tree_fits)
-                });
-                // Read the mode after its controls so a completed snapshot uses
-                // the current selection/filter immediately.
-                let items = self.previews_for(temporary);
-                let result_label = if let Some(id) = temporary {
-                    format!("一時表示 #{id} · P を離して戻る")
-                } else if hovered.is_some() {
-                    "一時表示できる形状がないか、表示上限を超えています。".to_owned()
-                } else {
-                    preview_result_label(
-                        !result_current,
-                        self.worker_failed,
-                        self.evaluation.as_ref(),
-                        self.preview_cache
-                            .as_ref()
-                            .map(|cache| cache.key.as_slice())
-                            .unwrap_or(&[]),
-                    )
-                    .to_string()
-                };
-                // Place the status in the header row reserved above. Laying it
-                // out here would add a row (or, as a bare right-to-left layout,
-                // centre it in the remaining height) and push the viewport down.
-                ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(status_slot)
-                        .layout(Layout::right_to_left(Align::Center)),
-                )
-                .label(theme::small(result_label));
-                // Rendering follows the last adopted result even while a newer
-                // revision is pending; interaction and picking stay on the
-                // latest revision only.
-                let current = temporary.is_none() && result_current;
-                if items.is_none() {
-                    self.discard_outdated_preview();
-                }
-                self.refresh_cage_overlay(current);
-                let gumball_current = current
-                    && self.viewport.gumball.enabled()
-                    && self.viewport.cage_overlay.is_none()
-                    && !self.suppress_history
-                    && !self.replaced_document_this_frame
-                    && self.coordinate_popup_allowed()
-                    && !self.command_palette.open;
-                let gumball_selected =
-                    crate::viewport::gumball::single_selected(&self.canvas.selected);
-                let candidate = if gumball_current {
-                    gumball_selected.and_then(|id| {
-                        items
-                            .as_ref()?
-                            .iter()
-                            .find(|item| item.node_id == id)
-                            .map(|item| {
-                                (
-                                    crate::viewport::gumball::Key {
-                                        id,
-                                        revision: self.revision,
-                                    },
-                                    &self.project.graph,
-                                    &item.tree,
-                                )
-                            })
-                    })
-                } else {
-                    None
-                };
-                self.viewport.gumball.sync(candidate);
-                self.viewport.gumball.controls(ui);
-                let fraction = if self.show_inspector { 0.48 } else { 0.90 };
-                let h = (ui.available_height() * fraction).max(48.);
-                let available = ui.available_width();
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(available, h), Sense::hover());
-                ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-                    self.show_primary_preview(ui, rect, &items, current, gumball_current);
-                });
-                ui.add_space(2.);
-                ui.checkbox(&mut self.show_inspector, "詳細設定を表示");
-                if self.show_inspector {
-                    egui::ScrollArea::vertical()
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            egui::Frame::new().inner_margin(8).show(ui, |ui| {
-                                let before = self.viewport.view_cube_enabled();
-                                egui::CollapsingHeader::new("ビュー設定")
-                                    .default_open(self.workspace_mode != WorkspaceMode::Easy)
-                                    .show(ui, |ui| self.viewport.controls(ui));
-                                let shown = self.viewport.view_cube_enabled();
-                                if shown != before
-                                    && self.screenshot.is_none()
-                                    && let Err(error) = ui_polish::save_view_cube(shown)
-                                {
-                                    self.notify(error, true);
-                                }
-                                egui::CollapsingHeader::new("作業平面")
-                                    .show(ui, |ui| self.work_plane_panel(ui));
-                                ui.separator();
-                                self.inspector(ui);
-                            });
-                        });
-                }
-            });
-    }
     /// Recompute the cage overlay for the current interaction state. Shared by
     /// the node workspace preview and the CAD workspace views.
     fn refresh_cage_overlay(&mut self, current: bool) {
@@ -5118,7 +4693,7 @@ impl NodesApp {
                 }
             }
         }
-        if items.is_none() {
+        if items.is_none() && self.preview_revision.is_none() {
             ui.painter().text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
@@ -5156,224 +4731,7 @@ impl NodesApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::canvas_bg()))
             .show(ctx, |ui| {
-                egui::Frame::new()
-                    .fill(theme::toolbar_bg())
-                    .inner_margin(egui::Margin::symmetric(15, 10))
-                    .show(ui, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new("キャンバス").size(13.).strong());
-                            if self.coordinate_popup_allowed()
-                                && !self.command_palette.open
-                                && !self.values_open
-                                && !self.diagnostics_window.open
-                                && self.canvas.selected.len() == 1
-                                && let Some(&id) = self.canvas.selected.iter().next()
-                                && self
-                                    .project
-                                    .graph
-                                    .node(id)
-                                    .is_some_and(|node| node.kind == NodeKind::Cluster)
-                                && ui.compact_button("部品の中へ").clicked()
-                            {
-                                match self.cluster_editor.enter(&self.project.graph, id) {
-                                    Ok(()) => {
-                                        self.canvas.restore_graph(&self.project.graph);
-                                        ctx.request_repaint();
-                                    }
-                                    Err(error) => self.notify(error, true),
-                                }
-                            }
-                            if self.workspace_mode == WorkspaceMode::Easy {
-                                if ui.compact_button("作品例を開く").clicked() {
-                                    self.template_open = true;
-                                }
-                                if ui.compact_button("5ステップで覚える").clicked() {
-                                    self.tutorial.start();
-                                }
-                                let can_connect = self.connection_source().is_some();
-                                if ui
-                                    .add_enabled(can_connect, egui::Button::new("つないで追加"))
-                                    .on_hover_text(if can_connect {
-                                        "選んだノードにつながる処理を検索 · Ctrl+Shift+K"
-                                    } else {
-                                        "有効なノードを1つ選んでください"
-                                    })
-                                    .clicked()
-                                {
-                                    self.open_connected_palette();
-                                }
-                            } else if self.workspace_mode == WorkspaceMode::Expert {
-                                if ui.compact_button("値の一覧").clicked() {
-                                    self.values_open = true;
-                                }
-                                if ui.compact_button("診断").clicked() {
-                                    self.diagnostics_window.open = true;
-                                }
-                            }
-                            if ui
-                                .compact_button("＋")
-                                .on_hover_text("ノードを検索して追加 · Tab")
-                                .clicked()
-                            {
-                                self.open_palette(self.canvas.center_for_add(&self.project), None);
-                            }
-                            if ui
-                                .add_enabled(
-                                    self.last_added_kind.is_some()
-                                        && self.canvas.connecting.is_none(),
-                                    egui::Button::new("再追加"),
-                                )
-                                .on_hover_text("直前に追加した種類を未接続で再配置 · Ctrl+R")
-                                .clicked()
-                            {
-                                self.repeat_last_add();
-                            }
-                            use undo_redo_display::{Direction, HistoryActionDisplay};
-                            let undo = HistoryActionDisplay::from_availability(
-                                self.can_undo_edit(),
-                                Direction::Undo,
-                            );
-                            let redo = HistoryActionDisplay::from_availability(
-                                self.can_redo_edit(),
-                                Direction::Redo,
-                            );
-                            if ui
-                                .add_enabled(undo.enabled, egui::Button::new("↩"))
-                                .on_disabled_hover_text(&undo.tooltip)
-                                .on_hover_text(&undo.tooltip)
-                                .clicked()
-                            {
-                                self.undo(ctx);
-                            }
-                            if ui
-                                .add_enabled(redo.enabled, egui::Button::new("↪"))
-                                .on_disabled_hover_text(&redo.tooltip)
-                                .on_hover_text(&redo.tooltip)
-                                .clicked()
-                            {
-                                self.redo(ctx);
-                            }
-                            if ui
-                                .compact_button("全体")
-                                .on_hover_text("すべてのノードを画面に収める · Home")
-                                .clicked()
-                            {
-                                self.canvas.fit_requested = true;
-                            }
-                            if ui
-                                .add_enabled(
-                                    !self.canvas.selected.is_empty(),
-                                    crate::theme::compact("選択"),
-                                )
-                                .on_hover_text("選んだノードにズーム · Shift+F")
-                                .clicked()
-                            {
-                                self.canvas.fit_selection_requested = true;
-                            }
-                            ui.menu_button("整列ほか", |ui| {
-                                if ui.button("全体を自動整列").clicked() {
-                                    self.canvas.auto_arrange(&mut self.project);
-                                    ui.close();
-                                }
-                                ui.separator();
-                                let n = self.canvas.selected.len();
-                                if ui
-                                    .add_enabled(n >= 2, egui::Button::new("選択：自動整列"))
-                                    .clicked()
-                                {
-                                    if let Err(reason) =
-                                        self.canvas.auto_arrange_selected(&mut self.project)
-                                    {
-                                        self.notify(reason, true);
-                                    }
-                                    ui.close();
-                                }
-                                if ui
-                                    .add_enabled(n >= 2, egui::Button::new("選択：左端を揃える"))
-                                    .clicked()
-                                {
-                                    self.canvas.align_selected(&mut self.project, 0);
-                                    ui.close();
-                                }
-                                if ui
-                                    .add_enabled(n >= 2, egui::Button::new("選択：上端を揃える"))
-                                    .clicked()
-                                {
-                                    self.canvas.align_selected(&mut self.project, 1);
-                                    ui.close();
-                                }
-                                for (label, axis, edge) in [
-                                    ("選択：右端を揃える", 0, 2),
-                                    ("選択：左右の中央を揃える", 0, 1),
-                                    ("選択：下端を揃える", 1, 2),
-                                    ("選択：上下の中央を揃える", 1, 1),
-                                ] {
-                                    if ui.add_enabled(n >= 2, egui::Button::new(label)).clicked() {
-                                        self.canvas.align_selected_edge(
-                                            &mut self.project,
-                                            axis,
-                                            edge,
-                                        );
-                                        ui.close();
-                                    }
-                                }
-                                if ui
-                                    .add_enabled(
-                                        n >= 3,
-                                        egui::Button::new("選択：横方向の均等間隔"),
-                                    )
-                                    .clicked()
-                                {
-                                    self.canvas.distribute_selected(&mut self.project, 0);
-                                    ui.close();
-                                }
-                                if ui
-                                    .add_enabled(
-                                        n >= 3,
-                                        egui::Button::new("選択：縦方向の均等間隔"),
-                                    )
-                                    .clicked()
-                                {
-                                    self.canvas.distribute_selected(&mut self.project, 1);
-                                    ui.close();
-                                }
-                                if ui
-                                    .add_enabled(
-                                        self.canvas.can_grid_arrange_selection(&self.project),
-                                        egui::Button::new("選択：格子状に配置"),
-                                    )
-                                    .clicked()
-                                {
-                                    self.canvas.grid_arrange_selected(&mut self.project);
-                                    ui.close();
-                                }
-                                ui.separator();
-                                let mut minimap = !self.canvas.hide_minimap;
-                                if ui
-                                    .checkbox(&mut minimap, "ミニマップ（10ノード以上）")
-                                    .changed()
-                                {
-                                    self.canvas.hide_minimap = !minimap;
-                                }
-                                if ui.button("メモを追加").clicked() {
-                                    let at = self.canvas.center_for_add(&self.project);
-                                    self.add_note(at);
-                                    ui.close();
-                                }
-                                if ui.button("値の一覧").clicked() {
-                                    self.values_open = !self.values_open;
-                                    ui.close();
-                                }
-                            });
-                            let percent = self.project.zoom * 100.;
-                            let zoom_label = if percent < 1. {
-                                format!("{percent:.4}%")
-                            } else {
-                                format!("{percent:.0}%")
-                            };
-                            ui.label(theme::small(zoom_label));
-                        });
-                    });
+                self.canvas_header(ui, ctx);
                 let stale = self.stale();
                 self.canvas.set_evaluation_activity(
                     self.pending_compute,
@@ -6640,7 +5998,6 @@ impl eframe::App for NodesApp {
             None
         } else {
             self.topbar(ctx);
-            self.workspace_switcher(ctx);
             self.layers.prune(&self.project.graph);
             if self.confirm_action.is_none()
                 && self.recovery.is_empty()
@@ -6654,14 +6011,13 @@ impl eframe::App for NodesApp {
                 // Layer-only changes must not commit a cage drag or invalidate evaluation.
                 self.cage_edit = Default::default();
             }
-            if !self.workspace_mode.is_cad()
-                && !self.focus_mode
-                && self.workspace_mode != WorkspaceMode::Easy
-            {
+            if self.studio.shelf && !self.workspace_mode.is_cad() && !self.focus_mode {
                 self.shelf_panel(ctx);
             }
             self.statusbar(ctx);
-            self.operation_statusbar(ctx);
+            if !self.workspace_mode.is_cad() && !self.focus_mode {
+                self.diagnostic_dock(ctx);
+            }
             self.timeline_window(ctx);
             self.show_partial_3dm_notice(ctx);
             let (library, workspace) = visible_panels(
@@ -6684,6 +6040,8 @@ impl eframe::App for NodesApp {
                 } else {
                     self.sidebar_widths.hidden("library");
                 }
+                self.inspector_dock(ctx);
+                let solo = workspace && self.studio.solo_view;
                 if workspace {
                     self.right_panel(ctx);
                 } else {
@@ -6693,7 +6051,7 @@ impl eframe::App for NodesApp {
                         self.viewport.gumball.suspend();
                     }
                 }
-                self.center_panel(ctx)
+                if solo { None } else { self.center_panel(ctx) }
             }
         };
         // A shelf card released over empty canvas space places the node there.

@@ -273,6 +273,10 @@ pub fn wire_idle() -> Color32 {
         _ => pick3(c(156, 180, 169), c(108, 136, 126), c(104, 104, 110)),
     }
 }
+pub fn warning() -> Color32 {
+    pick(c(145, 79, 0), c(255, 196, 96))
+}
+
 pub fn error() -> Color32 {
     match mode() {
         Mode::Oled => c(255, 148, 155),

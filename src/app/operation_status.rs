@@ -87,20 +87,14 @@ impl NodesApp {
         }
     }
 
-    pub(super) fn operation_statusbar(&self, ctx: &egui::Context) {
-        let status = self.operation_status(ctx.wants_keyboard_input());
-        // Separate the interaction guidance from calculation and diagnostic
-        // controls, which retain their existing panel and priority.
-        egui::TopBottomPanel::bottom("operation_status")
-            .exact_height(26.)
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::status_bg())
-                    .inner_margin(egui::Margin::symmetric(14, 3)),
-            )
-            .show(ctx, |ui| {
-                status.paint(ui);
-            });
+    pub(super) fn operation_hint(&self, ui: &mut egui::Ui) {
+        let status = self.operation_status(ui.ctx().wants_keyboard_input());
+        if ui.available_width() > 380. {
+            status.paint(ui);
+        } else {
+            ui.label(theme::small(status.operation))
+                .on_hover_text(status.text());
+        }
     }
 }
 

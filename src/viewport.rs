@@ -1691,14 +1691,16 @@ impl Viewport {
             || projection_label.clone(),
             |plane| format!("{projection_label}  ·  {}", plane.caption()),
         );
-        painter.text(
-            rect.min + Vec2::new(14.0, 12.0),
-            Align2::LEFT_TOP,
-            caption,
-            FontId::proportional(10.0),
-            muted,
-        );
-        self.paint_print_info(&painter, rect, dark, ink, muted);
+        if !ui.stack().tags().contains("studio_camera") {
+            painter.text(
+                rect.min + Vec2::new(14.0, 12.0),
+                Align2::LEFT_TOP,
+                caption,
+                FontId::proportional(10.0),
+                muted,
+            );
+            self.paint_print_info(&painter, rect, dark, ink, muted);
+        }
         if items.is_some() && self.box_select_enabled {
             if response.hovered()
                 && !ui.ctx().wants_keyboard_input()
@@ -1793,13 +1795,15 @@ impl Viewport {
         } else {
             "回転：ドラッグ   移動：Shift＋ドラッグ   Alt＋ドラッグ：矩形選択"
         };
-        painter.text(
-            Pos2::new(rect.min.x + 17.0, rect.max.y - 16.0),
-            Align2::LEFT_BOTTOM,
-            help,
-            FontId::proportional(10.0),
-            muted,
-        );
+        if !ui.stack().tags().contains("studio_camera") {
+            painter.text(
+                Pos2::new(rect.min.x + 17.0, rect.max.y - 16.0),
+                Align2::LEFT_BOTTOM,
+                help,
+                FontId::proportional(10.0),
+                muted,
+            );
+        }
         if self.show_orientation_axes {
             self.paint_axes(&painter, rect, camera, dark);
         }
@@ -2279,7 +2283,7 @@ impl Viewport {
     }
 
     /// Bounding box of the model: the mesh check's bounds, else the scene's bounds.
-    fn model_box(&self) -> Option<(V3, V3)> {
+    pub(crate) fn model_box(&self) -> Option<(V3, V3)> {
         self.scene
             .report
             .as_ref()
@@ -2314,7 +2318,7 @@ impl Viewport {
     }
 
     /// Size, volume, weight, mesh state and the build-plate fit, top left.
-    fn paint_print_info(
+    pub(crate) fn paint_print_info(
         &self,
         painter: &egui::Painter,
         rect: Rect,
