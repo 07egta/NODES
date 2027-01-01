@@ -13,10 +13,13 @@ use solidcraft_kernel::boolean_checked::has_closed_native_shells;
 use solidcraft_kernel::{Body, BoolOp, boolean, box_solid, cylinder, measure_mass, sphere, torus};
 
 const SCALES: [f64; 4] = [1e-2, 1.0, 1e3, 1e5];
-/// Relative agreement of volume and area with the scale-1 result. The measure meshes every
-/// result at the same fraction of its size, down to absolute floors that show at scale 1e-2
-/// (up to 5e-4 there); at the larger scales the results agree to 1e-9.
-const MATCH: f64 = 1e-3;
+/// Relative agreement of volume and area with the scale-1 result, at every scale. The measure
+/// meshes every result at the same fraction of its size (a part under 1 mm on a copy scaled up,
+/// see `measure::small_mass`: its meshes' floors in mm once put scale 1e-2 5e-4 off). The
+/// results agree to 1e-9, except the torus cut at scale 1e-2, whose area is 3.3e-7 off: its
+/// intersection curve is found to truck's fixed `TOLERANCE` (1e-6 mm), which a part 0.4 mm
+/// across feels.
+const MATCH: f64 = 1e-6;
 /// Per boolean, in a debug build (each takes 0.1 to 2.5 s here).
 const BUDGET: Duration = Duration::from_secs(60);
 
