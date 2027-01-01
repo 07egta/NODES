@@ -768,7 +768,12 @@ impl NodesApp {
     ) -> Self {
         // One read of the settings file for everything the constructor needs.
         let (settings, settings_warning) = ui_polish::SettingsSnapshot::load_with_warning();
-        let theme_mode = ui_polish::load_theme_from(&settings);
+        let theme_mode = screenshot
+            .as_ref()
+            .and_then(|_| std::env::var("NODES_SCREENSHOT_THEME").ok())
+            .as_deref()
+            .and_then(theme::Mode::parse)
+            .unwrap_or_else(|| ui_polish::load_theme_from(&settings));
         ui_polish::set_nav_preset(ui_polish::load_nav_preset(&settings));
         ui_polish::set_hover_labels(ui_polish::load_hover_labels(&settings));
         theme::configure(&cc.egui_ctx, theme_mode);
@@ -5931,6 +5936,16 @@ impl eframe::App for NodesApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.screenshot.is_some()
+            && ctx.cumulative_frame_nr() < 3
+            && let Ok(scale) = std::env::var("NODES_SCREENSHOT_PPP")
+            && let Ok(scale) = scale.parse::<f32>()
+            && (1.0..=2.0).contains(&scale)
+        {
+            ctx.set_pixels_per_point(scale);
+            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(400., 270.)));
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1200., 720.)));
+        }
         let departure_modal_at_start = self.departure_modal_active();
         // Capture focus before earlier widgets can relinquish it mid-frame.
         self.keyboard_bindings.observe_frame(ctx);
@@ -6484,7 +6499,11 @@ impl eframe::App for NodesApp {
                         Ok(()) => eprintln!("Screenshot saved: {}", path.display()),
                         Err(e) => eprintln!("Screenshot failed: {e}"),
                     }
-                    self.screenshot = None;
+                    if std::env::var_os("NODES_SCREENSHOT_PPP").is_some() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    } else {
+                        self.screenshot = None;
+                    }
                 }
             }
             if !self.screenshot_requested

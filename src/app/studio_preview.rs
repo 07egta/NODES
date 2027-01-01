@@ -264,7 +264,9 @@ impl NodesApp {
         // Read the mode after its controls so a completed snapshot uses
         // the current selection/filter immediately.
         let items = self.previews_for(temporary);
-        let result_label = if let Some(id) = temporary {
+        let result_label = if items.is_none() && self.preview_revision.is_some() {
+            "更新中 · 前回の形状".to_owned()
+        } else if let Some(id) = temporary {
             format!("一時表示 #{id} · P を離して戻る")
         } else if hovered.is_some() {
             "一時表示できる形状がないか、表示上限を超えています。".to_owned()

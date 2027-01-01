@@ -1,3 +1,4 @@
+mod cards;
 #[path = "canvas_midpoint_insert.rs"]
 mod midpoint_insert;
 
@@ -676,7 +677,7 @@ fn paint_node_title(
     }
     let mut job = egui::text::LayoutJob::simple(
         name.replace(['\r', '\n'], " "),
-        FontId::proportional(13.5 * zoom),
+        FontId::proportional((14. * zoom).max(9.)),
         color,
         title.width(),
     );
@@ -721,7 +722,7 @@ fn parameter_number(
             ui.set_clip_rect(ui.clip_rect().intersect(rect));
             ui.spacing_mut().interact_size = rect.size();
             ui.spacing_mut().button_padding = egui::vec2(2., 1.) * zoom;
-            ui.style_mut().override_font_id = Some(FontId::proportional(10. * zoom));
+            ui.style_mut().override_font_id = Some(FontId::proportional((12. * zoom).max(9.)));
             ui.style_mut().explanation_tooltips = false;
             // This helper is used only for unconnected inputs. Keep normal ink
             // while the value is hovered or receives keyboard input.
@@ -2550,7 +2551,7 @@ impl GraphCanvas {
                     } else if selected {
                         theme::teal()
                     } else {
-                        theme::wire_idle()
+                        theme::port_color(src.kind.spec().output)
                     };
                     let shape = evaluation
                         .and_then(|e| e.outputs.get(from))
@@ -2739,6 +2740,7 @@ impl GraphCanvas {
         // One lazy diagnostic index for all failed cards; successful and
         // stale frames never inspect remote channels.
         let failed_remote = std::cell::OnceCell::new();
+        let show_time = self.show_times || ui.input(|i| i.modifiers.alt);
         for (node_index, n, nr) in &cards {
             let pos = nr.min;
             let nr = *nr;
@@ -2963,13 +2965,6 @@ impl GraphCanvas {
                 }
                 continue;
             }
-            if !overview {
-                painter.rect_filled(
-                    nr.translate(egui::vec2(0., 3.)),
-                    9,
-                    Color32::from_rgba_unmultiplied(39, 60, 48, 15),
-                );
-            }
             painter.rect_filled(
                 nr,
                 9,
@@ -2986,6 +2981,8 @@ impl GraphCanvas {
                     if selected { 2. } else { 1_f32 },
                     if selected {
                         theme::teal()
+                    } else if warned && error.is_some() {
+                        theme::warning()
                     } else if root_error {
                         theme::error()
                     } else {
@@ -3015,7 +3012,7 @@ impl GraphCanvas {
                     Stroke::new(1_f32, theme::line()),
                 );
             }
-            let col = if n.off { Color32::from_gray(170) } else { col };
+            let col = if n.off { theme::muted() } else { col };
             if n.baked.is_some() {
                 lock_visual::paint_value_lock(&painter, pos, p.zoom, theme::ink());
             }
@@ -3213,19 +3210,7 @@ impl GraphCanvas {
             {
                 toggle_node_preview(&mut p.graph.nodes[*node_index]);
             }
-            if lod == melt::Lod::Header {
-                // Header only while zoomed out: no ports, rows or footer.
-                continue;
-            }
-            let slider_keys: Vec<&str> = n
-                .kind
-                .spec()
-                .inputs
-                .iter()
-                .filter(|s| s.default.is_some() && !n.inputs.contains_key(s.key))
-                .take(CARD_SLIDERS)
-                .map(|s| s.key)
-                .collect();
+            let mut sliders = 0;
             for (index, spec) in n.kind.spec().inputs.iter().enumerate() {
                 let ip = input_pos(n, index, rect, p.pan, p.zoom);
                 let linked = n.inputs.contains_key(spec.key);
@@ -3369,22 +3354,33 @@ impl GraphCanvas {
                         show_probe_result(ui, evaluation, stale, *source);
                     }
                 });
-                painter.text(
-                    ip + egui::vec2(13., 0.) * p.zoom,
-                    Align2::LEFT_CENTER,
-                    ui_polish::one_line(spec.label, 6),
-                    FontId::proportional(11. * p.zoom),
-                    if linked {
-                        theme::teal()
-                    } else {
-                        theme::muted()
-                    },
+                cards::input(
+                    &painter,
+                    ip,
+                    p.zoom,
+                    n,
+                    spec,
+                    evaluation.filter(|_| !stale && !graph_error && !n.off),
                 );
-                if p.zoom > 0.62
-                    && let Some(default) = spec.default
-                    && slider_keys.contains(&spec.key)
-                    && !linked
+                if p.zoom <= 0.62 || linked {
+                    continue;
+                }
+                let Some(default) = spec.default else {
+                    continue;
+                };
+                if n.kind == NodeKind::ParamToggle
+                    || (spec.integer && spec.min == 0. && spec.max == 1.)
                 {
+                    cards::toggle(
+                        ui,
+                        ip,
+                        p.zoom,
+                        &mut p.graph.nodes[*node_index],
+                        spec,
+                        default,
+                    );
+                } else if sliders < CARD_SLIDERS {
+                    sliders += 1;
                     // The first numeric inputs have a track and a direct-entry field.
                     // A Number's value field follows the contract shared by its
                     // downstream inputs; its own spec still draws the port/label.
@@ -3403,6 +3399,7 @@ impl GraphCanvas {
                     ui.scope_builder(
                         egui::UiBuilder::new().id(("canvas_parameter_track", n.id, spec.key)),
                         |ui| {
+                            ui.spacing_mut().interact_size = track.size();
                             ui.spacing_mut().slider_width = width;
                             ui.put(
                                 track,
@@ -3418,58 +3415,25 @@ impl GraphCanvas {
                     if value.to_bits() != before {
                         m.params.insert(spec.key.into(), value);
                     }
-                } else if p.zoom > 0.62
-                    && let Some(default) = spec.default
-                {
+                } else {
                     let vr = Rect::from_min_size(
                         ip + egui::vec2(122., -10.) * p.zoom,
                         egui::vec2(77., 22.) * p.zoom,
                     );
-                    if linked {
-                        let value = n
-                            .inputs
-                            .get(spec.key)
-                            .and_then(|id| evaluation.and_then(|e| e.outputs.get(id)))
-                            .and_then(|r| r.as_ref().ok())
-                            .map(|t| {
-                                if t.item_count() == 1 {
-                                    t.branches
-                                        .values()
-                                        .flatten()
-                                        .next()
-                                        .map(|v| match v {
-                                            nodes::model::Value::Number(n) => {
-                                                format!("{n:.2}")
-                                            }
-                                            _ => "接続済み".into(),
-                                        })
-                                        .unwrap_or_default()
-                                } else {
-                                    format!("{} 個", t.item_count())
-                                }
-                            })
-                            .unwrap_or_else(|| "接続済み".into());
-                        painter.text(
-                            vr.center(),
-                            Align2::CENTER_CENTER,
-                            value,
-                            FontId::proportional(10. * p.zoom),
-                            theme::teal(),
-                        );
-                    } else {
-                        let m = &mut p.graph.nodes[*node_index];
-                        let mut value = m.params.get(spec.key).copied().unwrap_or(default);
-                        let before = value.to_bits();
-                        parameter_number(ui, vr, n.id, spec, &mut value, p.zoom);
-                        if value.to_bits() != before {
-                            m.params.insert(spec.key.into(), value);
-                        }
+                    let m = &mut p.graph.nodes[*node_index];
+                    let mut value = m.params.get(spec.key).copied().unwrap_or(default);
+                    let before = value.to_bits();
+                    parameter_number(ui, vr, n.id, spec, &mut value, p.zoom);
+                    if value.to_bits() != before {
+                        m.params.insert(spec.key.into(), value);
                     }
                 }
             }
             let op = output_pos(n, rect, p.pan, p.zoom);
             let fanout = output_fanout[*node_index];
-            let out_col = if error.is_some() {
+            let out_col = if warned && error.is_some() {
+                theme::warning()
+            } else if error.is_some() {
                 theme::error()
             } else {
                 theme::port_color(n.kind.spec().output)
@@ -3636,49 +3600,70 @@ impl GraphCanvas {
                     ui.label(theme::small("右クリックでプローブを固定"));
                 }
             });
-            let footer_split = nr.left() + 112. * p.zoom;
-            let status_rect =
-                Rect::from_min_max(nr.left_top(), egui::pos2(footer_split, nr.bottom()));
+            let footer_split = nr.left() + 117. * p.zoom;
+            let status_rect = Rect::from_min_max(
+                nr.left_bottom() + egui::vec2(12., -26.) * p.zoom,
+                egui::pos2(footer_split, nr.bottom()),
+            );
+            let footer_font = (11.5 * p.zoom).max(8.5);
             if let Some(text_painter) = clipped_card_painter(&painter, status_rect) {
                 // The footer can traverse all branches. Do not format a status
                 // that is guaranteed to be clipped, even for large evaluated trees.
                 let text = if graph_error {
                     "グラフエラー".into()
+                } else if error.is_some() && warned {
+                    "注意".into()
                 } else if blocked_by_failure {
-                    "上流のエラー".into()
-                } else if let Some(message) = error {
-                    format!("! {}", short(message, 15))
+                    "上流エラー".into()
+                } else if error.is_some() {
+                    "エラー".into()
+                } else if show_time
+                    && matches!(
+                        status,
+                        NodeEvaluationStatus::Complete | NodeEvaluationStatus::Cached
+                    )
+                    && let Some(t) = evaluation.and_then(|e| e.node_timings.get(&n.id))
+                {
+                    format!("{:.2} ms", t.elapsed_ms)
+                } else if lod == melt::Lod::Header
+                    && matches!(
+                        status,
+                        NodeEvaluationStatus::Complete | NodeEvaluationStatus::Cached
+                    )
+                    && let Some(Ok(tree)) = evaluation.and_then(|e| e.outputs.get(&n.id))
+                {
+                    format!("{} 個", tree.item_count())
                 } else {
                     status.footer(status_report, n.id)
                 };
-                text_painter.text(
-                    nr.left_bottom() + egui::vec2(13., -13.) * p.zoom,
-                    Align2::LEFT_CENTER,
-                    text,
-                    FontId::proportional(10. * p.zoom),
-                    if root_error {
-                        theme::error()
-                    } else if matches!(
-                        status,
-                        NodeEvaluationStatus::Complete | NodeEvaluationStatus::Cached
-                    ) {
-                        theme::teal()
-                    } else {
-                        theme::muted()
-                    },
-                );
+                let color = if warned && error.is_some() {
+                    theme::warning()
+                } else if root_error {
+                    theme::error()
+                } else if matches!(
+                    status,
+                    NodeEvaluationStatus::Complete | NodeEvaluationStatus::Cached
+                ) {
+                    theme::teal()
+                } else {
+                    theme::muted()
+                };
+                cards::label(&text_painter, status_rect, &text, footer_font, color, false);
             }
             let output_rect = Rect::from_min_max(
                 egui::pos2(footer_split, nr.bottom() - 26. * p.zoom),
                 nr.right_bottom(),
             );
             if let Some(text_painter) = clipped_card_painter(&painter, output_rect) {
-                text_painter.text(
-                    op - egui::vec2(14., 0.) * p.zoom,
-                    Align2::RIGHT_CENTER,
+                let output =
+                    Rect::from_min_max(output_rect.min, op + egui::vec2(-13., 13.) * p.zoom);
+                cards::label(
+                    &text_painter,
+                    output,
                     n.kind.spec().output.label(),
-                    FontId::proportional(10. * p.zoom),
+                    footer_font,
                     out_col,
+                    true,
                 );
             }
             if error.is_some() {
