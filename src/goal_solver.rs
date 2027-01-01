@@ -400,7 +400,7 @@ pub fn solve(goals: &[Goal], settings: Settings, stop: Stop) -> Result<Solution,
     let mut iterations = 0;
     let mut imbalance;
     let mut converged;
-    loop {
+    'iteration: loop {
         cancelled(stop)?;
         spend(&mut work, cost)?;
         rhs.fill([0.; 3]);
@@ -434,29 +434,42 @@ pub fn solve(goals: &[Goal], settings: Settings, stop: Stop) -> Result<Solution,
             break;
         }
         factor.solve(&mut rhs, stop)?;
+        // An unsupported network can have a net translation load. Preserve
+        // the last bounded iterate and its diagnostics instead of publishing
+        // half an update or losing the names of the incompatible goals.
         let mut moved = false;
-        for (p, &d) in x.iter_mut().zip(&rhs) {
-            let next = add(*p, d);
-            if !valid(next) {
-                return Err(NUMERIC.into());
+        for (&p, d) in x.iter().zip(&mut rhs) {
+            *d = add(p, *d);
+            if !valid(*d) {
+                break 'iteration;
             }
-            moved |= next != *p;
-            *p = next;
+            moved |= *d != p;
         }
         if !moved {
             break;
         }
+        std::mem::swap(&mut x, &mut rhs);
         iterations += 1;
     }
-    let warning=(!converged).then(||{
-        let mut worst:Vec<_>=residuals.iter().enumerate().collect();
-        worst.sort_by(|a,b|b.1.total_cmp(a.1));
-        let labels=worst.iter().take(3).map(|&(i,r)|format!("{}番 {} {:.3e}",i+1,goals[i].rule.label(),r)).collect::<Vec<_>>().join("、");
-        format!("未収束（{iterations}回、力の不釣り合い {imbalance:.3e}）。残差の大きいゴール：{labels}。固定点と条件の矛盾、許容差を確認してください。")
+    let warning = (!converged).then(|| {
+        let mut worst: Vec<_> = residuals.iter().enumerate().collect();
+        // An intentionally elastic extension is not a failed constraint.
+        worst.sort_by(|&(i, a), &(j, b)| {
+            let elastic = |k: usize| matches!(goals[k].rule, Rule::Length { elastic: true, .. });
+            elastic(i).cmp(&elastic(j)).then_with(|| b.total_cmp(a))
+        });
+        let labels = worst.iter().take(3)
+            .map(|&(i, r)| format!("{}番 {} {:.3e}", i + 1, goals[i].rule.label(), r))
+            .collect::<Vec<_>>()
+            .join("、");
+        format!(
+            "未収束（{iterations}回、力の不釣り合い {imbalance:.3e}）。残差の大きいゴール：{labels}。固定点と条件の矛盾、許容差を確認してください。"
+        )
     });
     let mut paths = Vec::new();
     let mut meshes = Vec::new();
     let mut unique = BTreeSet::new();
+    let mut mesh_keys = BTreeSet::new();
     for g in groups {
         cancelled(stop)?;
         for p in g.paths {
@@ -464,14 +477,12 @@ pub fn solve(goals: &[Goal], settings: Settings, stop: Stop) -> Result<Solution,
                 paths.push(p);
             }
         }
-        if !g.faces.is_empty() {
+        if !g.faces.is_empty() && mesh_keys.insert((g.map.clone(), &g.goal.triangles)) {
             let mesh = Mesh {
                 vertices: g.map.iter().map(|&i| x[i]).collect(),
                 triangles: g.goal.triangles.clone(),
             };
-            if !meshes.contains(&mesh) {
-                meshes.push(mesh);
-            }
+            meshes.push(mesh);
         }
     }
     Ok(Solution {

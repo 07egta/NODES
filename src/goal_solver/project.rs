@@ -303,7 +303,8 @@ fn angular(rule: &Rule, ids: &[usize], x: &[P], rhs: &mut [P], w: f64) -> Result
                 return Err("折り角の点が軸上にあります。".into());
             }
             vectors[j - 2] = v;
-            let g = mul(cross(axis, v), if j == 2 { -1. } else { 1. } / dot(v, v));
+            let sign = if j == 2 { -1. } else { 1. };
+            let g = mul(cross(axis, v), sign / dot(v, v));
             grad[j] = g;
             grad[0] = sub(grad[0], mul(g, 1. - t));
             grad[1] = sub(grad[1], mul(g, t));
@@ -316,7 +317,15 @@ fn angular(rule: &Rule, ids: &[usize], x: &[P], rhs: &mut [P], w: f64) -> Result
         let mut corner = |a: usize, b: usize, c: usize| -> Result<(), String> {
             let (u, v) = (sub(p(a), p(b)), sub(p(c), p(b)));
             let normal = cross(u, v);
-            let n = unit(normal).ok_or("角度の3点が一直線上です。")?;
+            if len(u) < 1e-12 || len(v) < 1e-12 {
+                return Err("角度の辺が短すぎます。".into());
+            }
+            // A straight angle is a valid target. When the plane is not
+            // unique choose a reproducible bend direction perpendicular to u.
+            let n = unit(normal)
+                .or_else(|| unit(cross(u, [0., 0., 1.])))
+                .or_else(|| unit(cross(u, [1., 0., 0.])))
+                .ok_or(INVALID)?;
             angle += len(normal).atan2(dot(u, v));
             let ga = mul(cross(u, n), 1. / dot(u, u));
             let gc = mul(cross(n, v), 1. / dot(v, v));
