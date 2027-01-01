@@ -1,0 +1,11 @@
+{
+  "params": {
+    "node": 1,
+    "input": "value",
+    "value": 2
+  },
+  "entry": "set",
+  "expect": {
+    "error": "invalid_input"
+  }
+}

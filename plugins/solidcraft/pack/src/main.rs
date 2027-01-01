@@ -49,7 +49,7 @@ fn run() -> Result<(), String> {
         .parent()
         .ok_or("フォルダーが見つかりません")?;
     let source = root.join(format!("{id}-src"));
-    let package = root.join(ID);
+    let package = root.join(id);
     let core = fs::read(build(&source, id)?).map_err(|e| e.to_string())?;
     let component = component(&core)?;
     println!("{:.1} MB → {:.1} MB", mb(core.len()), mb(component.len()));

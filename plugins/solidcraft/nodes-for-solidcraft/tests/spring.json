@@ -1,0 +1,13 @@
+{
+  "params": {
+    "example": "spring",
+    "run": true
+  },
+  "entry": "example",
+  "expect": {
+    "model": {
+      "body_count": 1
+    },
+    "tolerance": 0.00001
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "params": {
+    "to": 0,
+    "input": "width"
+  },
+  "entry": "disconnect",
+  "expect": {
+    "error": "invalid_input"
+  }
+}

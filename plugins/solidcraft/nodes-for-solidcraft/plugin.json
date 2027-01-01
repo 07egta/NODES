@@ -1,0 +1,718 @@
+{
+  "id": "nodes-for-solidcraft",
+  "name": "NODES for SolidCraft",
+  "version": "0.1.0",
+  "description": "ノードをつないで寸法と造形履歴を管理し、NODES の .morph と同期します。",
+  "capabilities": [
+    "commands@0.2",
+    "folders@0.1",
+    "dialog@0.1",
+    "storage@0.1",
+    "ui@0.1"
+  ],
+  "runtime": {
+    "module": "nodes-for-solidcraft.wasm",
+    "data_format": 1,
+    "permissions": {
+      "files": [
+        {
+          "name": "sync",
+          "read": true,
+          "write": true
+        }
+      ],
+      "command_groups": [
+        "file"
+      ]
+    },
+    "commands": [
+      "storage.get",
+      "storage.set",
+      "document.inspect",
+      "timeline.inspect",
+      "timeline.redefine",
+      "file.insert_step",
+      "file.insert_mesh",
+      "model.faces",
+      "model.edges",
+      "solid.box",
+      "solid.sphere",
+      "solid.cylinder",
+      "solid.torus",
+      "solid.extrude",
+      "solid.revolve",
+      "solid.move",
+      "solid.pattern.rectangular",
+      "solid.pattern.circular",
+      "solid.scale",
+      "solid.combine",
+      "solid.fillet",
+      "solid.chamfer",
+      "solid.shell",
+      "solid.split_body",
+      "solid.mirror",
+      "solid.bounding_solid",
+      "solid.remove",
+      "solid.finger_joint",
+      "solid.thread",
+      "solid.coil",
+      "solid.rib",
+      "solid.dome",
+      "solid.draft",
+      "solid.pipe",
+      "solid.cell_grid",
+      "solid.living_hinge",
+      "body.rename",
+      "plastic.boss",
+      "sheet.flange",
+      "sheet.unfold",
+      "gear.insert",
+      "sketch.create",
+      "sketch.line",
+      "sketch.circle.center",
+      "sketch.create3d",
+      "sketch.line3d",
+      "sketch.finish"
+    ],
+    "entries": [
+      {
+        "name": "new",
+        "effect": "edit",
+        "input_schema": {
+          "type": "object",
+          "title": "新規グラフ",
+          "x-solidcraft-icon": "icons/graph.svg",
+          "x-solidcraft-preview": false,
+          "properties": {}
+        }
+      },
+      {
+        "name": "example",
+        "effect": "edit",
+        "input_schema": {
+          "type": "object",
+          "title": "部品例",
+          "x-solidcraft-icon": "icons/graph.svg",
+          "x-solidcraft-preview": false,
+          "properties": {
+            "example": {
+              "type": "string",
+              "title": "部品",
+              "default": "plate",
+              "oneOf": [
+                {
+                  "const": "plate",
+                  "title": "取付板"
+                },
+                {
+                  "const": "ribs",
+                  "title": "放熱リブ列"
+                },
+                {
+                  "const": "spacer",
+                  "title": "中空スペーサー"
+                },
+                {
+                  "const": "boss",
+                  "title": "ボス付き基板"
+                },
+                {
+                  "const": "gear",
+                  "title": "平歯車"
+                },
+                {
+                  "const": "spring",
+                  "title": "圧縮ばね"
+                },
+                {
+                  "const": "open_box",
+                  "title": "薄肉ケース"
+                },
+                {
+                  "const": "pipe_elbow",
+                  "title": "中空パイプ"
+                },
+                {
+                  "const": "honeycomb",
+                  "title": "ハニカム軽量板"
+                }
+              ]
+            },
+            "run": {
+              "type": "boolean",
+              "default": false,
+              "title": "選んだ例を実行"
+            }
+          }
+        }
+      },
+      {
+        "name": "add",
+        "effect": "edit",
+        "input_schema": {
+          "type": "object",
+          "title": "ノード追加",
+          "x-solidcraft-icon": "icons/graph.svg",
+          "x-solidcraft-preview": false,
+          "properties": {
+            "query": {
+              "type": "string",
+              "title": "検索 · 名前やキーワード",
+              "default": ""
+            },
+            "kind": {
+              "type": "string",
+              "title": "ノード",
+              "default": "number",
+              "x-solidcraft-choices": "hook"
+            },
+            "name": {
+              "type": "string",
+              "title": "表示名",
+              "default": ""
+            },
+            "preset": {
+              "type": "string",
+              "title": "コマンド例の ID",
+              "default": ""
+            },
+            "script": {
+              "type": "string",
+              "title": "コマンド本文",
+              "default": ""
+            }
+          }
+        },
+        "dialog_hook": true
+      },
+      {
+        "name": "connect",
+        "effect": "edit",
+        "input_schema": {
+          "type": "object",
+          "title": "接続",
+          "x-solidcraft-icon": "icons/graph.svg",
+          "x-solidcraft-preview": false,
+          "properties": {
+            "from": {
+              "type": "integer",
+              "title": "出力元の番号",
+              "minimum": 0,
+              "default": 0
+            },
+            "to": {
+              "type": "integer",
+              "title": "入力先の番号",
+              "minimum": 0,
+              "default": 1
+            },
+            "input": {
+              "type": "string",
+              "title": "入力端子",
+              "default": "geometry"
+            }
+          }
+        }
+      },
+      {
+        "name": "disconnect",
+        "effect": "edit",
+        "input_schema": {
+          "type": "object",
+          "title": "接続解除",
+          "x-solidcraft-icon": "icons/graph.svg",
+          "x-solidcraft-preview": false,
+          "properties": {
+            "to": {
+              "type": "integer",
+              "title": "入力先の番号",
+              "minimum": 0,
+              "default": 1
+            },
+            "input": {
+              "type": "string",
+              "title": "入力端子",
+              "default": "geometry"
+            }
+          }
+        }
+      },
+      {
+        "name": "set",
+        "effect": "edit",
+        "input_schema": {
+          "type": "object",
+          "title": "値を変更",
+          "x-solidcraft-icon": "icons/graph.svg",
+          "x-solidcraft-preview": false,
+          "properties": {
+            "node": {
+              "type": "integer",
+              "title": "番号",
+              "minimum": 0,
+              "default": 0
+            },
+            "input": {
+              "type": "string",
+              "title": "入力端子",
+              "default": "value"
+            },
+            "value": {
+              "type": "number",
+              "title": "値",
+              "default": 1
+            }
+          }
+        }
+      },
+      {
+        "name": "delete",
+        "effect": "edit",
+        "input_schema": {
+          "type": "object",
+          "title": "ノード削除",
+          "x-solidcraft-icon": "icons/graph.svg",
+          "x-solidcraft-preview": false,
+          "properties": {
+            "node": {
+              "type": "integer",
+              "title": "番号",
+              "minimum": 0,
+              "default": 0
+            }
+          }
+        }
+      },
+      {
+        "name": "run",
+        "effect": "edit",
+        "input_schema": {
+          "type": "object",
+          "title": "実行・更新",
+          "x-solidcraft-icon": "icons/graph.svg",
+          "x-solidcraft-preview": false,
+          "properties": {}
+        }
+      },
+      {
+        "name": "bake",
+        "effect": "edit",
+        "input_schema": {
+          "type": "object",
+          "title": "ベイクして切り離す",
+          "x-solidcraft-icon": "icons/graph.svg",
+          "x-solidcraft-preview": false,
+          "properties": {}
+        }
+      },
+      {
+        "name": "import",
+        "effect": "edit",
+        "input_schema": {
+          "type": "object",
+          "title": "読み込み",
+          "x-solidcraft-icon": "icons/graph.svg",
+          "x-solidcraft-preview": false,
+          "properties": {
+            "file": {
+              "type": "string",
+              "title": "共有ファイル",
+              "default": "part.morph"
+            }
+          }
+        }
+      },
+      {
+        "name": "export",
+        "effect": "edit",
+        "input_schema": {
+          "type": "object",
+          "title": "書き出し",
+          "x-solidcraft-icon": "icons/graph.svg",
+          "x-solidcraft-preview": false,
+          "properties": {
+            "file": {
+              "type": "string",
+              "title": "共有ファイル",
+              "default": "part.morph"
+            }
+          }
+        }
+      },
+      {
+        "name": "refresh",
+        "effect": "read",
+        "input_schema": {
+          "type": "object",
+          "title": "再表示",
+          "x-solidcraft-icon": "icons/graph.svg",
+          "x-solidcraft-preview": false,
+          "properties": {}
+        }
+      },
+      {
+        "name": "panel",
+        "effect": "edit",
+        "input_schema": {
+          "type": "object",
+          "title": "入力の操作",
+          "x-solidcraft-icon": "icons/graph.svg",
+          "x-solidcraft-preview": false,
+          "properties": {}
+        }
+      }
+    ],
+    "ui": {
+      "ui_version": 1,
+      "panels": [
+        {
+          "id": "graph",
+          "title": "グラフ",
+          "zones": [
+            "left"
+          ],
+          "layout": {
+            "root": 0,
+            "nodes": [
+              {
+                "widget": {
+                  "group": [
+                    1,
+                    2
+                  ]
+                }
+              },
+              {
+                "widget": {
+                  "toolbar": [
+                    {
+                      "label": "再表示",
+                      "icon": null,
+                      "entry": "refresh"
+                    },
+                    {
+                      "label": "実行",
+                      "icon": null,
+                      "entry": "run"
+                    },
+                    {
+                      "label": "ベイク",
+                      "icon": null,
+                      "entry": "bake"
+                    }
+                  ]
+                }
+              },
+              {
+                "widget": {
+                  "table": {
+                    "bind": "/tree",
+                    "row_id": "id",
+                    "columns": [
+                      {
+                        "key": "name",
+                        "label": "ノード / 入力",
+                        "unit": null
+                      },
+                      {
+                        "key": "port",
+                        "label": "端子",
+                        "unit": null
+                      }
+                    ],
+                    "select": "none",
+                    "on_select": null,
+                    "on_edit": null
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "parameters",
+          "title": "パラメータ",
+          "zones": [
+            "right"
+          ],
+          "layout": {
+            "root": 0,
+            "nodes": [
+              {
+                "widget": {
+                  "group": [
+                    1,
+                    2,
+                    3
+                  ]
+                }
+              },
+              {
+                "widget": {
+                  "table": {
+                    "bind": "/params",
+                    "row_id": "id",
+                    "columns": [
+                      {
+                        "key": "name",
+                        "label": "入力を選択",
+                        "unit": null
+                      },
+                      {
+                        "key": "value",
+                        "label": "現在値",
+                        "unit": null
+                      }
+                    ],
+                    "select": "single",
+                    "on_select": "panel",
+                    "on_edit": null
+                  }
+                }
+              },
+              {
+                "widget": {
+                  "table": {
+                    "bind": "/active",
+                    "row_id": "id",
+                    "columns": [
+                      {
+                        "key": "name",
+                        "label": "選択中",
+                        "unit": null
+                      },
+                      {
+                        "key": "range",
+                        "label": "範囲",
+                        "unit": null
+                      }
+                    ],
+                    "select": "none",
+                    "on_select": null,
+                    "on_edit": null
+                  }
+                }
+              },
+              {
+                "widget": {
+                  "form": {
+                    "bind": "/edit",
+                    "fields": [
+                      {
+                        "key": "value",
+                        "label": "数値",
+                        "kind": "number",
+                        "choices": [],
+                        "on_change": "panel"
+                      },
+                      {
+                        "key": "step",
+                        "label": "刻み",
+                        "kind": "choice",
+                        "choices": [
+                          "−",
+                          "・",
+                          "＋"
+                        ],
+                        "on_change": "panel"
+                      },
+                      {
+                        "key": "toggle",
+                        "label": "0 / 1",
+                        "kind": "toggle",
+                        "choices": [],
+                        "on_change": "panel"
+                      },
+                      {
+                        "key": "axis",
+                        "label": "軸",
+                        "kind": "choice",
+                        "choices": [
+                          "X",
+                          "Y",
+                          "Z"
+                        ],
+                        "on_change": "panel"
+                      },
+                      {
+                        "key": "auto",
+                        "label": "値の変更時に実行",
+                        "kind": "toggle",
+                        "choices": [],
+                        "on_change": "panel"
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "wires",
+          "title": "接続",
+          "zones": [
+            "bottom"
+          ],
+          "layout": {
+            "root": 0,
+            "nodes": [
+              {
+                "widget": {
+                  "group": [
+                    1
+                  ]
+                }
+              },
+              {
+                "widget": {
+                  "table": {
+                    "bind": "/wires",
+                    "row_id": "id",
+                    "columns": [
+                      {
+                        "key": "from",
+                        "label": "出力元",
+                        "unit": null
+                      },
+                      {
+                        "key": "to",
+                        "label": "入力先",
+                        "unit": null
+                      },
+                      {
+                        "key": "input",
+                        "label": "端子",
+                        "unit": null
+                      }
+                    ],
+                    "select": "none",
+                    "on_select": null,
+                    "on_edit": null
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "results",
+          "title": "結果と問題",
+          "zones": [
+            "bottom"
+          ],
+          "layout": {
+            "root": 0,
+            "nodes": [
+              {
+                "widget": {
+                  "group": [
+                    1
+                  ]
+                }
+              },
+              {
+                "widget": {
+                  "table": {
+                    "bind": "/results",
+                    "row_id": "id",
+                    "columns": [
+                      {
+                        "key": "name",
+                        "label": "項目",
+                        "unit": null
+                      },
+                      {
+                        "key": "status",
+                        "label": "詳細",
+                        "unit": null
+                      }
+                    ],
+                    "select": "none",
+                    "on_select": null,
+                    "on_edit": null
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "workspaces": [
+        {
+          "id": "nodes",
+          "name": "NODES",
+          "icon": "ws_design",
+          "applies_to": [
+            "part"
+          ],
+          "ribbon": [
+            {
+              "name": "NODES",
+              "groups": [
+                {
+                  "name": "グラフ",
+                  "entries": [
+                    "new",
+                    "example",
+                    "import",
+                    "export"
+                  ]
+                },
+                {
+                  "name": "編集",
+                  "entries": [
+                    "add",
+                    "connect",
+                    "disconnect",
+                    "set",
+                    "delete"
+                  ]
+                },
+                {
+                  "name": "モデル",
+                  "entries": [
+                    "run",
+                    "bake",
+                    "refresh"
+                  ]
+                }
+              ]
+            }
+          ],
+          "panels": [
+            [
+              "left",
+              [
+                "graph"
+              ]
+            ],
+            [
+              "right",
+              [
+                "parameters"
+              ]
+            ],
+            [
+              "bottom",
+              [
+                "results",
+                "wires"
+              ]
+            ]
+          ],
+          "builtin_panels": [
+            "browser"
+          ],
+          "on_enter": "refresh",
+          "on_exit": null
+        }
+      ]
+    },
+    "limits": {
+      "fuel": 100000000000,
+      "memory_mib": 128,
+      "deadline_ms": 30000
+    }
+  }
+}

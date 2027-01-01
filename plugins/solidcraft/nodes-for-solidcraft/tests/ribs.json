@@ -1,0 +1,16 @@
+{
+  "params": {
+    "example": "ribs",
+    "run": true
+  },
+  "entry": "example",
+  "expect": {
+    "model": {
+      "body_count": 5,
+      "total": {
+        "volume_mm3": 7200
+      }
+    },
+    "tolerance": 0.00001
+  }
+}

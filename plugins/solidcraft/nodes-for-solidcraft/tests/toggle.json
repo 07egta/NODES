@@ -1,0 +1,9 @@
+{
+  "params": {
+    "path": "/edit/auto",
+    "value": {
+      "flag": true
+    }
+  },
+  "entry": "panel"
+}
