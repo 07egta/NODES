@@ -272,11 +272,24 @@ pub(crate) fn surf_of(f: &mt::Face, tol: f64) -> Option<Surf> {
 /// A torus: a surface of revolution whose normals (in the meridian plane) all point from one
 /// circle, the tube's centre, at one distance.
 fn torus_of(f: &mt::Face, s: &[(Vec3, Vec3)], tol: f64) -> Option<Surf> {
+    use mt::Transform;
     let mt::Surface::RevolutedCurve(rc) = f.surface() else { return None };
-    if *rc.transform() != <mt::Matrix4 as mt::One>::one() {
+    // The samples are in the processor's frame: the revolution's origin and axis must be there
+    // too. A mirrored or moved copy keeps its torus (a stretch or shear does not).
+    let transform = rc.transform();
+    let dir = |v: mt::Vector3| Vec3::new(v.x, v.y, v.z);
+    let (ex, ey, ez) = (
+        dir(transform.transform_vector(mt::Vector3::unit_x())),
+        dir(transform.transform_vector(mt::Vector3::unit_y())),
+        dir(transform.transform_vector(mt::Vector3::unit_z())),
+    );
+    let unit = |v: Vec3| (v.len2() - 1.0).abs() < 1e-9;
+    let square = |u: Vec3, v: Vec3| u.dot(v).abs() < 1e-9;
+    if !(unit(ex) && unit(ey) && unit(ez) && square(ex, ey) && square(ex, ez) && square(ey, ez)) {
         return None;
     }
-    let (o, ax) = (from_p3(rc.entity().origin()), rc.entity().axis());
+    let o = from_p3(transform.transform_point(rc.entity().origin()));
+    let ax = transform.transform_vector(rc.entity().axis());
     let a = Vec3::new(ax.x, ax.y, ax.z).normalized()?;
     // Meridian coordinates: ρ − r n_ρ = R and h − r n_h = h0 for every sample, least squares
     // in (R, h0, r).
