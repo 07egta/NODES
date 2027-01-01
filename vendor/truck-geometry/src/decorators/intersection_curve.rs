@@ -1,7 +1,78 @@
 use super::*;
 
+/// SolidCraft: the size (mm) the kernel's intersection is made for: the size larger operands are
+/// brought to, and the size `TOLERANCE` (1e-6 mm) belongs to. Mirrors `ops::WORKING_SIZE`.
+const WORKING_SIZE: f64 = 100.0;
+
+/// SolidCraft: the share of the operands' size a boolean first tries its intersection at.
+/// Mirrors the first tolerance the kernel's booleans pass (see `ops`), so that a curve's own
+/// tolerance stays in proportion to the operands' size through every retry.
+const BOOLEAN_TOLERANCE_SHARE: f64 = 2.0e-3;
+
+/// SolidCraft: the share of a curve's own tolerance that holds its points to truck's `TOLERANCE`
+/// at [`WORKING_SIZE`], and in the same proportion to the operands' size at any other size:
+/// `TOLERANCE * size / WORKING_SIZE` (5e-6 of a curve's tolerance, which a boolean makes
+/// [`BOOLEAN_TOLERANCE_SHARE`] of the size).
+const TOLERANCE_SHARE: f64 = TOLERANCE / (BOOLEAN_TOLERANCE_SHARE * WORKING_SIZE);
+
+/// SolidCraft: the finest distance (mm) a curve of a degenerate (zero-sized) body can ask its
+/// points to be projected to within. Some 45 rounding steps of a coordinate 100 m out
+/// (`f64::EPSILON * 1e5` = 2.2e-11 mm): finer than this, f64 can no longer tell a point from its
+/// projection.
+const FINEST_TOLERANCE: f64 = 1.0e-9;
+
+/// SolidCraft: the distance (mm) the points of an intersection curve made with tolerance `tol`
+/// are projected onto its two surfaces to within, and Newton's steps between them measured
+/// against.
+///
+/// `tol` is the tolerance the curve was generated with, which the kernel keeps in proportion to
+/// the operands' size (a boolean first tries [`BOOLEAN_TOLERANCE_SHARE`] of it, and
+/// `ops::WorkingFrame::placed` scales it with the operands). `tol * TOLERANCE_SHARE` is therefore
+/// the same 1e-8 of the operands' size at any size - `TOLERANCE * size / WORKING_SIZE` - so a
+/// curve of a part 0.01 mm across is held to a thousandth of the distance a 100 mm part's is,
+/// and the result keeps that share of its own size. truck's fixed `TOLERANCE` is the same 1e-8 of
+/// 100 mm, but 1.7e-4 of a 0.04 mm torus's minor radius, where the same cut came out 2.8e-7 off
+/// in area (about 1e-6 by 0.01 mm).
+///
+/// It is `TOLERANCE` at [`WORKING_SIZE`] and above, where the intersection is made anyway, and
+/// no finer than [`FINEST_TOLERANCE`], so that a degenerate (zero-sized) tolerance cannot ask for
+/// a distance f64 cannot hold. A tolerance that is not finite leaves truck's own.
+#[doc(hidden)]
+pub fn evaluation_tolerance(tol: f64) -> f64 {
+    let fine = tol * TOLERANCE_SHARE;
+    if fine.is_finite() { fine.clamp(FINEST_TOLERANCE, TOLERANCE) } else { TOLERANCE }
+}
+
+/// SolidCraft: the distances (mm) a curve's points are projected within: the one its own size
+/// asks for ([`evaluation_tolerance`]), and then truck's own `TOLERANCE` where that is finer. A
+/// meeting the finer distance cannot settle (the surfaces nearly tangent, where Newton stops
+/// short of it) keeps the accuracy truck gave it, so a curve that evaluated before does not fail
+/// to now.
+fn projection_tolerances(tol: f64) -> impl Iterator<Item = f64> {
+    std::iter::once(tol).chain((tol < TOLERANCE).then_some(TOLERANCE))
+}
+
 #[doc(hidden)]
 pub fn double_projection<S>(
+    surface0: &S,
+    hint0: Option<(f64, f64)>,
+    surface1: &S,
+    hint1: Option<(f64, f64)>,
+    point: Point3,
+    normal: Vector3,
+    trials: usize,
+) -> Option<(Point3, Point2, Point2)>
+where
+    S: ParametricSurface3D + SearchNearestParameter<D2, Point = Point3>,
+{
+    double_projection_within(TOLERANCE, surface0, hint0, surface1, hint1, point, normal, trials)
+}
+
+/// SolidCraft: [`double_projection`] with `tol` (mm) as the distance a point is held to both
+/// surfaces (and the step to the next one) within, instead of truck's fixed `TOLERANCE`.
+#[doc(hidden)]
+pub fn double_projection_within<S>(
+    tol: f64,
     surface0: &S,
     hint0: Option<(f64, f64)>,
     surface1: &S,
@@ -26,19 +97,26 @@ where
     }
     #[cfg(all(test, debug_assertions))]
     let mut log = Vec::new();
-    // SolidCraft: `nearest::project` searches again where a surface's own search fails on a
-    // point that only rounding keeps from settling (surfaces tens of metres across).
-    let mut uv0 = nearest::project(surface0, point, hint0, 10)?;
-    let mut uv1 = nearest::project(surface1, point, hint1, 10)?;
+    // SolidCraft: `nearest::project_within` also searches again where a surface's own search
+    // fails on a point that only rounding keeps from settling (surfaces tens of metres across),
+    // and settles at the curve's own `tol` rather than truck's fixed one.
+    let mut uv0 = nearest::project_within(surface0, point, hint0, 10, tol)?;
+    let mut uv1 = nearest::project_within(surface1, point, hint1, 10, tol)?;
     if !finite_uv(uv0) || !finite_uv(uv1) {
         return None;
     }
-    // SolidCraft: a point within `TOLERANCE` of both surfaces is not yet within it of their
-    // intersection: where the surfaces meet at a small angle θ, it can lie about TOLERANCE / θ
+    // SolidCraft: `tol` is the distance the point is held to both surfaces, and the step to the
+    // next one, within: truck's `TOLERANCE` (1e-6 mm) for the shape as it is first made, or the
+    // share of it that belongs to a part's own size (see
+    // [`IntersectionCurve::evaluation_tolerance`]).
+    let tol2 = tol * tol;
+    let near = |a: Point3, b: Point3| a.distance2(b) <= tol2;
+    // SolidCraft: a point within `tol` of both surfaces is not yet within it of their
+    // intersection: where the surfaces meet at a small angle θ, it can lie about `tol` / θ
     // off the curve (1.5e-4 for a plane cutting a cylinder 1e-5 below its top). Such a point is
     // kept as the answer of last resort, and Newton's steps go on until the next one is shorter
-    // than `TOLERANCE`: the step estimates the distance to the intersection, the residual
-    // does not. Newton's convergence is quadratic there, so a few steps settle it; the cap only
+    // than `tol`: the step estimates the distance to the intersection, the residual does not.
+    // Newton's convergence is quadratic there, so a few steps settle it; the cap only
     // bounds the work where the surfaces' own searches are noisier than that.
     //
     // Where the surfaces are (nearly) tangent the Newton system is singular or so ill-conditioned
@@ -82,10 +160,10 @@ where
     for _ in 0..trials {
         #[cfg(all(test, debug_assertions))]
         log.push((point, uv0, uv1));
-        let Some(next0) = nearest::project(surface0, point, Some(uv0), 10) else {
+        let Some(next0) = nearest::project_within(surface0, point, Some(uv0), 10, tol) else {
             return settled;
         };
-        let Some(next1) = nearest::project(surface1, point, Some(uv1), 10) else {
+        let Some(next1) = nearest::project_within(surface1, point, Some(uv1), 10, tol) else {
             return settled;
         };
         if !finite_uv(next0) || !finite_uv(next1) {
@@ -98,10 +176,10 @@ where
         }
         let residual = (pt0 - point).magnitude().max((pt1 - point).magnitude());
         if let Some((prev, prev_uv0, prev_uv1, prev_residual, a, r)) = accepted {
-            if residual > TOLERANCE && residual > GROWTH * prev_residual {
+            if residual > tol && residual > GROWTH * prev_residual {
                 // The step made things worse: go back and take a shorter, damped one.
                 lambda = if lambda == 0.0 {
-                    1.0e-3 * (a.x.magnitude2() + a.y.magnitude2()).max(TOLERANCE2)
+                    1.0e-3 * (a.x.magnitude2() + a.y.magnitude2()).max(tol2)
                 } else {
                     lambda * 10.0
                 };
@@ -117,7 +195,7 @@ where
             }
         }
         (uv0, uv1) = (next0, next1);
-        let on_both = point.near(&pt0) && point.near(&pt1) && pt0.near(&pt1);
+        let on_both = near(point, pt0) && near(point, pt1) && near(pt0, pt1);
         if on_both {
             settled = Some((point, Point2::from(uv0), Point2::from(uv1)));
             refinements += 1;
@@ -145,7 +223,7 @@ where
             Some(delta) if finite_vector(delta) => delta,
             _ => {
                 if lambda == 0.0 {
-                    lambda = 1.0e-3 * (a.x.magnitude2() + a.y.magnitude2()).max(TOLERANCE2);
+                    lambda = 1.0e-3 * (a.x.magnitude2() + a.y.magnitude2()).max(tol2);
                 }
                 let Some(delta) = lm_step(a, r, lambda) else {
                     return settled;
@@ -159,7 +237,7 @@ where
                 delta
             }
         };
-        if on_both && (delta.magnitude2() <= TOLERANCE2 || refinements > REFINEMENTS) {
+        if on_both && (delta.magnitude2() <= tol2 || refinements > REFINEMENTS) {
             return settled;
         }
         point += delta;
@@ -223,6 +301,13 @@ impl<C, S> IntersectionCurve<C, S> {
     /// The tolerance for generating this intersection curve.
     #[inline(always)]
     pub fn tolerance(&self) -> f64 { self.tol }
+    /// SolidCraft: the distance (mm) this curve's points are projected onto its surfaces to
+    /// within, and Newton's steps between them measured against: [`evaluation_tolerance`] of the
+    /// tolerance it was made with. truck held every point of every curve to its fixed
+    /// `TOLERANCE` (1e-6 mm), fine for the 100 mm the intersection is made for but 1e-4 of a
+    /// part 0.01 mm across.
+    #[doc(hidden)]
+    pub fn evaluation_tolerance(&self) -> f64 { evaluation_tolerance(self.tol) }
     /// Creates intersection curve with unchecked bound. This method is only for developer of `truck`, deplicated for users.
     #[inline(always)]
     pub fn new_unchecked(surface0: Box<S>, surface1: Box<S>, leader: C, tol: f64) -> Self {
@@ -246,15 +331,19 @@ where
     /// - the uv coordinate on `self.surface1()`
     #[inline(always)]
     pub fn search_triple(&self, t: f64) -> Option<(Point3, Point2, Point2)> {
-        double_projection(
-            self.surface0(),
-            None,
-            self.surface1(),
-            None,
-            self.leader.subs(t),
-            self.leader.der(t),
-            100,
-        )
+        let tol = self.evaluation_tolerance();
+        projection_tolerances(tol).find_map(|tol| {
+            double_projection_within(
+                tol,
+                self.surface0(),
+                None,
+                self.surface1(),
+                None,
+                self.leader.subs(t),
+                self.leader.der(t),
+                100,
+            )
+        })
     }
 }
 
@@ -305,8 +394,11 @@ where
     // surface take seconds. A point the hinted projection misses is searched for as before.
     fn parameter_division(&self, range: (f64, f64), tol: f64) -> (Vec<f64>, Vec<Point3>) {
         // SolidCraft: a tolerance finer than truck's (or not a number) divides at truck's
-        // instead of panicking: the points are only found to within it anyway. truck asserted
-        // the tolerance, and a join whose caller asked for less failed on the panic (#4623).
+        // instead of panicking: truck asserted the tolerance, and a join whose caller asked for
+        // less failed on the panic (#4623). A small part's curve is projected to within its finer
+        // `evaluation_tolerance`, but that is only the projection's distance: the division floor
+        // stays truck's `TOLERANCE` (#4623's contract, held by
+        // `crates/sc-kernel/src/issue_1038_tests.rs`).
         let tol = if tol >= TOLERANCE { tol } else { TOLERANCE };
         let start = self.hinted_triple(range.0, None);
         let end = self.hinted_triple(range.1, None);
@@ -345,18 +437,25 @@ where
     // would not.
     fn hinted_triple(&self, t: f64, hint: Option<Triple>) -> Triple {
         let lead = self.leader.subs(t);
+        // SolidCraft: a hinted point is taken only where it lies within the tolerance the curve
+        // was generated with (which is the leader's own accuracy) of the leader's point.
         let near = self.tol.max(TOLERANCE);
         let hinted = hint.and_then(|(_, uv0, uv1)| {
-            double_projection(
-                self.surface0(),
-                Some((uv0.x, uv0.y)),
-                self.surface1(),
-                Some((uv1.x, uv1.y)),
-                lead,
-                self.leader.der(t),
-                100,
-            )
-            .filter(|(p, _, _)| p.distance(lead) <= near)
+            let tol = self.evaluation_tolerance();
+            projection_tolerances(tol)
+                .find_map(|tol| {
+                    double_projection_within(
+                        tol,
+                        self.surface0(),
+                        Some((uv0.x, uv0.y)),
+                        self.surface1(),
+                        Some((uv1.x, uv1.y)),
+                        lead,
+                        self.leader.der(t),
+                        100,
+                    )
+                })
+                .filter(|(p, _, _)| p.distance(lead) <= near)
         });
         match hinted.or_else(|| self.search_triple(t)) {
             Some(triple) => triple,

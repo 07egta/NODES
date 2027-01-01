@@ -303,12 +303,101 @@ pub fn measure_volume(b: &Body) -> Result<f64> {
 
 fn uncertified_mass(b: &Body, topology: bool) -> Result<(MassMeasure, Option<Mesh>)> {
     let size = b.size();
-    if let Some(local) = separated_mass_scale(b, size)
-        && let Ok(measured) = mass_at_size(b, topology, local, true)
-    {
-        return Ok(measured);
+    if let Some(measured) = small_mass(b, size) {
+        // Its topology counts take the body's own coarse mesh, made by `measure`.
+        return Ok((measured, None));
+    }
+    if let Some(local) = separated_mass_scale(b, size) {
+        if local < SMALL_MEASURE
+            && let Some(measured) = small_shells_mass(b)
+        {
+            return Ok((measured, None));
+        }
+        if let Ok(measured) = mass_at_size(b, topology, local, true) {
+            return Ok(measured);
+        }
     }
     mass_at_size(b, topology, size, false)
+}
+
+/// Bodies smaller than this (mm, the diagonal of their vertices' box) are measured as a copy
+/// at [`MEASURE_SIZE`]: see [`small_mass`].
+const SMALL_MEASURE: f64 = 1.0;
+/// The size (mm) a body smaller than [`SMALL_MEASURE`] is measured at, at least.
+const MEASURE_SIZE: f64 = 100.0;
+
+/// The mass properties of a body smaller than [`SMALL_MEASURE`], measured on a copy scaled up by
+/// a power of two to at least [`MEASURE_SIZE`] about its box's centre, and scaled back.
+///
+/// The meshes [`mass_at_size`] measures with are made at chord tolerances in proportion to the
+/// body's size, down to floors in millimetres (1e-3, 2e-4 and 1e-4 mm) that keep a millimetre
+/// part from meshing to nothing; and the meshing itself compares points with truck's fixed
+/// `TOLERANCE` (1e-6 mm). A part 0.4 mm across meshes at those floors, several times coarser
+/// for its size than the same part at 40 mm, so a boolean whose result was the same shape to
+/// 1e-9 at either size measured 5e-4 apart in volume, as did a plain cylinder. Its copy at 100
+/// mm or more meshes exactly as a part that size does. The scaling by a power of two is exact,
+/// so the volume, area and centre divide back without rounding. `None` for bodies of 1 mm and
+/// more (measured as they lie, as before), mesh bodies, and if the copy cannot be measured.
+fn small_mass(b: &Body, size: f64) -> Option<MassMeasure> {
+    use truck_modeling as mt;
+    if !(size.is_finite() && size > 0.0 && size < SMALL_MEASURE) || b.triangle_mesh().is_some() {
+        return None;
+    }
+    let k = (MEASURE_SIZE / size).log2().ceil().exp2();
+    let mut bounds = Aabb3::EMPTY;
+    for v in b.solid.vertex_iter() {
+        bounds.add(crate::body::from_p3(v.point()));
+    }
+    let c = bounds.center();
+    if !(k.is_finite() && c.is_finite()) {
+        return None;
+    }
+    let into = mt::Matrix4::from_scale(k) * mt::Matrix4::from_translation(mt::Vector3::new(-c.x, -c.y, -c.z));
+    let copy = b.placed(&into).ok()?.with_boundary_tol(b.boundary_tol.map(|t| t * k));
+    if copy.size() < SMALL_MEASURE {
+        return None;
+    }
+    let (m, _) = uncertified_mass(&copy, false).ok()?;
+    let back = |p: Vec3| p / k + c;
+    let measured = MassMeasure {
+        volume: m.volume / (k * k * k),
+        area: m.area / (k * k),
+        centroid: back(m.centroid),
+        bbox: Aabb3 { min: back(m.bbox.min), max: back(m.bbox.max) },
+    };
+    (measured.volume.is_finite() && measured.area.is_finite() && measured.centroid.is_finite()).then_some(measured)
+}
+
+/// The mass properties of a body of separated closed shells that are each smaller than
+/// [`SMALL_MEASURE`] (see [`separated_mass_scale`]): the sum of its shells, each measured alone by
+/// [`small_mass`], exactly as each would measure as a body of its own.
+///
+/// Measured together, such shells are meshed where they lie. Far from the origin every mesh
+/// point is evaluated at the coordinates' spacing there (1.5e-11 at 1e5 mm), about 1e-10 of a
+/// 0.1 mm shell, which puts each shell's volume off by as much; and the joined centre weighs
+/// each shell's centre by its volume, 1.7e5 mm from the middle for two boxes 0.6 mm across at
+/// ±1e5, so it moved 5.7e-7 from the exact centre of the boxes' own vertices. Each shell's copy
+/// about its own centre is the same points shifted and doubled exactly, and measures that
+/// centre to 1e-12. `None` if any shell cannot be measured that way.
+fn small_shells_mass(b: &Body) -> Option<MassMeasure> {
+    let (mut volume, mut area) = (MomentSum::default(), MomentSum::default());
+    let mut moment: [MomentSum; 3] = Default::default();
+    let mut bbox = Aabb3::EMPTY;
+    for shell in b.solid.boundaries() {
+        let solid = crate::body::Solid::try_new(vec![shell.clone()]).ok()?;
+        let part = Body::new_placed(solid, false, None, b.phased).ok()?.with_boundary_tol(b.boundary_tol);
+        let m = small_mass(&part, part.size())?;
+        volume.add(m.volume);
+        area.add(m.area);
+        for (sum, c) in moment.iter_mut().zip([m.centroid.x, m.centroid.y, m.centroid.z]) {
+            sum.add_product(c, m.volume);
+        }
+        bbox = bbox.union(&m.bbox);
+    }
+    let v = volume.total();
+    let centroid = Vec3::new(moment[0].total(), moment[1].total(), moment[2].total()) / v;
+    let measured = MassMeasure { volume: v, area: area.total(), centroid, bbox };
+    (v != 0.0 && v.is_finite() && measured.area.is_finite() && centroid.is_finite()).then_some(measured)
 }
 
 /// For a compact shell, the gap to another shell is not a feature size.
@@ -468,6 +557,27 @@ mod tests {
         let got = measure_mass(&ring).unwrap().volume;
         assert!((got - want).abs() < 1e-3 * want, "{got} against {want}");
         assert!(measure(&ring).unwrap().merged.faces > 0);
+    }
+
+    /// A part under a millimetre measures as the same part at full size, wherever it lies: the
+    /// mesh floors in millimetres once measured a torus 0.44 mm across 7e-4 short in volume.
+    #[test]
+    fn a_part_under_a_millimetre_measures_as_its_full_size_copy() {
+        let full = measure_mass(&torus(Vec3::ZERO, 16.0, 6.0).unwrap()).unwrap();
+        let at = Vec3::new(500.0, -30.0, 7.0);
+        for s in [1e-2, 1e-3] {
+            let small = torus(at, 16.0 * s, 6.0 * s).unwrap();
+            let m = measure_mass(&small).unwrap();
+            let (volume, area) = (m.volume / s.powi(3), m.area / s.powi(2));
+            assert!((volume / full.volume - 1.0).abs() < 1e-9, "scale {s:e}: volume {volume} against {}", full.volume);
+            assert!((area / full.area - 1.0).abs() < 1e-9, "scale {s:e}: area {area} against {}", full.area);
+            assert!(m.centroid.dist(at + full.centroid * s) < 1e-9 * s, "scale {s:e}: centre {:?} against {:?}", m.centroid, full.centroid);
+            assert!(m.bbox.min.dist(at - Vec3::new(22.0, 22.0, 6.0) * s) < 0.1 * s, "scale {s:e}: box {:?}", m.bbox);
+            // The full measure takes the same numbers, and counts the part's own topology.
+            let whole = measure(&small).unwrap();
+            assert_eq!((whole.volume.to_bits(), whole.area.to_bits()), (m.volume.to_bits(), m.area.to_bits()));
+            assert!(whole.merged.faces > 0);
+        }
     }
 
     /// A 10 mm cube at `at`, each side in n × n squares of two triangles, one face per side;
