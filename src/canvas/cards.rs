@@ -158,7 +158,7 @@ pub(super) fn toggle(
         p.rect_stroke(
             rect,
             rect.height() / 2.,
-            Stroke::new(1., theme::focus_ring()),
+            Stroke::new(1.0_f32, theme::focus_ring()),
             egui::StrokeKind::Inside,
         );
     }

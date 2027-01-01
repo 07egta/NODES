@@ -266,13 +266,6 @@ pub fn card_border() -> Color32 {
         _ => pick3(c(124, 143, 128), c(121, 136, 138), MELT_BORDER),
     }
 }
-pub fn wire_idle() -> Color32 {
-    match mode() {
-        Mode::Oled => c(145, 145, 153),
-        Mode::HighContrast => c(220, 220, 220),
-        _ => pick3(c(156, 180, 169), c(108, 136, 126), c(104, 104, 110)),
-    }
-}
 pub fn warning() -> Color32 {
     pick(c(145, 79, 0), c(255, 196, 96))
 }

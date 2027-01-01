@@ -42,7 +42,7 @@ pub(super) enum Icon {
 
 fn glyph(ui: &Ui, area: Rect, icon: Icon, color: Color32) {
     let p = ui.painter();
-    let stroke = Stroke::new(1.5, color);
+    let stroke = Stroke::new(1.5_f32, color);
     let at = |x, y| area.center() + vec2(x, y);
     let line = |x, y, a, b| {
         p.line_segment([at(x, y), at(a, b)], stroke);
@@ -105,7 +105,7 @@ pub(super) fn icon(ui: &mut Ui, image: Icon, active: bool, tip: &str) -> egui::R
         ui.painter().rect_stroke(
             r.rect,
             4,
-            Stroke::new(1.5, theme::focus_ring()),
+            Stroke::new(1.5_f32, theme::focus_ring()),
             StrokeKind::Inside,
         );
     }
@@ -211,7 +211,7 @@ impl NodesApp {
                             [w, CONTROL],
                             Button::new("")
                                 .fill(theme::canvas_bg())
-                                .stroke(Stroke::new(1., theme::card_border())),
+                                .stroke(Stroke::new(1.0_f32, theme::card_border())),
                         );
                         glyph(
                             ui,

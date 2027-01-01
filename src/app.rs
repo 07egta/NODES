@@ -852,6 +852,7 @@ impl NodesApp {
         };
         let mut app = Self {
             studio: Default::default(),
+            solidcraft: Default::default(),
             edits: EditTracker::new(&project),
             saved_document: Some(project.clone()),
             project,
