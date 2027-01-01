@@ -1210,6 +1210,9 @@ fn passes_null(kind: NodeKind) -> bool {
 /// What a division, in this node or inside this cluster, left out. The other items are still
 /// valid and stay in their places. Items that arrived empty were reported where they arose.
 fn missing_items(graph: &Graph, node: &Node, outputs: &Outputs, tree: &Tree) -> Option<String> {
+    if node.kind == NodeKind::GoalSolver {
+        return crate::physics_nodes::solver_warning(tree);
+    }
     let divides = node.kind == NodeKind::Divide || crate::cluster::divides(&graph.clusters, node);
     if !divides || node.baked.is_some() {
         return None;

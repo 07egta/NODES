@@ -30,10 +30,13 @@ pub const KINDS: &[K] = &[
 ];
 
 pub fn is_kind(kind: K) -> bool {
-    KINDS.contains(&kind)
+    KINDS.contains(&kind) || goals::is_goal(kind)
 }
 /// Physics nodes take whole lists: meshes, anchor points and an optional collider.
 pub fn is_list_kind(kind: K) -> bool {
+    if goals::is_goal(kind) {
+        return true;
+    }
     matches!(
         kind,
         K::PhysSpringRelax
@@ -54,6 +57,7 @@ pub fn is_item_kind(kind: K) -> bool {
 /// Whether input `index` of a physics node is a list (not a first-item setting).
 pub fn input_is_list(kind: K, index: usize) -> bool {
     match kind {
+        k if goals::is_goal(k) => index == 0 || k == K::GoalCombine,
         K::PhysSpringRelax | K::PhysHang | K::PhysSoapFilm | K::PhysXpbdCloth => index <= 1,
         K::PhysDrape => index <= 2,
         K::NetRelax | K::NetForces => matches!(index, 0 | 1 | 3 | 4),
@@ -81,8 +85,12 @@ macro_rules! spec {
     }};
 }
 
+mod goals;
+pub(crate) use goals::warning as solver_warning;
+
 pub fn spec(kind: K) -> &'static NodeSpec {
     match kind {
+        k if goals::is_goal(k) => goals::spec(k),
         K::PhysSpringRelax => spec!(
             "物理",
             "ばね緩和",
@@ -724,6 +732,7 @@ pub fn run_list(
 ) -> Result<Vec<Value>, String> {
     cancelled(stop)?;
     match kind {
+        k if goals::is_goal(k) => return goals::run(k, lists, stop),
         K::NetRelax | K::NetForces | K::NetForceDensity => return run_net(kind, lists, stop),
         K::PanelPlanarize => return planarize(lists, stop),
         K::MeshShrinkWrap => return shrink_wrap(lists, stop),
