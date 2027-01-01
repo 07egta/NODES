@@ -149,7 +149,8 @@ pub fn key_extra(graph: &Graph, node: &Node) -> String {
         | NodeKind::SplitTree
         | NodeKind::SubdCageEdit
         | NodeKind::TextPanel
-        | NodeKind::ExactSketch => node.script.clone(),
+        | NodeKind::ExactSketch
+        | NodeKind::SolidcraftCommand => node.script.clone(),
         kind if crate::optimization_nodes::default_expression(kind).is_some() => {
             node.script.clone()
         }
@@ -745,6 +746,24 @@ fn run_def(
         .ok_or_else(|| "まとめノードの出力ノードが見つかりません。".to_owned())?
 }
 
+/// Whether a cluster node contains a division, at any depth.
+pub(crate) fn divides(defs: &[ClusterDef], node: &Node) -> bool {
+    let mut waiting: Vec<u64> = node.cluster.into_iter().collect();
+    let mut seen = std::collections::BTreeSet::new();
+    while let Some(id) = waiting.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        for inner in find(defs, id).iter().flat_map(|def| &def.graph.nodes) {
+            if inner.kind == NodeKind::Divide {
+                return true;
+            }
+            waiting.extend(inner.cluster);
+        }
+    }
+    false
+}
+
 type LocalResults = crate::engine::Outputs;
 
 fn run_def_all(
@@ -919,7 +938,10 @@ fn live_port_label(def: &ClusterDef, port: &ClusterPort) -> Option<String> {
 }
 /// The Script node's shape input `g` may stay unconnected.
 pub fn input_is_optional(node: &Node, spec: &InputSpec) -> bool {
-    node.kind == NodeKind::Script && spec.key == "g"
+    matches!(
+        (node.kind, spec.key),
+        (NodeKind::Script, "g") | (NodeKind::SolidcraftCommand, "breps")
+    )
 }
 /// True when an unconnected input cannot use a slider value (a shape must be connected).
 pub fn input_needs_link(graph: &Graph, node: &Node, index: usize, spec: &InputSpec) -> bool {

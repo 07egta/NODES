@@ -47,6 +47,8 @@ pub struct Evaluation {
     /// Only visited nodes have timings. Interrupted nodes have partial timings
     /// without cached outputs; disabled nodes have non-cached bookkeeping time.
     pub node_timings: BTreeMap<NodeId, NodeTiming>,
+    /// Nodes that produced a result in which some items could not be computed (Null).
+    pub warnings: BTreeMap<NodeId, String>,
     pub computed: usize,
     pub cached: usize,
     pub elapsed_ms: f64,
@@ -863,7 +865,7 @@ impl Evaluator {
             // Phase 3 (sequential, in level order): revisions, weight budget, cache, outputs.
             for mut slot in slots {
                 let phase3 = Instant::now();
-                let id = slot.id;
+                let (id, node) = (slot.id, slot.node);
                 let base = slot.prep + slot.compute;
                 let previous_hold = self.dam_holds.get(&id).map_or(0, |tree| tree.weight());
                 if slot.dam_release
@@ -951,11 +953,10 @@ impl Evaluator {
                         .saturating_add(weight);
                     staged_dams.insert(id, Arc::new(tree.clone()));
                 }
-                if (*result)
-                    .as_ref()
-                    .err()
-                    .is_some_and(|e| e.contains(crate::optimization_nodes::TIMEOUT_ERROR))
-                {
+                if (*result).as_ref().err().is_some_and(|e| {
+                    e.contains(crate::optimization_nodes::TIMEOUT_ERROR)
+                        || crate::solidcraft_link::is_passing(e)
+                }) {
                     // Wall-clock failures are not deterministic for identical inputs.
                     self.remove_cached(id);
                 } else if !is_cached {
@@ -966,6 +967,11 @@ impl Evaluator {
                     }
                 }
                 revisions.insert(id, revision);
+                if let Ok(tree) = &*result
+                    && let Some(warning) = missing_items(graph, node, &out.outputs, tree)
+                {
+                    out.warnings.insert(id, warning);
+                }
                 out.outputs.insert_shared(id, result);
                 out.node_timings
                     .insert(id, NodeTiming::spent(base + phase3.elapsed(), is_cached));
@@ -1091,6 +1097,14 @@ pub(crate) fn node_inputs<'a>(
                 continue;
             }
         }
+        // Without a B-rep, SolidCraft commands start from an empty design.
+        if node.kind == NodeKind::SolidcraftCommand
+            && index == 0
+            && !node.inputs.contains_key(spec.key)
+        {
+            inputs.push(Cow::Owned(Tree::default()));
+            continue;
+        }
         let tree = if let Some(source) = node.inputs.get(spec.key) {
             match outputs.get(source) {
                 Some(Ok(t)) => Cow::Borrowed(t),
@@ -1133,6 +1147,9 @@ pub(crate) fn node_inputs<'a>(
             let mut tree = tree.into_owned();
             for value in tree.branches.values_mut().flatten() {
                 cancelled(cancel)?;
+                if matches!(value, Value::Null) && passes_null(node.kind) {
+                    continue;
+                }
                 *value = Value::Number(if value.number()? == 0. { 1. } else { 0. });
             }
             Cow::Owned(tree)
@@ -1142,6 +1159,9 @@ pub(crate) fn node_inputs<'a>(
         for (path, values) in &tree.branches {
             for (index, value) in values.iter().enumerate() {
                 cancelled(cancel)?;
+                if matches!(value, Value::Null) && passes_null(node.kind) {
+                    continue;
+                }
                 let site = || format!("{}[{}]", dt::path_text(path), index);
                 if !spec.kind.accepts(value.kind()) {
                     return Err(format!(
@@ -1176,6 +1196,53 @@ pub(crate) fn node_inputs<'a>(
         inputs.push(tree);
     }
     Ok(inputs)
+}
+
+/// Arithmetic keeps a Null item in place, so one missing value does not stop the others.
+fn passes_null(kind: NodeKind) -> bool {
+    matches!(
+        kind,
+        NodeKind::Add | NodeKind::Subtract | NodeKind::Multiply | NodeKind::Divide
+    )
+}
+
+/// What a division, in this node or inside this cluster, left out. The other items are still
+/// valid and stay in their places. Items that arrived empty were reported where they arose.
+fn missing_items(graph: &Graph, node: &Node, outputs: &Outputs, tree: &Tree) -> Option<String> {
+    let divides = node.kind == NodeKind::Divide || crate::cluster::divides(&graph.clusters, node);
+    if !divides || node.baked.is_some() {
+        return None;
+    }
+    let holds =
+        |tree: &Tree, test: &dyn Fn(&Value) -> bool| tree.branches.values().flatten().any(test);
+    let given = |key: Option<&str>, test: &dyn Fn(&Value) -> bool| {
+        node.inputs
+            .iter()
+            .filter(|(port, _)| key.is_none_or(|key| port.as_str() == key))
+            .any(|(_, source)| matches!(outputs.get(source), Some(Ok(tree)) if holds(tree, test)))
+    };
+    if given(None, &|value| matches!(value, Value::Null)) {
+        // These cannot be told from the new ones by looking at the result.
+        let zero = given(
+            Some("b"),
+            &|value| matches!(value, Value::Number(n) if *n == 0.),
+        );
+        return (node.kind == NodeKind::Divide && zero)
+            .then(|| "割る数に 0 があり、その結果を空（Null）にしました。".into());
+    }
+    let mut missing = tree.branches.iter().flat_map(|(path, values)| {
+        values
+            .iter()
+            .enumerate()
+            .filter(|(_, value)| matches!(value, Value::Null))
+            .map(move |(index, _)| (path, index))
+    });
+    let (path, index) = missing.next()?;
+    Some(format!(
+        "{} 個の値を計算できず、空（Null）にしました。割る数が 0 です。最初の位置: {}[{index}]",
+        missing.count() + 1,
+        dt::path_text(path)
+    ))
 }
 
 pub(crate) fn evaluate_node(
@@ -1255,6 +1322,18 @@ pub(crate) fn evaluate_node(
     }
     if node.kind == NodeKind::ExactStepImport {
         return checked_tree(crate::nurbs_nodes::read_step(&node.script, cancel)?, cancel);
+    }
+    if node.kind == NodeKind::SolidcraftCommand {
+        let inputs: Vec<_> = inputs.into_iter().map(Cow::into_owned).collect();
+        return checked_tree(
+            crate::solidcraft_link::run_commands(
+                &node.script,
+                node.inputs.contains_key("breps"),
+                &inputs,
+                cancel,
+            )?,
+            cancel,
+        );
     }
     if node.kind == NodeKind::Exact3dmImport {
         return checked_tree(
@@ -1391,6 +1470,7 @@ pub(crate) fn evaluate_node(
     let mut result: Vec<(dt::Path, Vec<Value>)> = Vec::new();
     let mut total_items = 0usize;
     let mut total_weight = 0usize;
+    let mut divided_by_zero = false;
     for dt::BranchMatch { path, lists } in matched {
         cancelled(cancel)?;
         total_weight = total_weight.saturating_add(path.len() + 1);
@@ -1517,6 +1597,18 @@ pub(crate) fn evaluate_node(
                     let mut processed = 0usize;
                     while matches.next_into(&mut args) {
                         cancelled(cancel)?;
+                        if passes_null(node.kind) {
+                            let missing = args.iter().any(|value| matches!(value, Value::Null));
+                            let by_zero = !missing
+                                && node.kind == NodeKind::Divide
+                                && num(&args, 1)? == 0.;
+                            if missing || by_zero {
+                                divided_by_zero |= by_zero;
+                                total_weight = total_weight.saturating_add(Value::Null.weight());
+                                values.push(Value::Null);
+                                continue;
+                            }
+                        }
                         // Exact B-rep operations cost milliseconds per item; a huge list
                         // (for example a pattern with thousands of curves) would run for minutes.
                         processed += 1;
@@ -1577,6 +1669,16 @@ pub(crate) fn evaluate_node(
         .map_err(|e| format!("枝 {}: {e}", dt::path_text(&path)))?;
         result.push((path, values));
     }
+    // With no usable value left, a division by zero stops the graph as it always has.
+    if divided_by_zero
+        && let Some((path, _)) = result.iter().find(|(_, values)| !values.is_empty())
+        && result
+            .iter()
+            .flat_map(|(_, values)| values)
+            .all(|value| matches!(value, Value::Null))
+    {
+        return Err(format!("枝 {}: {DIVISION_BY_ZERO}", dt::path_text(path)));
+    }
     checked_tree(
         Tree {
             branches: result.into_iter().collect(),
@@ -1584,6 +1686,7 @@ pub(crate) fn evaluate_node(
         cancel,
     )
 }
+const DIVISION_BY_ZERO: &str = "ゼロでは割れません。B を 0 以外にしてください。";
 pub(crate) fn checked_tree(tree: Tree, cancel: &dyn Fn() -> bool) -> Result<Tree, String> {
     if tree.branches.len() > MAX_ITEMS || tree.branches.keys().any(|p| p.len() > 32) {
         return Err(
@@ -1864,7 +1967,7 @@ pub(crate) fn run(
             let x = num(a, 0)?;
             let y = num(a, 1)?;
             if kind == Divide && y == 0. {
-                return Err("ゼロでは割れません。B を 0 以外にしてください。".into());
+                return Err(DIVISION_BY_ZERO.into());
             }
             let v = match kind {
                 Add => x + y,

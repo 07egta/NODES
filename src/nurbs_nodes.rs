@@ -42,6 +42,7 @@ pub const KINDS: &[K] = &[
     K::ExactVolume,
     K::ExactStepExport,
     K::ExactStepImport,
+    K::SolidcraftCommand,
     K::SubdBoxCage,
     K::SubdCylinderCage,
     K::SubdSubdivide,
@@ -405,6 +406,19 @@ pub fn spec(kind: K) -> &'static NodeSpec {
             "step stp iges igs import 読み込み cad",
             Brep,
             []
+        ),
+        K::SolidcraftCommand => spec!(
+            "SolidCraft コマンド",
+            "B-rep に SolidCraft の造形コマンド（フィレット・シェル・歯車・板金など）を実行します。$0 は 1 つ目の立体、$edges0 はその全稜線、$a〜$d は数値入力です。パソコンの SolidCraft を使い、開いている設計には触れません。",
+            "solidcraft command cad mcp コマンド 連携 fillet shell gear",
+            Brep,
+            [
+                g("breps", "B-rep（リスト）", D::Brep),
+                n("a", "数値 a", 1., -1e6, 1e6, 0.5),
+                n("b", "数値 b", 1., -1e6, 1e6, 0.5),
+                n("c", "数値 c", 1., -1e6, 1e6, 0.5),
+                n("d", "数値 d", 1., -1e6, 1e6, 0.5)
+            ]
         ),
         K::Exact3dmImport => spec!(
             "3DM B-rep 読み込み",

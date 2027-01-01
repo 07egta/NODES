@@ -143,6 +143,7 @@ pub fn for_input(kind: NodeKind, index: usize) -> Option<InputAccess> {
         SubdCageEdit => Tree,
         ExactSketch => FirstItem,
         ExactStepExport => Tree,
+        SolidcraftCommand if index == 0 => Tree,
         PowerDiagram2d if index <= 1 => List,
         CurveWeightedNurbs if index <= 2 => List,
         CurveShatter | CurveTweenThrough if index <= 1 => List,

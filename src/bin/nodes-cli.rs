@@ -61,6 +61,9 @@ Usage:
   nodes-cli cad-apply PROJECT.morph REQUEST.json|REQUEST.cadcmd OUTPUT.morph
   nodes-cli export-stl PROJECT.morph OUTPUT.stl
   nodes-cli manufacturing-check PROJECT.morph
+  nodes-cli solidcraft-check
+  nodes-cli solidcraft-send PROJECT.morph DESIGN.sc|app [--force]
+  nodes-cli solidcraft-receive DESIGN.sc|app OUTPUT.step
   nodes-cli vector-add REQUEST.json <cpu|gpu>
   nodes-cli recognize-scan INPUT.xyz TOLERANCE
   nodes-cli site-analysis REQUEST.json OUTPUT.obj|OUTPUT.stl
@@ -102,6 +105,9 @@ cad-preview is read-only; cad-apply requires a different explicit .morph output.
 export-stl and manufacturing-check require explicit, enabled, nonempty mesh Output nodes.
 manufacturing-check returns read-only JSON and text, using the default 180 mm bed profile.
 It does not certify printability or modify the project.
+solidcraft-send evaluates Output nodes and adds or updates them in a SolidCraft design; app means
+the design open in SolidCraft. A changed body or face structure is refused without --force,
+because later fillets could move to other faces. solidcraft-check reports whether the installed version fits.
 Scripts, expressions, imports, clusters and external plugins are unavailable for Graph API evaluation.
 GHX inspection writes an inert report; conversion evaluates the supported scalar subset.
 GHX migration reports retain unsupported objects and unverified replacement candidates.
@@ -424,6 +430,9 @@ fn evaluation_summary(project: &Project, evaluation: &Evaluation) -> Json {
             });
             if let Some(Ok(tree)) = evaluation.outputs.get(&node.id) {
                 result["data"] = tree_summary(tree);
+            }
+            if let Some(warning) = evaluation.warnings.get(&node.id) {
+                result["warning"] = json!(warning);
             }
             result
         })
@@ -802,12 +811,100 @@ fn collaboration_command(command: &str, arguments: &[OsString]) -> Result<Json, 
     Ok(json!({"review": prepared.review, "saved": true}))
 }
 
+fn solidcraft_command(
+    command: &str,
+    arguments: &[OsString],
+    budget: Option<Duration>,
+    force: bool,
+) -> Result<Json, CliError> {
+    use nodes::solidcraft_link::{self as link, Target};
+    let failed = |message| problem("solidcraft_failed", message);
+    let installation = link::find(&|| false).map_err(failed)?;
+    let target = |argument: &OsString| {
+        if argument == "app" {
+            return Ok(Target::App);
+        }
+        let path = Path::new(argument);
+        if path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("sc"))
+        {
+            Ok(Target::File(path.to_owned()))
+        } else {
+            Err(problem("usage", "Expected a .sc file or app."))
+        }
+    };
+    match command {
+        "solidcraft-check" => {
+            let missing = link::check(&installation).map_err(failed)?;
+            Ok(json!({
+                "cli": installation.cli.to_string_lossy(), "version": installation.version,
+                "compatible": missing.is_empty(), "missing": missing
+            }))
+        }
+        "solidcraft-send" => {
+            let source = Path::new(&arguments[0]);
+            let target = target(&arguments[1])?;
+            let project = load_project(source)?;
+            let evaluation = checked_evaluate(&project, budget)?;
+            let trees: Vec<_> = project
+                .graph
+                .nodes
+                .iter()
+                .filter(|node| node.kind == NodeKind::Output && !node.off)
+                .filter_map(|node| evaluation.outputs.get(&node.id)?.as_ref().ok().cloned())
+                .collect();
+            let report = link::send(
+                &installation,
+                &link::Shapes::from_trees(&trees),
+                &project.name,
+                &link::link_folder(source),
+                &target,
+                if force {
+                    link::Care::Force
+                } else {
+                    link::Care::Ask
+                },
+                &|| false,
+            )
+            .map_err(|error| match error {
+                link::SendError::Doubt(message) => problem(
+                    "solidcraft_shape_changed",
+                    format!("{message} 確認のうえ送るときは --force を付けてください。"),
+                ),
+                link::SendError::Failed(message) => failed(message),
+            })?;
+            Ok(json!({
+                "version": report.version, "solids": report.solids, "meshes": report.meshes,
+                "curves": report.curves, "skipped": report.skipped, "updated": report.updated,
+                "warnings": report.warnings
+            }))
+        }
+        _ => {
+            let destination = Path::new(&arguments[1]);
+            link::receive(&installation, &target(&arguments[0])?, destination, &|| {
+                false
+            })
+            .map_err(failed)?;
+            Ok(json!({"destination": destination.to_string_lossy()}))
+        }
+    }
+}
+
 fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
     if command == "files" {
         return ai_files::run(arguments);
     }
+    // The flag may stand before or after `--timeout-ms`.
+    let mut arguments = arguments.to_vec();
+    let given = arguments.len();
+    if command == "solidcraft-send" {
+        arguments.retain(|argument| argument != "--force");
+    }
+    let force = arguments.len() < given;
+    let arguments = arguments.as_slice();
     let expected = match command {
-        "catalog" | "capabilities" | "version" | "--version" => 0,
+        "solidcraft-check" | "catalog" | "capabilities" | "version" | "--version" => 0,
         "validate"
         | "evaluate"
         | "diagnose"
@@ -822,6 +919,7 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
         "table-convert" | "table-import" | "table-import-skip-text" | "tree-import" => 2,
         "apply" | "pack-part" | "capability-apply" | "port-edit" | "cad" | "cad-apply"
         | "collab-review" => 3,
+        "solidcraft-send" | "solidcraft-receive" => 2,
         "table-export" | "tree-export" => 3,
         "collab-merge" => 5,
         _ => return Err(problem("usage", "Unknown command. Run nodes-cli --help.")),
@@ -833,6 +931,7 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
             | "build"
             | "apply"
             | "export-stl"
+            | "solidcraft-send"
             | "convert-ghx"
             | "capability-apply"
             | "cad"
@@ -883,6 +982,9 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
         | "tree-export" => table_command(command, arguments),
         "catalog" => Ok(json!({"catalog": graph_api::catalog()})),
         "capabilities" => Ok(json!({"catalog": capabilities::catalog()})),
+        "solidcraft-check" | "solidcraft-send" | "solidcraft-receive" => {
+            solidcraft_command(command, arguments, budget, force)
+        }
         "port-inspect" => ports::inspect(Path::new(&arguments[0])),
         "port-evaluate" => ports::evaluate(Path::new(&arguments[0]), budget),
         "port-migrate" => ports::migrate(Path::new(&arguments[0]), Path::new(&arguments[1])),

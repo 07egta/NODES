@@ -63,6 +63,7 @@ mod panel_layout_tests;
 mod project_open_error;
 mod project_properties;
 mod release_info;
+mod solidcraft_ui;
 mod toast;
 mod undo_redo_display;
 mod unsaved_presentation;
@@ -660,6 +661,7 @@ pub struct NodesApp {
     manual_open: bool,
     /// Advanced: G-code (vase mode) from the その他の書き出し menu.
     gcode: GcodeDialog,
+    solidcraft: solidcraft_ui::SolidcraftUi,
     /// The Gコード書き出し node whose file the picker is choosing.
     gcode_node: Option<NodeId>,
     cage_edit: crate::cage_edit::CageEdit,
@@ -912,6 +914,7 @@ impl NodesApp {
             help_open: false,
             manual_open: false,
             gcode: GcodeDialog::default(),
+            solidcraft: solidcraft_ui::SolidcraftUi::default(),
             gcode_node: None,
             cage_edit: Default::default(),
             cad_commands: Default::default(),
@@ -1518,6 +1521,7 @@ impl NodesApp {
         self.part_target = None;
         self.import_target = None;
         self.gcode.project_changed();
+        self.solidcraft.project_changed();
         self.project = project;
         self.layers = layers::Layers::default();
         self.timeline = Timeline::default();
@@ -2971,6 +2975,10 @@ impl NodesApp {
                                     self.start_directory(),
                                     export_3dm_file_name(&self.project.name),
                                 ));
+                                ui.close();
+                            }
+                            if ui.button("SolidCraft 連携…").clicked() {
+                                self.solidcraft.open();
                                 ui.close();
                             }
                             if ui.button("G-code（花瓶モード・未検証）").clicked() {
@@ -4663,7 +4671,7 @@ impl NodesApp {
                 ));
             }
         }
-        if nodes::gcode_nodes::uses_script(node.kind) {
+        if node.kind == NodeKind::SolidcraftCommand || nodes::gcode_nodes::uses_script(node.kind) {
             crate::gcode_ui::script_editor(ui, &mut self.project.graph, id);
         }
         if node.kind == NodeKind::TextPanel {
@@ -5936,6 +5944,7 @@ impl NodesApp {
             ExportStl => self.stl_export.open_dialog(),
             ExportStep => self.open_step_export_from_selection(),
             Export3dm => self.open_3dm_export(),
+            Solidcraft => self.solidcraft.open(),
             Templates => self.template_open = true,
             Undo => self.undo(ctx),
             Redo => self.redo(ctx),
@@ -6552,6 +6561,7 @@ impl eframe::App for NodesApp {
         let _ui_sample = crate::ui_profile::begin(ctx);
         self.compute_tick(ctx);
         self.finish_pending_3dm_export();
+        self.solidcraft_tick(ctx);
         self.cage_edit
             .begin_viewport_frame(ctx.input(|i| i.pointer.primary_down()));
         self.suppress_history = false;
@@ -6729,6 +6739,7 @@ impl eframe::App for NodesApp {
             None => {}
         }
         self.gcode_dialog(ctx);
+        self.solidcraft_window(ctx);
         self.stl_export_dialog(ctx);
         match about::show(ctx, &mut self.about_open) {
             Some(about::Action::Examples) => self.template_open = true,

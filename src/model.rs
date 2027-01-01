@@ -533,6 +533,7 @@ pub enum NodeKind {
     ExactVolume,
     ExactStepExport,
     ExactStepImport,
+    SolidcraftCommand,
     SubdBoxCage,
     SubdCylinderCage,
     SubdSubdivide,
@@ -947,6 +948,11 @@ pub enum NodeKind {
     ImplicitBlend,
     // Independent XPBD form finding; append for stable saved identifiers.
     PhysXpbdCloth,
+    NetRelax,
+    NetForces,
+    NetForceDensity,
+    PanelPlanarize,
+    MeshShrinkWrap,
     // Reworked from closed PRs #50 / #7 / #9 (`gh_extra`), appended.
     PointBarycentric,
     PointToPolar,
@@ -1669,6 +1675,7 @@ impl NodeKind {
             Self::ExactVolume,
             Self::ExactStepExport,
             Self::ExactStepImport,
+            Self::SolidcraftCommand,
             Self::SubdBoxCage,
             Self::SubdCylinderCage,
             Self::SubdSubdivide,
@@ -2060,6 +2067,11 @@ impl NodeKind {
             Self::TpmsLattice,
             Self::ImplicitBlend,
             Self::PhysXpbdCloth,
+            Self::NetRelax,
+            Self::NetForces,
+            Self::NetForceDensity,
+            Self::PanelPlanarize,
+            Self::MeshShrinkWrap,
             Self::PointBarycentric,
             Self::PointToPolar,
             Self::PointsToNumbers,
@@ -3192,6 +3204,8 @@ impl Graph {
                 crate::implicit::DEFAULT_FORMULA.into()
             } else if let Some(default) = crate::optimization_nodes::default_expression(kind) {
                 default.into()
+            } else if kind == NodeKind::SolidcraftCommand {
+                crate::solidcraft_link::DEFAULT_COMMANDS.into()
             } else if kind == NodeKind::PathMapper {
                 "{A;B}->{B;A}".into()
             } else if kind == NodeKind::SplitTree {

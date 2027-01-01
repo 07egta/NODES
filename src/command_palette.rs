@@ -35,6 +35,7 @@ pub enum CommandAction {
     ExportStl,
     ExportStep,
     Export3dm,
+    Solidcraft,
     Templates,
     Undo,
     Redo,
@@ -177,6 +178,13 @@ pub fn commands(context: &AppCommandContext) -> Vec<Command> {
             "export 3dm rhino 書き出し かきだし",
             None,
             CommandAction::Export3dm,
+        ),
+        command(
+            "solidcraft.link",
+            "SolidCraft 連携",
+            "solidcraft cad send import link 連携 送る 取り込む れんけい",
+            None,
+            CommandAction::Solidcraft,
         ),
         command(
             "templates.open",

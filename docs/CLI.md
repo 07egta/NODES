@@ -22,6 +22,7 @@ Windows では `target/release/nodes-cli.exe`、Linux/macOS では `target/relea
 | `nodes-cli build REQUEST.json OUTPUT.morph` | API v1 の編集要求から新しいグラフを作り、全ノードの評価成功後に保存する |
 | `nodes-cli apply PROJECT.morph REQUEST.json OUTPUT.morph` | 既存作品に編集要求を適用し、評価成功後に保存する |
 | `nodes-cli export-stl PROJECT.morph OUTPUT.stl` | 明示的な Output ノードのメッシュを、ミリメートル単位のバイナリ STL として保存する |
+| `nodes-cli solidcraft-check` / `solidcraft-send` / `solidcraft-receive` | SolidCraft との互換確認・送信・取り込み。[SolidCraft 連携](SOLIDCRAFT_LINK.md) を参照 |
 | `nodes-cli inspect-ghx INPUT.ghx REPORT.json` | GHX の構造・接続・未対応ノード・元の XML を実行せずにレポートへ保存する |
 | `nodes-cli convert-ghx INPUT.ghx OUTPUT.morph` | 対応範囲のみを変換し、制限付き評価が成功した後に保存する |
 

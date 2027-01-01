@@ -112,6 +112,18 @@ GH との実測比較ではない。
 [tests/vector_xyz_ports.rs L22](https://github.com/07egta/NODES/blob/ce63f51c848f4d91eea199396165a292f2e11f2d/tests/vector_xyz_ports.rs#L22)、[tests/dispatch_named_ports.rs L27](https://github.com/07egta/NODES/blob/ce63f51c848f4d91eea199396165a292f2e11f2d/tests/dispatch_named_ports.rs#L27)、
 [tests/split_tree_graph.rs L11](https://github.com/07egta/NODES/blob/ce63f51c848f4d91eea199396165a292f2e11f2d/tests/split_tree_graph.rs#L11)。
 
+### Kangaroo などのプラグインに当たるノード
+
+| やりたいこと | NODES のノード | 注意 |
+| --- | --- | --- |
+| ケーブル網の形状探索 | **ケーブル網の形状探索**、**ケーブル網の軸力** | 線ごとに剛性と自然長を変えられる。釣り合わないときはエラーになる |
+| 力密度法 | **力密度法** | 反復なしで解く |
+| パネルを平らにする | **パネルの平面化** | 角を共有したまま動かす。許すずれに届かないときはエラーになる |
+| 穴のあるメッシュを包む | **シュリンクラップ** | 解像度より細かい形は丸まる |
+| CAD のフィレット・歯車・板金など | **SolidCraft コマンド** | SolidCraft が必要（[SOLIDCRAFT_LINK.md](SOLIDCRAFT_LINK.md)） |
+
+Kangaroo の自由なゴールの組み合わせや、曲げ・衝突を含む計算の代わりにはならない。
+
 ## 5. ファイルの移植はグラフと形状を分ける
 
 | 入出力 | 判定 | 使い方・制約 |

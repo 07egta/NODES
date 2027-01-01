@@ -2693,8 +2693,12 @@ impl GraphCanvas {
             let graph_error = !stale && report.is_some_and(|r| r.graph_error.is_some());
             let error = evaluation
                 .filter(|e| !stale && !n.off && !e.cancelled && !graph_error)
-                .and_then(|e| e.outputs.get(&n.id))
-                .and_then(|r| r.as_ref().err());
+                .and_then(|e| match e.outputs.get(&n.id) {
+                    Some(Err(message)) => Some(message),
+                    // Usable, but some items are missing: mark the card like a failure.
+                    Some(Ok(_)) => e.warnings.get(&n.id),
+                    None => None,
+                });
             let failure = error
                 .and(report)
                 .and_then(|r| diagnostic_badge::failure(r, n.id));
@@ -2719,8 +2723,13 @@ impl GraphCanvas {
             let status = activity.node_status(status_report, stale, n.id, n.off);
             let root_count = failure.map_or(0, |entry| entry.upstream_root_count);
             // Pass the graph at hover time rather than borrowing it across drag edits.
+            let warned = evaluation.is_some_and(|e| e.warnings.contains_key(&n.id));
             let show_failure = |ui: &mut egui::Ui, graph: &Graph| {
-                if let (Some(report), Some(entry)) = (report, failure) {
+                if let (true, Some(message)) = (warned, error) {
+                    ui.set_max_width(360.);
+                    ui.label("注意 · 一部の値がありません");
+                    ui.add(egui::Label::new(message).wrap());
+                } else if let (Some(report), Some(entry)) = (report, failure) {
                     diagnostic_badge::show_details(ui, graph, report, entry);
                 } else if let (Some(message), Some(remote)) = (error, remote_inputs) {
                     let root = melt::root_cause(graph, &is_failed, remote, n.id);

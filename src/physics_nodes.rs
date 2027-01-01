@@ -14,6 +14,11 @@ pub const KINDS: &[K] = &[
     K::PhysSphereDrop,
     K::PhysMinimalSurface,
     K::PhysXpbdCloth,
+    K::NetRelax,
+    K::NetForces,
+    K::NetForceDensity,
+    K::PanelPlanarize,
+    K::MeshShrinkWrap,
     K::MeshLoop,
     K::MeshSplitFaces,
     K::MeshTaubin,
@@ -31,7 +36,16 @@ pub fn is_kind(kind: K) -> bool {
 pub fn is_list_kind(kind: K) -> bool {
     matches!(
         kind,
-        K::PhysSpringRelax | K::PhysHang | K::PhysSoapFilm | K::PhysDrape | K::PhysXpbdCloth
+        K::PhysSpringRelax
+            | K::PhysHang
+            | K::PhysSoapFilm
+            | K::PhysDrape
+            | K::PhysXpbdCloth
+            | K::NetRelax
+            | K::NetForces
+            | K::NetForceDensity
+            | K::PanelPlanarize
+            | K::MeshShrinkWrap
     )
 }
 pub fn is_item_kind(kind: K) -> bool {
@@ -42,6 +56,10 @@ pub fn input_is_list(kind: K, index: usize) -> bool {
     match kind {
         K::PhysSpringRelax | K::PhysHang | K::PhysSoapFilm | K::PhysXpbdCloth => index <= 1,
         K::PhysDrape => index <= 2,
+        K::NetRelax | K::NetForces => matches!(index, 0 | 1 | 3 | 4),
+        K::NetForceDensity => matches!(index, 0 | 1 | 3),
+        K::PanelPlanarize => index <= 1,
+        K::MeshShrinkWrap => index == 0,
         _ => false,
     }
 }
@@ -80,6 +98,99 @@ pub fn spec(kind: K) -> &'static NodeSpec {
                 n("gravity", "重力（下向きの力）", 0., -1000., 1000., 0.1),
                 i("pin_boundary", "境界を固定（0/1）", 0., 0., 1.),
                 i("tension_only", "引張のみ（0/1）", 0., 0., 1.)
+            ]
+        ),
+        K::NetRelax => spec!(
+            "物理",
+            "ケーブル網の形状探索",
+            "線でつないだ網を、固定点から吊って力が釣り合う形にします。線ごとに剛性と自然長を変えられます。固定点は線の端に置いてください。釣り合わないときは残った力の大きさを知らせます。",
+            "kangaroo cable net form finding tension length anchor load goal ケーブル ネット 吊り 形状探索 張力",
+            Curve,
+            [
+                g("lines", "線（リスト）", D::Curve),
+                ANCHORS,
+                n("load", "節点ごとの下向き荷重", 1., -1e6, 1e6, 0.1),
+                n("stiffness", "軸剛性（線ごと）", 1000., 1e-6, 1e12, 10.),
+                n("rest_scale", "自然長の倍率（線ごと）", 1., 0.01, 10., 0.01),
+                i("tension_only", "引張のみ（0/1）", 1., 0., 1.),
+                i("iterations", "反復の上限", 2000., 1., 5000.),
+                n(
+                    "tolerance",
+                    "許す不釣り合い（最大の力との比）",
+                    1e-4,
+                    1e-9,
+                    0.1,
+                    1e-5
+                ),
+                n("weld", "端点をつなぐ距離", 0.01, 1e-9, 1e3, 0.01)
+            ]
+        ),
+        K::NetForces => spec!(
+            "物理",
+            "ケーブル網の軸力",
+            "「ケーブル網の形状探索」と同じ計算をして、線ごとの軸力を返します。折れ線は辺ごとに 1 つずつです（正が引張、負が圧縮、0 がゆるみ）。力の単位は荷重と同じです。",
+            "axial force tension compression cable net 軸力 張力 反力 ケーブル",
+            Number,
+            [
+                g("lines", "線（リスト）", D::Curve),
+                ANCHORS,
+                n("load", "節点ごとの下向き荷重", 1., -1e6, 1e6, 0.1),
+                n("stiffness", "軸剛性（線ごと）", 1000., 1e-6, 1e12, 10.),
+                n("rest_scale", "自然長の倍率（線ごと）", 1., 0.01, 10., 0.01),
+                i("tension_only", "引張のみ（0/1）", 1., 0., 1.),
+                i("iterations", "反復の上限", 2000., 1., 5000.),
+                n(
+                    "tolerance",
+                    "許す不釣り合い（最大の力との比）",
+                    1e-4,
+                    1e-9,
+                    0.1,
+                    1e-5
+                ),
+                n("weld", "端点をつなぐ距離", 0.01, 1e-9, 1e3, 0.01)
+            ]
+        ),
+        K::NetForceDensity => spec!(
+            "物理",
+            "力密度法",
+            "線ごとの力密度（軸力÷長さ）から、釣り合う形を反復なしで直接求めます（Schek 1974）。力密度を大きくした線ほど短く張ります。",
+            "force density method fdm schek form finding tension 力密度 張力構造 膜 ケーブル",
+            Curve,
+            [
+                g("lines", "線（リスト）", D::Curve),
+                ANCHORS,
+                n("load", "節点ごとの下向き荷重", 1., -1e6, 1e6, 0.1),
+                n("density", "力密度（線ごと）", 1., 1e-6, 1e9, 0.1),
+                n("weld", "端点をつなぐ距離", 0.01, 1e-9, 1e3, 0.01)
+            ]
+        ),
+        K::PanelPlanarize => spec!(
+            "物理",
+            "パネルの平面化",
+            "閉じた折れ線のパネルを、角を共有したまま、なるべく元の形を保って平らにします（Shape-Up 法）。平らな板から切り出せる外装パネルに使います。許すずれに届かないときは、残ったずれの大きさを知らせます。",
+            "planarize panel pq mesh shape-up kangaroo coplanar facade 平面化 平ら パネル ファサード",
+            Curve,
+            [
+                g("panels", "パネルの輪郭（リスト）", D::Curve),
+                ANCHORS,
+                n("closeness", "元の形に引き戻す強さ", 0., 0., 1e3, 0.001),
+                n("smoothness", "動きのなめらかさ", 0., 0., 1e3, 0.001),
+                i("iterations", "反復の上限", 1000., 1., 5000.),
+                n("tolerance", "許す平面からのずれ", 0.01, 1e-9, 1e3, 0.01),
+                n("weld", "角をつなぐ距離", 0.01, 1e-9, 1e3, 0.01)
+            ]
+        ),
+        K::MeshShrinkWrap => spec!(
+            "メッシュ",
+            "シュリンクラップ",
+            "穴や重なりのあるメッシュをまとめて包み、閉じたメッシュを作ります。解像度より細かい形は丸まります。",
+            "shrinkwrap wrap watertight repair remesh 包む 水密 修復 穴埋め",
+            Mesh,
+            [
+                g("meshes", "メッシュ（リスト）", D::Mesh),
+                i("resolution", "解像度", 48., 16., 64.),
+                n("closing", "ふさぐ隙間の半径", 0., 0., 1e3, 0.1),
+                n("offset", "外側へのオフセット", 0., -1e3, 1e3, 0.1)
             ]
         ),
         K::PhysHang => spec!(
@@ -384,6 +495,227 @@ fn setting(lists: &[&[Value]], index: usize) -> Result<f64, String> {
         .number()
 }
 
+/// Item `index` of a list whose last value repeats.
+fn repeated(lists: &[&[Value]], list: usize, index: usize) -> Result<f64, String> {
+    let values = lists.get(list).copied().unwrap_or(&[]);
+    values
+        .get(index)
+        .or(values.last())
+        .ok_or("設定値がありません。")?
+        .number()
+}
+
+/// The corners of a straight line or polyline.
+fn corners(value: &Value) -> Result<Vec<[f64; 3]>, String> {
+    let Value::Curve(curve) = value else {
+        return Err("線を接続してください。".into());
+    };
+    let mut points = match &curve.geometry {
+        None => curve.points.clone(),
+        Some(geometry) if geometry.as_nurbs().is_some_and(|c| c.degree() == 1) => geometry
+            .breaks()
+            .into_iter()
+            .map(|t| geometry.point(t))
+            .collect::<Result<_, _>>()?,
+        Some(_) => return Err("直線か折れ線を接続してください。曲線は先に分割します。".into()),
+    };
+    if curve.closed && points.first() != points.last() {
+        points.extend(points.first().copied());
+    }
+    Ok(points)
+}
+
+fn run_net(kind: K, lists: &[&[Value]], stop: &dyn Fn() -> bool) -> Result<Vec<Value>, String> {
+    use crate::cable_net::{self as net, Member, Net, Settings};
+    let curves = lists.first().copied().unwrap_or(&[]);
+    let anchors = points(lists.get(1).copied().unwrap_or(&[]));
+    if curves.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut segments = Vec::new();
+    let mut owner = Vec::new();
+    for (index, value) in curves.iter().enumerate() {
+        cancelled(stop)?;
+        let line = corners(value)?;
+        if line.len() < 2 {
+            return Err(format!("{index} 番目の線に長さがありません。"));
+        }
+        for pair in line.windows(2) {
+            segments.push((pair[0], pair[1]));
+            owner.push(index);
+        }
+    }
+    let direct = kind == K::NetForceDensity;
+    let tolerance = setting(lists, if direct { 4 } else { 8 })?;
+    let (vertices, ends) = net::weld(&segments, tolerance, stop)?;
+    let missing = "固定点が線の端にありません。線の端点と同じ位置に置いてください。";
+    let fixed = hold(&vertices, &anchors, tolerance, missing, stop)?;
+    let load = [0., 0., -setting(lists, 2)?];
+    let placed = if direct {
+        let density = owner
+            .iter()
+            .map(|index| repeated(lists, 3, *index))
+            .collect::<Result<Vec<_>, _>>()?;
+        net::force_density(&vertices, &ends, &density, &fixed, load, stop)?
+    } else {
+        let members = ends
+            .iter()
+            .zip(&owner)
+            .map(|(&(a, b), &index)| {
+                let (p, q) = (vertices[a], vertices[b]);
+                let length =
+                    ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt();
+                Ok(Member {
+                    a,
+                    b,
+                    stiffness: repeated(lists, 3, index)?,
+                    rest: length * repeated(lists, 4, index)?,
+                })
+            })
+            .collect::<Result<_, String>>()?;
+        let settings = Settings {
+            load,
+            tension_only: setting(lists, 5)? != 0.,
+            iterations: setting(lists, 6)? as usize,
+            tolerance: setting(lists, 7)?,
+        };
+        let points = vertices.clone();
+        let solution = net::solve(&Net { points, members }, &fixed, &settings, stop)?;
+        if !solution.converged {
+            return Err(format!(
+                "{} 回の反復では釣り合いませんでした（残った力 {:.3e}）。反復の上限を増やすか、荷重・剛性・固定点を見直してください。",
+                solution.iterations, solution.residual
+            ));
+        }
+        if kind == K::NetForces {
+            return Ok(solution.forces.into_iter().map(Value::Number).collect());
+        }
+        solution.points
+    };
+    // One result per input curve, with the same corners.
+    let mut out = Vec::with_capacity(curves.len());
+    let mut start = 0;
+    while start < ends.len() {
+        cancelled(stop)?;
+        let end = start + owner[start..].partition_point(|index| *index == owner[start]);
+        let mut line = vec![placed[ends[start].0]];
+        line.extend(ends[start..end].iter().map(|(_, b)| placed[*b]));
+        let closed = matches!(&curves[owner[start]], Value::Curve(curve) if curve.closed);
+        if closed {
+            line.pop();
+        }
+        out.extend(as_curve(line, closed)?);
+        start = end;
+    }
+    Ok(out)
+}
+
+/// Marks the vertex under each anchor as fixed.
+fn hold(
+    vertices: &[[f64; 3]],
+    anchors: &[[f64; 3]],
+    tolerance: f64,
+    missing: &str,
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<bool>, String> {
+    let mut fixed = vec![false; vertices.len()];
+    for anchor in anchors {
+        cancelled(stop)?;
+        let distance = |p: &[f64; 3]| {
+            ((p[0] - anchor[0]).powi(2) + (p[1] - anchor[1]).powi(2) + (p[2] - anchor[2]).powi(2))
+                .sqrt()
+        };
+        let nearest = (0..vertices.len())
+            .min_by(|a, b| distance(&vertices[*a]).total_cmp(&distance(&vertices[*b])))
+            .filter(|index| distance(&vertices[*index]) <= tolerance.max(1e-6))
+            .ok_or(missing)?;
+        fixed[nearest] = true;
+    }
+    Ok(fixed)
+}
+
+fn planarize(lists: &[&[Value]], stop: &dyn Fn() -> bool) -> Result<Vec<Value>, String> {
+    use crate::shape_up::{Settings, planarize};
+    let panels = lists.first().copied().unwrap_or(&[]);
+    if panels.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut sides = Vec::new();
+    let mut counts = Vec::with_capacity(panels.len());
+    for (index, value) in panels.iter().enumerate() {
+        cancelled(stop)?;
+        let outline = corners(value)?;
+        if outline.len() < 4 || outline.first() != outline.last() {
+            return Err(format!(
+                "パネル {index} が閉じていません。閉じた折れ線を接続してください。"
+            ));
+        }
+        sides.extend(outline.windows(2).map(|pair| (pair[0], pair[1])));
+        counts.push(outline.len() - 1);
+    }
+    let tolerance = setting(lists, 6)?;
+    let (vertices, ends) = crate::cable_net::weld(&sides, tolerance, stop)?;
+    let mut faces = Vec::with_capacity(counts.len());
+    let mut start = 0;
+    for count in counts {
+        faces.push(
+            ends[start..start + count]
+                .iter()
+                .map(|(a, _)| *a as u32)
+                .collect::<Vec<_>>(),
+        );
+        start += count;
+    }
+    let anchors = points(lists.get(1).copied().unwrap_or(&[]));
+    let missing = "固定点がパネルの角にありません。角と同じ位置に置いてください。";
+    let fixed = hold(&vertices, &anchors, tolerance, missing, stop)?;
+    let settings = Settings {
+        planarity: 1.,
+        closeness: setting(lists, 2)?,
+        smoothness: setting(lists, 3)?,
+        iterations: setting(lists, 4)? as usize,
+        tolerance: setting(lists, 5)?,
+    };
+    let solution = planarize(&vertices, &faces, &fixed, &settings, stop)?;
+    if !solution.converged {
+        return Err(format!(
+            "{} 回の反復では平らになりませんでした（ずれ {:.3e} → {:.3e}）。「元の形に引き戻す強さ」を下げるか、反復の上限か許すずれを増やしてください。",
+            solution.iterations, solution.before, solution.after
+        ));
+    }
+    let mut out = Vec::with_capacity(faces.len());
+    for face in &faces {
+        cancelled(stop)?;
+        let outline = face.iter().map(|v| solution.points[*v as usize]).collect();
+        out.extend(as_curve(outline, true)?);
+    }
+    Ok(out)
+}
+
+fn shrink_wrap(lists: &[&[Value]], stop: &dyn Fn() -> bool) -> Result<Vec<Value>, String> {
+    use crate::implicit::shrink_wrap::{WrapOptions, shrink_wrap};
+    let meshes = lists
+        .first()
+        .copied()
+        .unwrap_or(&[])
+        .iter()
+        .map(|value| match value {
+            Value::Mesh(mesh) => Ok(mesh.as_ref()),
+            _ => Err("メッシュを接続してください。".to_owned()),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if meshes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let options = WrapOptions {
+        resolution: setting(lists, 1)? as usize,
+        closing_radius: setting(lists, 2)?,
+        offset: setting(lists, 3)?,
+        ..WrapOptions::default()
+    };
+    as_mesh(shrink_wrap(&meshes, &[], options, stop)?.mesh, stop)
+}
+
 /// List-wise physics nodes: every mesh of the first list is relaxed with the same anchors.
 pub fn run_list(
     kind: K,
@@ -391,6 +723,12 @@ pub fn run_list(
     stop: &dyn Fn() -> bool,
 ) -> Result<Vec<Value>, String> {
     cancelled(stop)?;
+    match kind {
+        K::NetRelax | K::NetForces | K::NetForceDensity => return run_net(kind, lists, stop),
+        K::PanelPlanarize => return planarize(lists, stop),
+        K::MeshShrinkWrap => return shrink_wrap(lists, stop),
+        _ => {}
+    }
     let meshes = lists.first().copied().unwrap_or(&[]);
     let anchors = points(lists.get(1).copied().unwrap_or(&[]));
     let collider = match lists.get(2).and_then(|l| l.first()) {
