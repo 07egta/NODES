@@ -1,11 +1,7 @@
 //! NODES3D の作品 (`.morph`) を読み、本物の計算エンジンで評価して平らな線を取り出す。
 
 use crate::shape::Polyline;
-use nodes::{
-    engine::Evaluator,
-    model::{Graph, NodeKind, Value},
-    persistence::decode_project,
-};
+use nodes::model::{Graph, NodeKind, Value};
 
 /// 評価して得た線と、利用者へ伝える数。
 #[derive(Debug, Default)]
@@ -20,14 +16,11 @@ pub struct Drawing {
 }
 
 pub fn read(bytes: &[u8]) -> Result<Graph, String> {
-    decode_project(bytes).map(|project| project.graph)
+    crate::evaluation::read(bytes).map(|project| project.graph)
 }
 
 pub fn evaluate(graph: &Graph, cancel: &(dyn Fn() -> bool + Sync)) -> Result<Drawing, String> {
-    let evaluation = Evaluator::default().evaluate(graph, cancel);
-    if evaluation.cancelled {
-        return Err("中止しました。".into());
-    }
+    let evaluation = crate::evaluation::evaluate(graph, cancel)?;
     let mut drawing = Drawing {
         nodes: evaluation.outputs.len(),
         ..Drawing::default()

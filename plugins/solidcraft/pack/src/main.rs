@@ -21,7 +21,7 @@ use walrus::{ExportItem, ImportKind, Module};
 use wit_component::ComponentEncoder;
 use zip::{DateTime, ZipWriter, write::SimpleFileOptions};
 
-const ID: &str = "nodes3d-patterns";
+const WORKSPACE: &str = "nodes-for-solidcraft";
 const NOTICES: &str = "THIRD-PARTY-LICENSES.txt";
 const TARGET: &str = "wasm32-unknown-unknown";
 /// SolidCraft がコマンド用プラグインに許す大きさ。
@@ -38,12 +38,19 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), String> {
+    let id = match env::args().nth(1).as_deref() {
+        None | Some("nodes3d-patterns") => "nodes3d-patterns",
+        Some(WORKSPACE) => WORKSPACE,
+        _ => {
+            return Err("nodes3d-patterns または nodes-for-solidcraft を指定してください。".into());
+        }
+    };
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .ok_or("フォルダーが見つかりません")?;
-    let source = root.join(format!("{ID}-src"));
+    let source = root.join(format!("{id}-src"));
     let package = root.join(ID);
-    let core = fs::read(build(&source)?).map_err(|e| e.to_string())?;
+    let core = fs::read(build(&source, id)?).map_err(|e| e.to_string())?;
     let component = component(&core)?;
     println!("{:.1} MB → {:.1} MB", mb(core.len()), mb(component.len()));
     if component.len() > MOST_BYTES {
@@ -52,12 +59,12 @@ fn run() -> Result<(), String> {
             component.len()
         ));
     }
-    write(&package.join(format!("{ID}.wasm")), &component)?;
+    write(&package.join(format!("{id}.wasm")), &component)?;
     write(&package.join(NOTICES), notices(&source)?.as_bytes())?;
     let dist = root.join("dist");
     fs::create_dir_all(&dist).map_err(|e| e.to_string())?;
-    let zip = dist.join(format!("{ID}.zip"));
-    write(&zip, &archive(&package)?)?;
+    let zip = dist.join(format!("{id}.zip"));
+    write(&zip, &archive(&package, id)?)?;
     println!("{}", zip.display());
     Ok(())
 }
@@ -71,7 +78,7 @@ fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 /// 出力先は `CARGO_TARGET_DIR` があればそれに従う。
-fn build(source: &Path) -> Result<PathBuf, String> {
+fn build(source: &Path, id: &str) -> Result<PathBuf, String> {
     let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let target =
         env::var_os("CARGO_TARGET_DIR").map_or_else(|| source.join("target"), PathBuf::from);
@@ -97,7 +104,7 @@ fn build(source: &Path) -> Result<PathBuf, String> {
     Ok(target
         .join(TARGET)
         .join("release")
-        .join(format!("{}.wasm", ID.replace('-', "_"))))
+        .join(format!("{}.wasm", id.replace('-', "_"))))
 }
 
 /// NODES3D の画面用ライブラリが残すブラウザー向けの出入口は、SolidCraft では使えない。
@@ -208,7 +215,7 @@ fn notices(source: &Path) -> Result<String, String> {
             }
         }
     }
-    let mut out = String::from("NODES3D パターンに組み込んだライブラリとライセンス\n\n");
+    let mut out = String::from("NODES に組み込んだライブラリとライセンス\n\n");
     for line in crates.values() {
         out.push_str(&format!("{line}\n"));
     }
@@ -225,10 +232,10 @@ fn notices(source: &Path) -> Result<String, String> {
 }
 
 /// 試験を除いたパッケージ。同じ中身からは同じ zip ができるよう、日時と順番を固定する。
-fn archive(package: &Path) -> Result<Vec<u8>, String> {
+fn archive(package: &Path, id: &str) -> Result<Vec<u8>, String> {
     let mut names = vec![
         "plugin.json".to_string(),
-        format!("{ID}.wasm"),
+        format!("{id}.wasm"),
         NOTICES.to_string(),
     ];
     let icons = fs::read_dir(package.join("icons")).map_err(|e| e.to_string())?;
@@ -238,6 +245,18 @@ fn archive(package: &Path) -> Result<Vec<u8>, String> {
             "icons/{}",
             name.map_err(|_| "アイコンの名前が読めません")?
         ));
+    }
+    if id == WORKSPACE {
+        names.push("README.md".into());
+        for item in fs::read_dir(package.join("tests")).map_err(|e| e.to_string())? {
+            let path = item.map_err(|e| e.to_string())?.path();
+            if path.extension().is_some_and(|ext| ext == "json") {
+                names.push(format!(
+                    "tests/{}",
+                    path.file_name().unwrap().to_string_lossy()
+                ));
+            }
+        }
     }
     names[3..].sort();
     let mut zip = ZipWriter::new(std::io::Cursor::new(Vec::new()));

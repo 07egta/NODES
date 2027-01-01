@@ -11,7 +11,7 @@ mod presets;
 mod record;
 mod session;
 
-pub use command_node::{DEFAULT_COMMANDS, run_commands};
+pub use command_node::{DEFAULT_COMMANDS, execute_script, run_commands};
 pub use presets::{Preset, presets};
 
 use crate::curve_geometry::CurveGeometry;

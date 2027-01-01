@@ -3,6 +3,8 @@
 //! 模様は NODES3D のノードグラフ (`.morph`) で定義し、NODES3D 本体と同じ計算エンジンで評価する。
 //! できた線を 2D 演算で「抜く形」に直し、SolidCraft のコマンドで板・穴・浮き彫りにする。
 
+#[path = "../../evaluation.rs"]
+mod evaluation;
 pub mod face;
 pub mod fit;
 pub mod graph;

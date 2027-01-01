@@ -347,6 +347,46 @@ fn run_once(
             ));
         }
     }
+    execute_lines(lines, &names, numbers, |id, args| {
+        session.command(id, args, stop)
+    })?;
+    // An open sketch hides everything built after it. Nothing to finish is the normal case.
+    if let Err(error) = session.command("sketch.finish", json!({}), stop)
+        && !error.contains("no sketch is being edited")
+    {
+        return Err(error);
+    }
+    let output = folder.join("output.step");
+    let _ = std::fs::remove_file(&output);
+    session.command("file.export_step", json!({"path": utf8(&output)?}), stop)?;
+    let size = std::fs::metadata(&output).map_err(|e| e.to_string())?.len();
+    if size > MAX_STEP_BYTES {
+        return Err("SolidCraft の結果が大きすぎます。".into());
+    }
+    let text = std::fs::read_to_string(&output).map_err(|e| e.to_string())?;
+    Ok(kb::step_import(&text, stop)?
+        .into_iter()
+        .map(|body| Value::Brep(Arc::new(body)))
+        .collect())
+}
+
+/// Expand a command node against host-owned inputs. The caller must constrain
+/// modelling commands and body references to the current transaction.
+pub fn execute_script(
+    script: &str,
+    names: &[String],
+    numbers: &[f64],
+    command: impl FnMut(&str, Json) -> Result<Json, String>,
+) -> Result<(), String> {
+    execute_lines(&parse(script)?, names, numbers, command)
+}
+
+fn execute_lines(
+    lines: &[Line],
+    names: &[String],
+    numbers: &[f64],
+    mut command: impl FnMut(&str, Json) -> Result<Json, String>,
+) -> Result<(), String> {
     let mut last: Option<String> = None;
     for line in lines {
         let at_line = |message: String| format!("{} 行目（{}）: {message}", line.number, line.id);
@@ -364,7 +404,7 @@ fn run_once(
                 ("top", Pick::Top),
             ] {
                 if let Some(body) = name.strip_prefix(prefix).and_then(body) {
-                    return picks(session, body, pick, stop).map(Some);
+                    return picks(&mut command, body, pick).map(Some);
                 }
             }
             Ok(match name {
@@ -386,7 +426,7 @@ fn run_once(
         if names_a_file(&params) {
             return Err(at_line("ファイルや URL は指定できません。".into()));
         }
-        let reply = session.command(line.id, params, stop).map_err(at_line)?;
+        let reply = command(line.id, params).map_err(at_line)?;
         // A cut that removes nothing "succeeds" with a warning; do not hide that.
         if !line.lenient
             && let Some(warning) = warning(&reply)
@@ -405,24 +445,7 @@ fn run_once(
             _ => None,
         };
     }
-    // An open sketch hides everything built after it. Nothing to finish is the normal case.
-    if let Err(error) = session.command("sketch.finish", json!({}), stop)
-        && !error.contains("no sketch is being edited")
-    {
-        return Err(error);
-    }
-    let output = folder.join("output.step");
-    let _ = std::fs::remove_file(&output);
-    session.command("file.export_step", json!({"path": utf8(&output)?}), stop)?;
-    let size = std::fs::metadata(&output).map_err(|e| e.to_string())?.len();
-    if size > MAX_STEP_BYTES {
-        return Err("SolidCraft の結果が大きすぎます。".into());
-    }
-    let text = std::fs::read_to_string(&output).map_err(|e| e.to_string())?;
-    Ok(kb::step_import(&text, stop)?
-        .into_iter()
-        .map(|body| Value::Brep(Arc::new(body)))
-        .collect())
+    Ok(())
 }
 
 /// Counts must arrive as whole numbers: SolidCraft refuses `3.0` for them.
@@ -450,12 +473,16 @@ enum Pick {
 }
 
 /// SolidCraft has no "every edge" option, so edges and faces are listed first.
-fn picks(session: &mut Session, body: &str, pick: Pick, stop: Stop) -> Result<Json, String> {
+fn picks(
+    run: &mut dyn FnMut(&str, Json) -> Result<Json, String>,
+    body: &str,
+    pick: Pick,
+) -> Result<Json, String> {
     let (command, key) = match pick {
         Pick::Edges => ("model.edges", "edges"),
         Pick::Faces | Pick::Top => ("model.faces", "faces"),
     };
-    let reply = session.command(command, json!({"body": body}), stop)?;
+    let reply = run(command, json!({"body": body}))?;
     let list = reply[key]
         .as_array()
         .ok_or("SolidCraft から面や辺の一覧を受け取れません。")?;
