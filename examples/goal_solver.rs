@@ -78,6 +78,7 @@ impl Example {
             let id = self.node(k, 1090., j as f32 * 130., &[]);
             self.wire(solver, id, 0);
             if j == 0 {
+                let mut shown = id;
                 if k == K::SolverPoints {
                     let sphere = self.node(
                         K::Sphere,
@@ -99,10 +100,12 @@ impl Example {
                         self.wire(id, component, 0);
                         self.wire(component, mv, axis + 1);
                     }
-                    self.graph.node_mut(mv).unwrap().preview = true;
-                } else {
-                    self.graph.node_mut(id).unwrap().preview = true;
+                    shown = mv;
                 }
+                let x = self.graph.node(shown).unwrap().position[0] + 270.;
+                let end = self.node(K::Output, x, 0., &[]);
+                self.wire(shown, end, 0);
+                self.graph.node_mut(end).unwrap().preview = true;
             }
         }
         let mut project = Project::new(name, self.graph);
@@ -156,7 +159,7 @@ fn net(shade: bool) {
     let m = ex.input("膜の初期メッシュ", vec![Value::Mesh(mesh.into())]);
     ex.goal(K::GoalLength, m, &[("length", 0.), ("elastic", 1.)]);
     ex.pin(&fixed);
-    ex.goal(K::GoalLoad, m, &[("z", if shade { -0.1 } else { 3. })]);
+    ex.goal(K::GoalLoad, m, &[("z", if shade { -0.1 } else { 12. })]);
     if shade {
         ex.save("tensile-shade", "四隅で張る日よけ", K::SolverMeshes);
     } else {

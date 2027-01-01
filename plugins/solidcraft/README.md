@@ -1,4 +1,13 @@
-# SolidCraft 用プラグイン「NODES3D パターン」
+# SolidCraft 用プラグイン
+
+| プラグイン | できること |
+|---|---|
+| [NODES for SolidCraft](nodes-for-solidcraft/README.md) | ノードグラフを設計に保存し、SolidCraft の履歴として形を作る |
+| NODES3D パターン（このページ） | 穴あき板・彫り込み・浮き彫りの模様を作る |
+
+NODES for SolidCraft の組み立ては、下の「組み立て方」のコマンドの最後に `-- nodes-for-solidcraft` を付けます。
+
+## NODES3D パターン
 
 NODES3D のノードグラフで模様を計算し、[SolidCraft](https://github.com/tangency-labs/solidcraft) の
 穴あき板・彫り込み・浮き彫りにするプラグインです。模様の計算には、NODES3D 本体と同じ計算エンジンを

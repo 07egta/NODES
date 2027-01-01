@@ -73,7 +73,7 @@ fn check_initial_profile(profile: &Path) {
     assert_eq!(app.workspace_mode, WorkspaceMode::Easy);
     assert_eq!(
         (app.show_library, app.show_workspace, app.show_inspector),
-        (false, true, true)
+        (false, true, false)
     );
     assert!(!app.canvas.hide_grid);
     assert!(app.file_path.is_none());

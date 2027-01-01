@@ -338,7 +338,7 @@ impl NodesApp {
         let (strip, _) = ui.allocate_exact_size(egui::vec2(size.x.max(1.), 28.), Sense::hover());
         let dimensions = self.viewport.model_box().map(|(a, b)| {
             format!(
-                "X {:.1}   Y {:.1}   Z {:.1}  mm",
+                "X {:.1}   Y {:.1}   Z {:.1}",
                 b[0] - a[0],
                 b[1] - a[1],
                 b[2] - a[2]
@@ -347,9 +347,9 @@ impl NodesApp {
         let info = dimensions
             .as_deref()
             .unwrap_or(if self.viewport.orthographic {
-                "正投影 · mm"
+                "正投影"
             } else {
-                "透視 · mm"
+                "透視"
             });
         let mut row = ui.new_child(
             egui::UiBuilder::new()
@@ -362,7 +362,8 @@ impl NodesApp {
                 ui.add(egui::Label::new(theme::small(&result_label)).truncate())
                     .on_hover_text(&result_label);
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    self.measurement_label(ui, info)
+                    self.measurement_label(ui, info);
+                    ui.label(theme::small("mm / °"));
                 });
             });
         } else {

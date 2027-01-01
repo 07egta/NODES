@@ -564,10 +564,24 @@
         "inputs": {
           "result": 5
         },
-        "preview": true
+        "preview": false
       },
       {
         "id": 7,
+        "kind": "output",
+        "name": "出力",
+        "position": [
+          1360.0,
+          0.0
+        ],
+        "params": {},
+        "inputs": {
+          "geometry": 6
+        },
+        "preview": true
+      },
+      {
+        "id": 8,
         "kind": "solver_residuals",
         "name": "解の残差",
         "position": [
@@ -581,7 +595,7 @@
         "preview": false
       },
       {
-        "id": 8,
+        "id": 9,
         "kind": "solver_iterations",
         "name": "解の反復数",
         "position": [
@@ -595,7 +609,7 @@
         "preview": false
       },
       {
-        "id": 9,
+        "id": 10,
         "kind": "solver_converged",
         "name": "解の収束",
         "position": [
@@ -609,7 +623,7 @@
         "preview": false
       },
       {
-        "id": 10,
+        "id": 11,
         "kind": "solver_report",
         "name": "解の診断",
         "position": [
@@ -623,7 +637,7 @@
         "preview": false
       }
     ],
-    "next_id": 11
+    "next_id": 12
   },
   "pan": [
     20.0,

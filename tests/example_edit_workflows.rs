@@ -51,6 +51,11 @@ macro_rules! example_cases {
 }
 
 example_cases! {
+    (goals_gridshell, "goals/gridshell.morph", 4, "z", -12.0, 9, Mesh, false),
+    (goals_facade, "goals/facade.morph", 3, "dz", 4.0, 7, Curve, false),
+    (goals_sphere_packing, "goals/sphere-packing.morph", 1, "radius", 4.5, 11, Mesh, false),
+    (goals_folded_plate, "goals/folded-plate.morph", 5, "angle", 90.0, 10, Mesh, false),
+    (goals_tensile_shade, "goals/tensile-shade.morph", 4, "z", -0.2, 9, Mesh, false),
     (beginner_proportional_display_stand, "beginner/proportional-display-stand.morph", 0, "value", 60.0, 3, Mesh, true),
     (beginner_first_tutorial_box_fillet, "beginner/first-tutorial-box-fillet.morph", 0, "width", 50.0, 2, Brep, false),
     (twisted_vase, "01.morph", 0, "height", 112.0, 2, Mesh, true),

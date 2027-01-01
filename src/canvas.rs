@@ -3012,11 +3012,16 @@ impl GraphCanvas {
                     Stroke::new(1_f32, theme::line()),
                 );
             }
+            if overview {
+                cards::overview(&painter, nr, n, col);
+            }
             let col = if n.off { theme::muted() } else { col };
             if n.baked.is_some() {
                 lock_visual::paint_value_lock(&painter, pos, p.zoom, theme::ink());
             }
-            painter.circle_filled(pos + egui::vec2(19., 21.) * p.zoom, 4.4 * p.zoom, col);
+            if !overview {
+                painter.circle_filled(pos + egui::vec2(19., 21.) * p.zoom, 4.4 * p.zoom, col);
+            }
             if !overview && let Some(text_painter) = clipped_card_painter(&painter, nr) {
                 paint_node_title(
                     &text_painter,
@@ -3614,9 +3619,9 @@ impl GraphCanvas {
                 } else if error.is_some() && warned {
                     "注意".into()
                 } else if blocked_by_failure {
-                    "上流エラー".into()
+                    "上流のエラー".into()
                 } else if error.is_some() {
-                    "エラー".into()
+                    "! エラー".into()
                 } else if show_time
                     && matches!(
                         status,

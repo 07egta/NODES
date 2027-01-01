@@ -3511,7 +3511,12 @@ ui.menu_button("操作モード",|ui| {
                             {
                                 self.studio.diagnostics = true;
                             }
-                            if ui.available_width() > 680.
+                            ui.label(
+                                RichText::new(format!("!  {errors} 個の入力を確認"))
+                                    .size(11.)
+                                    .color(theme::error()),
+                            );
+                            if ui.available_width() > 760.
                                 && let Some(line) = self.error_line(e)
                             {
                                 ui.label(

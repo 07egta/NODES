@@ -36,6 +36,57 @@ fn summary(tree: &Tree) -> String {
     }
 }
 
+/// Zoomed-out card: category colour over the whole card and the name at a readable screen size.
+/// Cards too small for text keep only the colour.
+pub(super) fn overview(painter: &egui::Painter, card: Rect, node: &Node, color: Color32) {
+    const FONT: f32 = 10.;
+    painter.rect_filled(
+        card.shrink(1.),
+        8,
+        color.gamma_multiply(if node.off { 0.06 } else { 0.18 }),
+    );
+    let area = card.shrink2(egui::vec2(5., 3.));
+    if area.width() < 36. || area.height() < FONT {
+        return;
+    }
+    let Some(painter) = clipped_card_painter(painter, area) else {
+        return;
+    };
+    let ink = if node.off {
+        theme::muted()
+    } else {
+        theme::ink()
+    };
+    let mut job = egui::text::LayoutJob::simple(
+        node.name.replace(['\r', '\n'], " "),
+        FontId::proportional(FONT),
+        ink,
+        area.width(),
+    );
+    job.halign = egui::Align::Center;
+    job.wrap.max_rows = ((area.height() / (FONT * 1.45)) as usize).clamp(1, 3);
+    job.wrap.break_anywhere = true;
+    job.wrap.overflow_character = Some('…');
+    let galley = painter.layout_job(job);
+    let top = egui::pos2(area.center().x, area.center().y - galley.size().y * 0.5);
+    painter.galley(top, galley, ink);
+}
+
+/// Drop a trailing explanation such as 「方式 (0:…)」 when the whole label does not fit.
+/// The full label stays in the port's hover text.
+fn fitting_label<'a>(painter: &egui::Painter, text: &'a str, font: f32, width: f32) -> &'a str {
+    let short = match text.find(['(', '（']) {
+        Some(at) if at > 0 => text[..at].trim_end(),
+        _ => return text,
+    };
+    let full = painter.layout_no_wrap(text.into(), FontId::proportional(font), Color32::WHITE);
+    if full.size().x <= width || short.is_empty() {
+        text
+    } else {
+        short
+    }
+}
+
 pub(super) fn label(
     painter: &egui::Painter,
     rect: Rect,
@@ -83,10 +134,11 @@ pub(super) fn input(
         )
     };
     let font = (12.5 * zoom).max(8.5);
+    let name = area(13., end - 13.);
     label(
         painter,
-        area(13., end - 13.),
-        spec.label,
+        name,
+        fitting_label(painter, spec.label, font, name.width()),
         font,
         if node.off {
             theme::muted()
