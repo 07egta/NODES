@@ -19,7 +19,10 @@ use sha2::{Digest, Sha256};
 
 type R<T> = Result<T, String>;
 fn hash(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 fn string<'a>(p: &'a J, key: &str) -> R<&'a str> {
     p[key]
