@@ -1,9 +1,9 @@
 //! Thin WIT adapter. Static UI declarations are read from the very same manifest as the host.
-wit_bindgen::generate!({path:"../nodes3d-patterns-src/wit",world:"nodes-workspace"});
+wit_bindgen::generate!({path:"../nodes3d-patterns-src/wit",world:"panel-dialog-plugin"});
 
 use super::*;
 use craft::plugin::{
-    commands, control, files, folders, log,
+    commands, control, files, log,
     types::{Datum, FieldFailure, PluginError as Error, Value as V},
     ui,
 };
@@ -26,22 +26,15 @@ impl Host for Plugin {
         serde_json::from_str(&response).map_err(|e| e.to_string())
     }
     fn read(&self, path: &str) -> R<Option<Vec<u8>>> {
-        let Some(size) = folders::size("sync", path).map_err(|e| format!("{e:?}"))? else {
-            return Ok(None);
-        };
-        if size > 16 * 1024 * 1024 {
-            return Err("共有ファイルが 16 MiB を超えています。".into());
-        }
-        let mut bytes = Vec::new();
-        while (bytes.len() as u64) < size {
-            let chunk = folders::read("sync", path, bytes.len() as u64, 1024 * 1024)
-                .map_err(|e| format!("{e:?}"))?;
-            if chunk.is_empty() {
-                return Err("読み込み中にファイルが変わりました。".into());
+        // The folder approved at installation. `folders` only opens a folder picked in a dialog.
+        match files::read_file("sync", path) {
+            Ok(bytes) if bytes.len() > 16 * 1024 * 1024 => {
+                Err("共有ファイルが 16 MiB を超えています。".into())
             }
-            bytes.extend(chunk);
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(Error::InvalidInput(missing)) if missing.field == "path" => Ok(None),
+            Err(error) => Err(format!("{error:?}")),
         }
-        Ok(Some(bytes))
     }
     fn write(&mut self, path: &str, data: &[u8]) -> R<()> {
         files::write_file("sync", path, data).map_err(|e| format!("{e:?}"))
@@ -68,7 +61,8 @@ impl dialog_provider::Guest for Plugin {
             return Ok("{}".into());
         }
         let p: J = serde_json::from_str(&values).map_err(problem)?;
-        let list = choices(p["query"].as_str().unwrap_or_default());
+        let text = |key: &str| p[key].as_str().unwrap_or_default();
+        let list = choices(text("query"), text("kind"));
         Ok(
             json!({"kind":{"choices":list,"hint":"日本語・英語の一部で絞り込みます。"}})
                 .to_string(),

@@ -7,12 +7,12 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 // Light-theme values. Files that do not read the mode (and the light branch of the
 // `pick` helpers below) use these directly.
-pub const INK: Color32 = Color32::from_rgb(35, 52, 57);
-pub const MUTED: Color32 = Color32::from_rgb(83, 99, 104);
-pub const TEAL: Color32 = Color32::from_rgb(21, 108, 94);
-pub const TEAL_PALE: Color32 = Color32::from_rgb(220, 239, 231);
-pub const LINE: Color32 = Color32::from_rgb(124, 143, 128);
-pub const CANVAS: Color32 = Color32::from_rgb(240, 243, 245);
+pub const INK: Color32 = Color32::from_rgb(28, 34, 48);
+pub const MUTED: Color32 = Color32::from_rgb(84, 94, 114);
+pub const TEAL: Color32 = Color32::from_rgb(30, 86, 200);
+pub const TEAL_PALE: Color32 = Color32::from_rgb(221, 232, 255);
+pub const LINE: Color32 = Color32::from_rgb(124, 134, 156);
+pub const CANVAS: Color32 = Color32::from_rgb(238, 241, 247);
 pub const ERROR: Color32 = Color32::from_rgb(159, 52, 49);
 
 /// Visual themes. `Melt` (the Melt 3D look) is the default; the older dark and light
@@ -36,7 +36,7 @@ impl Mode {
     ];
     pub fn label(self) -> &'static str {
         match self {
-            Mode::Melt => "Melt（標準）",
+            Mode::Melt => "グラファイト（標準）",
             Mode::Dark => "ダーク（従来）",
             Mode::Light => "ライト",
             Mode::Oled => "OLED ダーク",
@@ -126,24 +126,24 @@ const fn c(r: u8, g: u8, b: u8) -> Color32 {
 }
 
 // Melt 3D tokens.
-pub const MELT_PANEL_DARK: Color32 = c(24, 24, 25);
-pub const MELT_PANEL: Color32 = c(31, 31, 32);
-pub const MELT_CARD: Color32 = c(44, 44, 46);
-pub const MELT_HOVER: Color32 = c(62, 62, 65);
-pub const MELT_BORDER: Color32 = c(72, 72, 72);
-pub const MELT_TEXT: Color32 = c(230, 230, 230);
-pub const MELT_DIM: Color32 = c(158, 158, 158);
-pub const MELT_ACCENT: Color32 = c(52, 178, 120);
-pub const MELT_ACCENT_SOFT: Color32 = c(29, 99, 69);
-pub const MELT_ERROR: Color32 = c(244, 124, 132);
+pub const MELT_PANEL_DARK: Color32 = c(16, 19, 25);
+pub const MELT_PANEL: Color32 = c(23, 27, 35);
+pub const MELT_CARD: Color32 = c(33, 39, 50);
+pub const MELT_HOVER: Color32 = c(49, 57, 73);
+pub const MELT_BORDER: Color32 = c(58, 67, 84);
+pub const MELT_TEXT: Color32 = c(232, 236, 244);
+pub const MELT_DIM: Color32 = c(154, 165, 184);
+pub const MELT_ACCENT: Color32 = c(91, 155, 255);
+pub const MELT_ACCENT_SOFT: Color32 = c(37, 72, 140);
+pub const MELT_ERROR: Color32 = c(255, 122, 116);
 pub const MELT_FOCUS: Color32 = c(255, 255, 255);
 /// Button surface states (flat fill and a 1px edge).
-pub const BTN_FILL: Color32 = c(42, 42, 44);
-pub const BTN_EDGE: Color32 = c(48, 48, 50);
-pub const BTN_HOT: Color32 = c(62, 62, 65);
+pub const BTN_FILL: Color32 = c(30, 35, 45);
+pub const BTN_EDGE: Color32 = c(44, 51, 65);
+pub const BTN_HOT: Color32 = c(49, 57, 73);
 pub const BTN_ON: Color32 = MELT_ACCENT_SOFT;
-pub const BTN_ON_EDGE: Color32 = c(70, 190, 134);
-pub const BTN_DOWN: Color32 = c(36, 36, 38);
+pub const BTN_ON_EDGE: Color32 = c(108, 165, 255);
+pub const BTN_DOWN: Color32 = c(22, 26, 34);
 
 /// Body text on the current surfaces.
 pub fn ink() -> Color32 {
@@ -172,6 +172,7 @@ pub fn focus_ring() -> Color32 {
     }
 }
 
+/// The accent colour. It is blue in the standard and light themes; the name is historical.
 pub fn teal() -> Color32 {
     match mode() {
         Mode::Oled => c(91, 210, 157),
@@ -180,6 +181,13 @@ pub fn teal() -> Color32 {
     }
 }
 /// Rectangle selection that will take fully-contained nodes (left-to-right).
+/// The second accent: SVG icon details and the logo nodes. Never the only carrier of a meaning.
+pub fn coral() -> Color32 {
+    match mode() {
+        Mode::Light => c(208, 74, 38),
+        _ => c(255, 138, 101),
+    }
+}
 pub fn box_select_contains() -> Color32 {
     match mode() {
         Mode::Oled => c(91, 210, 157),
@@ -200,7 +208,7 @@ pub fn line() -> Color32 {
     match mode() {
         Mode::Oled => c(75, 75, 80),
         Mode::HighContrast => c(180, 180, 180),
-        _ => pick3(LINE, c(119, 133, 136), c(58, 58, 60)),
+        _ => pick3(LINE, c(119, 133, 136), c(45, 52, 66)),
     }
 }
 pub fn canvas_bg() -> Color32 {
@@ -214,56 +222,56 @@ pub fn grid_dot() -> Color32 {
     match mode() {
         Mode::Oled => c(38, 38, 42),
         Mode::HighContrast => c(78, 78, 78),
-        _ => pick3(c(205, 214, 207), c(52, 60, 62), c(48, 48, 50)),
+        _ => pick3(c(203, 210, 224), c(52, 60, 62), c(38, 45, 58)),
     }
 }
 pub fn panel_bg() -> Color32 {
     match mode() {
         Mode::Oled => c(12, 12, 14),
         Mode::HighContrast => c(16, 16, 16),
-        _ => pick3(c(249, 251, 247), c(30, 35, 37), MELT_PANEL),
+        _ => pick3(c(250, 251, 253), c(30, 35, 37), MELT_PANEL),
     }
 }
 pub fn workspace_bg() -> Color32 {
     match mode() {
         Mode::Oled => c(12, 12, 14),
         Mode::HighContrast => c(16, 16, 16),
-        _ => pick3(c(251, 253, 249), c(32, 37, 39), MELT_PANEL),
+        _ => pick3(c(250, 251, 253), c(32, 37, 39), MELT_PANEL),
     }
 }
 pub fn toolbar_bg() -> Color32 {
     match mode() {
         Mode::Oled => c(18, 18, 20),
         Mode::HighContrast => c(24, 24, 24),
-        _ => pick3(c(253, 254, 250), c(36, 41, 43), MELT_PANEL),
+        _ => pick3(c(255, 255, 255), c(36, 41, 43), MELT_PANEL),
     }
 }
 pub fn status_bg() -> Color32 {
     match mode() {
         Mode::Oled => Color32::BLACK,
         Mode::HighContrast => Color32::BLACK,
-        _ => pick3(c(237, 242, 234), c(24, 28, 30), MELT_PANEL_DARK),
+        _ => pick3(c(232, 236, 244), c(24, 28, 30), MELT_PANEL_DARK),
     }
 }
 pub fn card_bg() -> Color32 {
     match mode() {
         Mode::Oled => c(24, 24, 27),
         Mode::HighContrast => c(32, 32, 32),
-        _ => pick3(c(253, 254, 251), c(41, 47, 49), MELT_CARD),
+        _ => pick3(c(255, 255, 255), c(41, 47, 49), MELT_CARD),
     }
 }
 pub fn card_off_bg() -> Color32 {
     match mode() {
         Mode::Oled => c(16, 16, 18),
         Mode::HighContrast => c(20, 20, 20),
-        _ => pick3(c(234, 236, 232), c(31, 35, 37), c(34, 34, 35)),
+        _ => pick3(c(234, 237, 243), c(31, 35, 37), c(25, 29, 37)),
     }
 }
 pub fn card_border() -> Color32 {
     match mode() {
         Mode::Oled => c(90, 90, 96),
         Mode::HighContrast => c(200, 200, 200),
-        _ => pick3(c(124, 143, 128), c(121, 136, 138), MELT_BORDER),
+        _ => pick3(c(124, 134, 156), c(121, 136, 138), MELT_BORDER),
     }
 }
 pub fn warning() -> Color32 {
@@ -363,19 +371,19 @@ pub fn apply_style(ctx: &egui::Context) {
         Visuals::light()
     };
     style.visuals.panel_fill = pick(
-        Color32::from_rgb(253, 253, 250),
+        Color32::from_rgb(250, 251, 253),
         Color32::from_rgb(28, 32, 34),
     );
     style.visuals.window_fill = pick(
-        Color32::from_rgb(253, 253, 250),
+        Color32::from_rgb(250, 251, 253),
         Color32::from_rgb(34, 39, 41),
     );
     style.visuals.extreme_bg_color = pick(
-        Color32::from_rgb(241, 244, 239),
+        Color32::from_rgb(240, 243, 250),
         Color32::from_rgb(20, 24, 26),
     );
     style.visuals.faint_bg_color = pick(
-        Color32::from_rgb(243, 246, 241),
+        Color32::from_rgb(243, 246, 251),
         Color32::from_rgb(30, 35, 37),
     );
     style.visuals.override_text_color = Some(ink());
@@ -390,7 +398,7 @@ pub fn apply_style(ctx: &egui::Context) {
     style.visuals.selection.bg_fill = pick(TEAL_PALE, Color32::from_rgb(28, 76, 66));
     style.visuals.selection.stroke = Stroke::new(1.0_f32, teal());
     let idle = pick(
-        Color32::from_rgb(240, 244, 239),
+        Color32::from_rgb(240, 243, 250),
         Color32::from_rgb(45, 52, 54),
     );
     let hover = pick(TEAL_PALE, Color32::from_rgb(40, 68, 62));
@@ -478,13 +486,13 @@ fn apply_accessible_dark(ctx: &egui::Context) {
     ctx.set_style(style);
 }
 
-/// The Melt 3D look: flat dark surfaces, one green accent, 1px edges, small radii.
+/// The Melt 3D look: flat graphite surfaces, one blue accent, 1px edges, small radii.
 fn apply_melt(ctx: &egui::Context) {
     let mut style = (*ctx.style()).clone();
     let mut v = Visuals::dark();
     v.panel_fill = MELT_PANEL;
-    v.window_fill = c(34, 34, 36);
-    v.extreme_bg_color = c(20, 20, 21);
+    v.window_fill = c(27, 32, 41);
+    v.extreme_bg_color = c(13, 16, 21);
     v.faint_bg_color = MELT_CARD;
     v.override_text_color = Some(MELT_TEXT);
     v.selection.bg_fill = MELT_ACCENT_SOFT;
@@ -572,19 +580,19 @@ pub fn small(text: impl Into<String>) -> RichText {
 
 /// Category colour, used for the card header tint, the pill and the library labels.
 pub fn category_color(category: &str) -> Color32 {
-    // (light, dark, melt): the Melt column is tuned to stay readable on #181819.
+    // (light, dark, melt): the Melt column is tuned to stay readable on #101319.
     let (light, dark, melt) = match category {
         "数値" => ((138, 91, 25), (226, 176, 91), (250, 200, 110)),
         "曲線" => ((40, 99, 166), (124, 185, 247), (120, 190, 255)),
-        "精密曲面" => ((30, 106, 137), (113, 198, 230), (74, 163, 216)),
-        "立体" => ((16, 113, 94), (92, 204, 173), (120, 214, 150)),
+        "精密曲面" => ((72, 76, 190), (113, 198, 230), (132, 150, 255)),
+        "立体" => ((8, 112, 124), (92, 204, 173), (84, 214, 200)),
         "変形" => ((112, 73, 166), (195, 157, 244), (192, 152, 246)),
         "配列" => ((155, 83, 47), (246, 163, 116), (246, 150, 108)),
         "データ" => ((75, 96, 127), (166, 187, 216), (160, 184, 214)),
-        "物理" => ((20, 110, 120), (96, 205, 214), (96, 208, 220)),
+        "物理" => ((148, 44, 142), (96, 205, 214), (230, 140, 232)),
         "機構" => ((116, 78, 26), (240, 188, 107), (222, 163, 80)),
         "Gコード" => ((166, 84, 36), (244, 164, 112), (246, 150, 92)),
-        _ => ((45, 104, 94), (133, 201, 184), (130, 206, 184)),
+        _ => ((84, 94, 114), (133, 201, 184), (184, 194, 212)),
     };
     pick3(
         c(light.0, light.1, light.2),
@@ -626,7 +634,7 @@ pub fn port_color(kind: nodes::model::DataType) -> Color32 {
         Surface => ((71, 117, 144), (152, 229, 255), (26, 132, 182)),
         Solid | Brep => ((21, 83, 126), (128, 200, 249), (148, 162, 213)),
         Cage => ((130, 111, 185), (183, 147, 202), (175, 169, 255)),
-        Mesh => ((55, 113, 78), (76, 198, 149), (91, 195, 123)),
+        Mesh => ((55, 113, 78), (76, 198, 149), (60, 202, 200)),
         Geometry | DisplayGeometry => ((116, 88, 195), (166, 128, 211), (150, 129, 227)),
         Any => ((102, 118, 119), (151, 159, 164), (175, 182, 168)),
         Gcode => ((133, 59, 18), (222, 163, 99), (221, 142, 73)),

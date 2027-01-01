@@ -99,20 +99,21 @@ pub fn parameters(project: &Project) -> Vec<(&Node, InputSpec, f64)> {
     rows
 }
 
-pub fn choices(query: &str) -> Vec<J> {
+/// Nodes matching `query`, at most 160. `current` stays available even when it does not match:
+/// SolidCraft refuses a value outside this list, and a script gives `kind` without a query.
+pub fn choices(query: &str, current: &str) -> Vec<J> {
+    const LIMIT: usize = 160;
     let query = query.trim().to_lowercase();
     let mut result = Vec::new();
     for &k in K::all() {
         let s = k.spec();
         let id = serde_json::to_value(k).unwrap_or_default();
-        if format!("{} {} {} {}", s.label, s.category, s.keywords, id)
-            .to_lowercase()
-            .contains(&query)
-        {
+        let found = result.len() < LIMIT
+            && format!("{} {} {} {}", s.label, s.category, s.keywords, id)
+                .to_lowercase()
+                .contains(&query);
+        if found || id == current {
             result.push(json!({"const":id,"title":format!("{} · {}",s.label,s.category)}));
-            if result.len() == 160 {
-                break;
-            }
         }
     }
     result
@@ -342,9 +343,14 @@ impl State {
             || changed && self.auto && matches!(entry, "panel" | "set")
         {
             let link = run::build(h, &self.project.graph, self.link.as_ref())?;
-            self.status = link.summary();
-            self.link = Some(link);
-            if entry == "bake" {
+            let built = link.is_some();
+            if let Some(link) = link {
+                self.status = link.summary();
+                self.link = Some(link);
+            } else {
+                self.status = run::PREPARED.into();
+            }
+            if built && entry == "bake" {
                 self.link = None;
                 self.auto = false;
                 self.status.push_str(" · ベイク済み");

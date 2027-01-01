@@ -326,7 +326,7 @@ impl GcodeDialog {
                             egui::Button::new(
                                 RichText::new("G-code として保存…")
                                     .strong()
-                                    .color(theme::TEAL),
+                                    .color(theme::teal()),
                             ),
                         )
                         .clicked()
@@ -619,7 +619,7 @@ pub fn write_panel(ui: &mut egui::Ui, job: Option<&nodes::gcode_job::GcodeJob>) 
     ui.button(
         RichText::new(".gcode を書き出す…")
             .strong()
-            .color(theme::TEAL),
+            .color(theme::teal()),
     )
     .clicked()
 }

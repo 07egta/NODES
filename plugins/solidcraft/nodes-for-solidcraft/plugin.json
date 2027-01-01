@@ -5,7 +5,6 @@
   "description": "ノードをつないで寸法と造形履歴を管理し、NODES の .morph と同期します。",
   "capabilities": [
     "commands@0.2",
-    "folders@0.1",
     "dialog@0.1",
     "storage@0.1",
     "ui@0.1"
@@ -30,6 +29,7 @@
       "storage.set",
       "document.inspect",
       "timeline.inspect",
+      "timeline.delete",
       "timeline.redefine",
       "file.insert_step",
       "file.insert_mesh",

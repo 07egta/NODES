@@ -7,6 +7,7 @@ use crate::canvas_touch::TouchGate;
 use crate::data_view;
 use crate::lock_visual;
 use crate::melt;
+use crate::node_icons;
 use crate::theme;
 use crate::theme::CompactButton as _;
 use crate::ui_polish;
@@ -635,6 +636,9 @@ fn node_size(node: &Node) -> Vec2 {
     }
 }
 
+/// On a narrower canvas the 154-point map would hide the cards it is meant to help find.
+const MINIMAP_MIN_WIDTH: f32 = 460.;
+
 /// A clipped text label cannot contribute pixels outside its existing clip.
 /// Leave widget registration and the card overscan unchanged.
 fn clipped_card_painter(painter: &egui::Painter, bounds: Rect) -> Option<egui::Painter> {
@@ -652,7 +656,7 @@ fn marquee_hits_card(selection: Rect, card: Rect, canvas: Rect) -> bool {
     selection.is_positive() && visible.is_positive() && selection.intersects(visible)
 }
 
-/// Title-only bounds in screen points. Keep the category dot on the left and
+/// Title-only bounds in screen points. Keep the node icon on the left and
 /// reserve the selected help button and preview button even when unselected,
 /// so selecting a node does not change its visible title.
 fn node_title_rect(pos: Pos2, zoom: f32) -> Rect {
@@ -1266,7 +1270,7 @@ impl GraphCanvas {
         }
         let minimap = !self.hide_minimap
             && p.graph.nodes.len() >= 10
-            && rect.width() >= 340.
+            && rect.width() >= MINIMAP_MIN_WIDTH
             && rect.height() >= 220.
             && self.connecting.is_none()
             && self.dragging.is_none()
@@ -1318,7 +1322,7 @@ impl GraphCanvas {
         }
         if !self.hide_minimap
             && p.graph.nodes.len() >= 10
-            && rect.width() >= 340.
+            && rect.width() >= MINIMAP_MIN_WIDTH
             && rect.height() >= 220.
             && Rect::from_min_size(
                 rect.right_bottom() - egui::vec2(166., 138.),
@@ -2118,7 +2122,7 @@ impl GraphCanvas {
         }
         let map_rect = (!self.hide_minimap
             && p.graph.nodes.len() >= 10
-            && rect.width() >= 340.
+            && rect.width() >= MINIMAP_MIN_WIDTH
             && rect.height() >= 220.
             && self.connecting.is_none()
             && self.dragging.is_none()
@@ -3002,7 +3006,7 @@ impl GraphCanvas {
                         sw: 0,
                         se: 0,
                     },
-                    col.gamma_multiply(if n.off { 0.06 } else { 0.18 }),
+                    col.gamma_multiply(if n.off { 0.04 } else { 0.1 }),
                 );
                 painter.line_segment(
                     [
@@ -3020,7 +3024,18 @@ impl GraphCanvas {
                 lock_visual::paint_value_lock(&painter, pos, p.zoom, theme::ink());
             }
             if !overview {
-                painter.circle_filled(pos + egui::vec2(19., 21.) * p.zoom, 4.4 * p.zoom, col);
+                let chip = Rect::from_center_size(
+                    pos + egui::vec2(18., 20.) * p.zoom,
+                    egui::Vec2::splat(21. * p.zoom),
+                );
+                painter.rect_filled(chip, 6. * p.zoom, col.gamma_multiply(0.2));
+                node_icons::paint(
+                    &painter,
+                    chip.shrink(1.5 * p.zoom),
+                    n.kind,
+                    n.kind.spec().category,
+                    col,
+                );
             }
             if !overview && let Some(text_painter) = clipped_card_painter(&painter, nr) {
                 paint_node_title(

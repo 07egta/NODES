@@ -58,7 +58,12 @@ fn fingerprint(h: &mut impl Host, feature: u64) -> R<String> {
     Ok(hash(info.to_string().as_bytes()))
 }
 
-pub fn build(h: &mut impl Host, graph: &Graph, old: Option<&Link>) -> R<Link> {
+/// SolidCraft publishes written files only after the entry has finished, so a shape that travels
+/// through a file needs two calls: the first writes the file, the second inserts it.
+pub const PREPARED: &str = "交換ファイルを用意しました。もう一度「実行」してください。";
+
+/// `None`: exchange files were written and the design is unchanged; run once more.
+pub fn build(h: &mut impl Host, graph: &Graph, old: Option<&Link>) -> R<Option<Link>> {
     let before = doc(h)?;
     let existing: BTreeSet<_> = before["timeline"]
         .as_array()
@@ -87,6 +92,7 @@ pub fn build(h: &mut impl Host, graph: &Graph, old: Option<&Link>) -> R<Link> {
         eval: &eval,
         link: Link::default(),
         old,
+        prepared: false,
         empty: existing.is_empty() && before["bodies"] == json!([]),
     };
     let mut found = false;
@@ -95,8 +101,28 @@ pub fn build(h: &mut impl Host, graph: &Graph, old: Option<&Link>) -> R<Link> {
             .inputs
             .get("geometry")
             .ok_or("出力に形状をつないでください。")?;
-        b.make(source, 0)?;
+        match b.make(source, 0) {
+            Err(e) if e == PREPARED => b.prepared = true,
+            made => drop(made?),
+        }
         found = true;
+    }
+    if b.prepared {
+        // Take back what the other outputs built; the next run makes everything in one go.
+        let after = b.h.call("document.inspect", json!({}))?;
+        let made = after["timeline"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|row| id(row, "id"))
+            .collect::<R<Vec<_>>>()?
+            .into_iter()
+            .filter(|feature| !existing.contains(feature))
+            .collect::<Vec<_>>();
+        if !made.is_empty() {
+            b.h.call("timeline.delete", json!({"features":made}))?;
+        }
+        return Ok(None);
     }
     if !found || b.link.steps.is_empty() {
         return Err("形状を「出力」に接続してください。".into());
@@ -123,7 +149,7 @@ pub fn build(h: &mut impl Host, graph: &Graph, old: Option<&Link>) -> R<Link> {
     {
         return Err(UNSAFE.into());
     }
-    Ok(b.link)
+    Ok(Some(b.link))
 }
 
 struct Builder<'a, H> {
@@ -132,6 +158,7 @@ struct Builder<'a, H> {
     eval: &'a Evaluation,
     link: Link,
     old: Option<&'a Link>,
+    prepared: bool,
     empty: bool,
 }
 fn tree(eval: &Evaluation, id: u64) -> R<&Tree> {
@@ -453,6 +480,7 @@ impl<H: Host> Builder<'_, H> {
             }
         }
         let mut bodies = Vec::new();
+        let mut waiting = false;
         for v in t.branches.values().flatten() {
             let (ext, cmd, bytes) = match v {
                 Value::Brep(b) => (
@@ -479,8 +507,14 @@ impl<H: Host> Builder<'_, H> {
                         return Err("交換ファイルが変更されています。".into());
                     }
                     Some(_) => (),
-                    None => self.h.write(&file, &bytes)?,
+                    None => {
+                        self.h.write(&file, &bytes)?;
+                        waiting = true;
+                    }
                 }
+            }
+            if waiting {
+                continue;
             }
             let mut args = json!({"path":format!("grant:sync/{file}")});
             if ext == "step" {
@@ -490,6 +524,9 @@ impl<H: Host> Builder<'_, H> {
             let reply = self.emit(cmd, args)?;
             bodies.extend(names(&reply, "created_bodies"));
             self.link.paths.insert(ext.to_uppercase());
+        }
+        if waiting {
+            return Err(PREPARED.into());
         }
         Ok(bodies)
     }

@@ -37,6 +37,7 @@ mod shortcut_help;
 mod sketch_ui;
 mod startup;
 mod stl_export_ui;
+mod svg_icon;
 mod text_ui;
 mod theme;
 mod tutorial;
@@ -237,34 +238,12 @@ fn main() -> eframe::Result<()> {
 }
 
 fn icon() -> eframe::egui::IconData {
-    let mut rgba = vec![0u8; 64 * 64 * 4];
-    for y in 0..64 {
-        for x in 0..64 {
-            let i = (y * 64 + x) * 4;
-            let dx = x as f32 - 31.5;
-            let dy = y as f32 - 31.5;
-            let inside = dx.abs() < 29.
-                && dy.abs() < 29.
-                && (dx.abs() < 21.
-                    || dy.abs() < 21.
-                    || ((dx.abs() - 21.).powi(2) + (dy.abs() - 21.).powi(2)) < 64.);
-            if inside {
-                rgba[i..i + 4].copy_from_slice(&[28, 48, 48, 255]);
-            }
-            let d = ((dx.abs() - dy * 0.50 - 6.).abs() < 2.7) && dy > -16. && dy < 17.;
-            if d {
-                rgba[i..i + 4].copy_from_slice(&[172, 220, 182, 255]);
-            }
-            if dx * dx + (dy - 7.).powi(2) < 16. {
-                rgba[i..i + 4].copy_from_slice(&[232, 201, 120, 255]);
-            }
-        }
-    }
-    eframe::egui::IconData {
-        rgba,
-        width: 64,
-        height: 64,
-    }
+    const SIZE: u32 = 128;
+    svg_icon::named("nodes-app-icon").map_or_else(Default::default, |logo| eframe::egui::IconData {
+        rgba: logo.rasterize(SIZE as usize),
+        width: SIZE,
+        height: SIZE,
+    })
 }
 
 fn export_demos(dir: &Path) -> Result<(), String> {

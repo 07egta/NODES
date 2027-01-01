@@ -89,7 +89,17 @@ fn editing_preserves_port_ids_and_connection_validation() {
     s.apply(&mut h, "disconnect", &edge).unwrap();
     s.apply(&mut h, "delete", &json!({"node":0})).unwrap();
     assert_eq!(State::load(&mut h).unwrap().project.graph.nodes.len(), 2);
-    assert!(choices("直方体").iter().any(|x| x["const"] == "exact_box"));
+    assert!(
+        choices("直方体", "")
+            .iter()
+            .any(|x| x["const"] == "exact_box")
+    );
+    // A script names a kind without a query; the capped list must still offer it.
+    for &k in nodes::model::NodeKind::all() {
+        let id = serde_json::to_value(k).unwrap();
+        let list = choices("", id.as_str().unwrap());
+        assert!(list.len() <= 161 && list.iter().any(|x| x["const"] == id));
+    }
 }
 #[test]
 fn command_parser_rejects_side_effects() {

@@ -3172,7 +3172,7 @@ impl Viewport {
             let color = if let (Some(c), false) = (segment.color, segment.selected) {
                 Color32::from_rgb(c[0], c[1], c[2])
             } else if segment.selected {
-                Color32::from_rgb(29, 156, 126)
+                crate::theme::teal()
             } else if dark {
                 Color32::from_rgb(184, 211, 222)
             } else {
@@ -3195,7 +3195,7 @@ impl Viewport {
                 continue;
             }
             let color = if point.selected {
-                Color32::from_rgb(28, 158, 125)
+                crate::theme::teal()
             } else if dark {
                 Color32::from_rgb(194, 211, 223)
             } else {
@@ -3435,7 +3435,7 @@ fn axis_label_rect(center: Pos2) -> Rect {
 fn axis_overlay_palette(dark: bool) -> (Color32, [Color32; 3]) {
     if dark {
         (
-            Color32::from_rgb(25, 40, 48),
+            Color32::from_rgb(30, 36, 48),
             [
                 Color32::from_rgb(255, 143, 136),
                 Color32::from_rgb(135, 222, 170),
@@ -3444,7 +3444,7 @@ fn axis_overlay_palette(dark: bool) -> (Color32, [Color32; 3]) {
         )
     } else {
         (
-            Color32::from_rgb(250, 253, 253),
+            Color32::from_rgb(252, 253, 255),
             [
                 Color32::from_rgb(157, 45, 43),
                 Color32::from_rgb(22, 112, 66),
@@ -4146,14 +4146,14 @@ fn mesh_state(report: &ExportReport) -> String {
 
 fn background(rect: Rect, dark: bool) -> Shape {
     let top = if dark {
-        Color32::from_rgb(29, 40, 47)
+        Color32::from_rgb(36, 42, 56)
     } else {
-        Color32::from_rgb(242, 246, 246)
+        Color32::from_rgb(247, 249, 253)
     };
     let bottom = if dark {
-        Color32::from_rgb(19, 29, 36)
+        Color32::from_rgb(15, 18, 25)
     } else {
-        Color32::from_rgb(224, 233, 235)
+        Color32::from_rgb(220, 227, 240)
     };
     let mut mesh = egui::Mesh::default();
     for (pos, color) in [
@@ -4173,11 +4173,12 @@ fn background(rect: Rect, dark: bool) -> Shape {
 }
 
 fn surface_color(kind: SurfaceKind, dark: bool, brightness: f64, wireframe: bool) -> Color32 {
+    // Brightness goes above 1 at highlights: keep the base near 200 so that shading stays visible.
     let base = match kind {
         SurfaceKind::Overhang => [236.0, 138.0, 52.0],
-        SurfaceKind::Selected => [110.0, 195.0, 169.0],
-        SurfaceKind::Normal if dark => [157.0, 185.0, 199.0],
-        SurfaceKind::Normal => [170.0, 191.0, 202.0],
+        SurfaceKind::Selected => [88.0, 144.0, 205.0],
+        SurfaceKind::Normal if dark => [178.0, 185.0, 200.0],
+        SurfaceKind::Normal => [184.0, 190.0, 202.0],
     };
     let rgb = base.map(|c: f64| (c * brightness).clamp(0.0, 255.0) as u8);
     Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], if wireframe { 100 } else { 255 })
@@ -6891,7 +6892,7 @@ mod rendering_tests {
                     let pixel = image.pixels[index];
                     assert_eq!(pixel.a(), 255);
                     // Selected face is green-dominant; unselected is blue-dominant.
-                    assert_eq!(pixel.g() > pixel.b(), expected == 1);
+                    assert_eq!(pixel.b() > pixel.r().saturating_mul(2), expected == 1);
                     assert_eq!(viewport.pick(point), Some(expected));
                 }
                 assert_eq!(viewport.pick(Pos2::new(95.0, 95.0)), None);
@@ -6968,7 +6969,7 @@ mod rendering_tests {
             let p = raster_position(rect, projection.raster_size, point);
             let pixel = image.pixels[p.y.floor() as usize * image.size[0] + p.x.floor() as usize];
             assert_eq!(pixel.a(), 255);
-            assert_eq!(pixel.g() > pixel.b(), expected == 1);
+            assert_eq!(pixel.b() > pixel.r().saturating_mul(2), expected == 1);
             assert_eq!(viewport.pick(point), Some(expected));
         }
         assert_eq!(viewport.pick(Pos2::new(95.0, 95.0)), None);

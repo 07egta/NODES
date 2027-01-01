@@ -429,11 +429,6 @@ world panel-dialog-plugin {
     export dialog-provider;
 }
 
-world nodes-workspace {
-    include panel-dialog-plugin;
-    import folders;
-}
-
 // Additive panel world with bindable button availability. The original UI ABI stays frozen.
 interface ui-v2 {
   use types.{value, datum, color-role, plugin-error};

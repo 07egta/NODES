@@ -297,11 +297,15 @@ impl NodesApp {
         .on_hover_text("再計算後に出力の形状を送ります")
         .on_disabled_hover_text("出力ノードをつなぎ、一度送ってください");
         let receive = ui
-            .add_enabled(!busy, egui::Button::new("取り込む"))
+            .add_enabled_ui(!busy, |ui| {
+                studio::labelled(ui, studio::Icon::Receive, "取り込む")
+            })
+            .inner
             .on_hover_text("設計の立体を STEP として取り込みます")
             .clicked();
         let send = ui
-            .add_enabled(!busy, egui::Button::new("送る"))
+            .add_enabled_ui(!busy, |ui| studio::labelled(ui, studio::Icon::Send, "送る"))
+            .inner
             .on_hover_text(
                 "出力または選択形状を送ります。連携先は SolidCraft ボタンから変更できます",
             )

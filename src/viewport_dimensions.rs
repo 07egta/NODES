@@ -151,14 +151,14 @@ pub(super) fn paint(
         return;
     }
     let bg = if dark {
-        Color32::from_rgb(28, 42, 53)
+        Color32::from_rgb(30, 36, 48)
     } else {
-        Color32::from_rgb(246, 250, 253)
+        Color32::from_rgb(248, 250, 254)
     };
     let ink = if dark {
-        Color32::from_rgb(227, 242, 251)
+        Color32::from_rgb(226, 233, 246)
     } else {
-        Color32::from_rgb(35, 65, 82)
+        Color32::from_rgb(40, 54, 84)
     };
     let stroke = Stroke::new(1.0_f32, ink);
     let extension = Stroke::new(0.8_f32, ink.gamma_multiply(0.65));

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 from pathlib import Path, PurePosixPath
 import re
 import struct
@@ -107,22 +108,36 @@ def pe_imports(data):
 
 
 def icon_bytes():
-    # Original NODES icon: match src/main.rs, encoded as a 32-bit ICO DIB.
+    # assets/logo/nodes-app-icon.svg, drawn from distances as a 32-bit ICO DIB.
+    def segment(x, y, a, b):
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        t = max(0, min(1, ((x - a[0])*dx + (y - a[1])*dy) / (dx*dx + dy*dy)))
+        return math.hypot(x - a[0] - t*dx, y - a[1] - t*dy)
+
+    def wire(t):
+        weights = (1 - t)**3, 3*(1 - t)**2*t, 3*(1 - t)*t*t, t**3
+        return tuple(sum(w*p[i] for w, p in zip(weights, ((17, 17), (36, 17), (28, 47), (47, 47))))
+                     for i in (0, 1))
+
+    curve = [wire(i/20) for i in range(21)]
     pixels = bytearray()
     for y in reversed(range(64)):
         for x in range(64):
-            dx, dy = x - 31.5, y - 31.5
-            r = g = b = a = 0
-            if abs(dx) < 29 and abs(dy) < 29 and (
-                abs(dx) < 21 or abs(dy) < 21 or
-                (abs(dx)-21)**2 + (abs(dy)-21)**2 < 64
-            ):
-                r, g, b, a = 28, 48, 48, 255
-            if abs(abs(dx) - dy*0.5 - 6) < 2.7 and -16 < dy < 17:
-                r, g, b, a = 172, 220, 182, 255
-            if dx*dx + (dy-7)**2 < 16:
-                r, g, b, a = 232, 201, 120, 255
-            pixels.extend((b, g, r, a))
+            px, py = x + 0.5, y + 0.5
+            qx, qy = abs(px - 32) - 15, abs(py - 32) - 15
+            tile = math.hypot(max(qx, 0), max(qy, 0)) + min(max(qx, qy), 0) - 15
+            pillars = min(segment(px, py, (17, 47), (17, 18)), segment(px, py, (47, 46), (47, 17)))
+            link = min(segment(px, py, a, b) for a, b in zip(curve, curve[1:]))
+            dots = min(math.hypot(px - 17, py - 17), math.hypot(px - 47, py - 47))
+            color, alpha = (0x16, 0x1C, 0x2A), max(0, min(1, 0.5 - tile))
+            for distance, paint in ((abs(tile + 0.75) - 0.75, (0x34, 0x40, 0x5C)),
+                                    (pillars - 3.5, (0xF2, 0xF5, 0xFC)),
+                                    (link - 3.5, (0x5B, 0x9B, 0xFF)),
+                                    (dots - 6.5, (0xFF, 0x8A, 0x65))):
+                cover = max(0, min(1, 0.5 - distance))
+                color = tuple(p*cover + c*(1 - cover) for p, c in zip(paint, color))
+            r, g, b = (round(c) for c in color)
+            pixels.extend((b, g, r, round(alpha*255)))
     mask = bytes(64*8)
     dib = struct.pack("<IiiHHIIiiII", 40, 64, 128, 1, 32, 0, len(pixels),
                       0, 0, 0, 0) + pixels + mask

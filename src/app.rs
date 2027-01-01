@@ -1198,9 +1198,7 @@ impl NodesApp {
                 (
                     id,
                     self.layers.selectable(id)
-                        && (temporary.is_some()
-                            || self.canvas.selected.contains(&id)
-                            || preview_mode == 0),
+                        && (temporary.is_some() || self.canvas.selected.contains(&id)),
                 )
             })
             .collect();

@@ -38,56 +38,27 @@ pub(super) enum Icon {
     Shading,
     Search,
     Options,
+    Undo,
+    Redo,
+    Send,
+    Receive,
 }
 
 fn glyph(ui: &Ui, area: Rect, icon: Icon, color: Color32) {
-    let p = ui.painter();
-    let stroke = Stroke::new(1.5_f32, color);
-    let at = |x, y| area.center() + vec2(x, y);
-    let line = |x, y, a, b| {
-        p.line_segment([at(x, y), at(a, b)], stroke);
+    let name = match icon {
+        Icon::Maximize => "maximize",
+        Icon::Split => "split",
+        Icon::Inspector => "inspector",
+        Icon::Shading => "shading",
+        Icon::Search => "search",
+        Icon::Options => "options",
+        Icon::Undo => "undo",
+        Icon::Redo => "redo",
+        Icon::Send => "send",
+        Icon::Receive => "receive",
     };
-    let frame = || {
-        p.rect_stroke(
-            Rect::from_center_size(area.center(), vec2(16., 14.)),
-            2,
-            stroke,
-            StrokeKind::Middle,
-        );
-    };
-    match icon {
-        Icon::Search => {
-            p.circle_stroke(at(-2., -2.), 5.5, stroke);
-            line(2., 2., 7., 7.);
-        }
-        Icon::Maximize => {
-            frame();
-            line(-7., -3., 7., -3.);
-        }
-        Icon::Split => {
-            frame();
-            line(0., -7., 0., 7.);
-        }
-        Icon::Inspector => {
-            for (y, x) in [(-5., 3.), (0., -3.), (5., 1.)] {
-                line(-8., y, 8., y);
-                p.circle_filled(at(x, y), 2.3, color);
-            }
-        }
-        Icon::Shading => {
-            p.circle_stroke(area.center(), 7., stroke);
-            for x in 0..6 {
-                let x = x as f32;
-                let h = (36. - x * x).sqrt();
-                line(x, -h, x, h);
-            }
-        }
-        Icon::Options => {
-            for x in [-6., 0., 6.] {
-                p.circle_filled(at(x, 0.), 1.65, color);
-            }
-        }
-    }
+    let square = Rect::from_center_size(area.center(), Vec2::splat(18.));
+    crate::svg_icon::paint(ui.painter(), square, name, color);
 }
 
 pub(super) fn icon(ui: &mut Ui, image: Icon, active: bool, tip: &str) -> egui::Response {
@@ -95,11 +66,20 @@ pub(super) fn icon(ui: &mut Ui, image: Icon, active: bool, tip: &str) -> egui::R
         Vec2::splat(CONTROL),
         Button::new("").frame(false).selected(active),
     );
+    r.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), active, tip)
+    });
     glyph(
         ui,
         r.rect,
         image,
-        if active { theme::teal() } else { theme::ink() },
+        if !ui.is_enabled() {
+            theme::muted().gamma_multiply(0.5)
+        } else if active {
+            theme::teal()
+        } else {
+            theme::ink()
+        },
     );
     if r.has_focus() {
         ui.painter().rect_stroke(
@@ -112,6 +92,18 @@ pub(super) fn icon(ui: &mut Ui, image: Icon, active: bool, tip: &str) -> egui::R
     r.on_hover_text(tip)
 }
 
+/// A text button with an icon in front of the label.
+pub(super) fn labelled(ui: &mut Ui, image: Icon, text: &str) -> egui::Response {
+    const SPACE: f32 = 18.;
+    let space = egui::Atom::custom(ui.id().with(text), Vec2::splat(SPACE));
+    let button = Button::new((space, text)).atom_ui(ui);
+    let color = ui.style().interact(&button.response).text_color();
+    if let Some(area) = button.rect(ui.id().with(text)) {
+        glyph(ui, area, image, color);
+    }
+    button.response
+}
+
 impl NodesApp {
     pub(super) fn topbar(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("topbar")
@@ -121,17 +113,8 @@ impl NodesApp {
                     let width = ui.available_width();
                     let cad = self.workspace_mode.is_cad();
                     if width >= 740. {
-                        let (r, _) = ui.allocate_exact_size(egui::vec2(22., 22.), Sense::hover());
-                        let a = r.left_bottom() + egui::vec2(3., -4.);
-                        let b = r.center_top() + egui::vec2(0., 4.);
-                        let c = r.right_bottom() - egui::vec2(3., 4.);
-                        for pair in [[a, b], [b, c], [a, c]] {
-                            ui.painter()
-                                .line_segment(pair, Stroke::new(1.8_f32, theme::teal()));
-                        }
-                        for p in [a, b, c] {
-                            ui.painter().circle_filled(p, 2.6, theme::teal());
-                        }
+                        let (r, _) = ui.allocate_exact_size(Vec2::splat(26.), Sense::hover());
+                        crate::svg_icon::paint(ui.painter(), r, "nodes-mark", theme::ink());
                         ui.label(
                             RichText::new("NODES")
                                 .strong()
@@ -328,17 +311,21 @@ impl NodesApp {
                 let redo =
                     HistoryActionDisplay::from_availability(self.can_redo_edit(), Direction::Redo);
                 if ui
-                    .add_enabled(undo.enabled, egui::Button::new("↩"))
-                    .on_disabled_hover_text(&undo.tooltip)
-                    .on_hover_text(&undo.tooltip)
+                    .add_enabled_ui(undo.enabled, |ui| {
+                        icon(ui, Icon::Undo, false, &undo.tooltip)
+                            .on_disabled_hover_text(&undo.tooltip)
+                    })
+                    .inner
                     .clicked()
                 {
                     self.undo(ctx);
                 }
                 if ui
-                    .add_enabled(redo.enabled, egui::Button::new("↪"))
-                    .on_disabled_hover_text(&redo.tooltip)
-                    .on_hover_text(&redo.tooltip)
+                    .add_enabled_ui(redo.enabled, |ui| {
+                        icon(ui, Icon::Redo, false, &redo.tooltip)
+                            .on_disabled_hover_text(&redo.tooltip)
+                    })
+                    .inner
                     .clicked()
                 {
                     self.redo(ctx);
