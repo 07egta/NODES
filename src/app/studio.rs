@@ -114,7 +114,7 @@ impl NodesApp {
                     let cad = self.workspace_mode.is_cad();
                     if width >= 740. {
                         let (r, _) = ui.allocate_exact_size(Vec2::splat(26.), Sense::hover());
-                        crate::svg_icon::paint(ui.painter(), r, "nodes-mark", theme::ink());
+                        crate::svg_icon::paint_logo(ui.painter(), r, "nodes-mark", theme::ink());
                         ui.label(
                             RichText::new("NODES")
                                 .strong()

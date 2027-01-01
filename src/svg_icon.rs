@@ -2,9 +2,13 @@
 //!
 //! The files in `assets/icons` and `assets/logo` use a small subset of SVG: `path` (M L H V C Q Z,
 //! upper case), `circle` and `rect`, with plain attributes. `currentColor` takes the colour given by
-//! the caller. Filled shapes must be convex. The tests read every file and reject anything else.
+//! the caller. Filled shapes must be convex, except in `assets/logo`, which [`paint_logo`] draws as a
+//! texture. The tests read every file and reject anything else.
 use crate::theme;
-use eframe::egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, epaint::PathShape};
+use eframe::egui::{
+    Color32, ColorImage, Painter, Pos2, Rect, Shape, Stroke, TextureHandle, TextureOptions,
+    epaint::PathShape,
+};
 use std::{collections::HashMap, sync::OnceLock};
 
 /// The second colour of an icon; the light theme needs a darker tone of it.
@@ -379,6 +383,32 @@ pub fn paint(painter: &Painter, rect: Rect, name: &str, color: Color32) {
     }
 }
 
+/// Draws a logo from `assets/logo` as an antialiased texture, because egui fills only convex paths.
+/// `tint` colours the `currentColor` parts; pass white to keep the file's own colours.
+pub fn paint_logo(painter: &Painter, rect: Rect, name: &str, tint: Color32) {
+    let Some(icon) = named(name) else { return };
+    let ctx = painter.ctx();
+    let size = rect.width().min(rect.height());
+    let pixels = (size * ctx.pixels_per_point()).ceil().clamp(1., 512.) as usize;
+    let id = eframe::egui::Id::new(("logo", name));
+    let cached = ctx.data(|data| data.get_temp::<(usize, TextureHandle)>(id));
+    let texture = match cached {
+        Some((made_for, texture)) if made_for == pixels => texture,
+        _ => {
+            let image = ColorImage::from_rgba_unmultiplied([pixels; 2], &icon.rasterize(pixels));
+            let texture = ctx.load_texture(name, image, TextureOptions::LINEAR);
+            ctx.data_mut(|data| data.insert_temp(id, (pixels, texture.clone())));
+            texture
+        }
+    };
+    painter.image(
+        texture.id(),
+        Rect::from_center_size(rect.center(), eframe::egui::Vec2::splat(size)),
+        Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.)),
+        tint,
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -393,7 +423,8 @@ mod tests {
                 Form::Circle(center, radius) => (vec![*center], *radius),
                 Form::Path(points, closed) => {
                     assert!(
-                        part.fill.is_none() || *closed && convex(points),
+                        part.fill.is_none()
+                            || *closed && (convex(points) || name.starts_with("nodes-")),
                         "{name}: filled shapes must be closed and convex"
                     );
                     (points.clone(), 0.)
@@ -455,6 +486,9 @@ mod tests {
     fn window_icon_is_opaque_inside_and_clear_outside() {
         let pixels = named("nodes-app-icon").unwrap().rasterize(64);
         assert_eq!(pixels[3], 0);
-        assert_eq!(&pixels[(32 * 64 + 6) * 4..][..4], &[22, 28, 42, 255]);
+        assert_eq!(&pixels[(32 * 64 + 6) * 4..][..4], &[0, 0, 0, 255]);
+        // The middle of the ribbon is white and the gap beside it shows the tile.
+        assert_eq!(&pixels[(32 * 64 + 32) * 4..][..4], &[255; 4]);
+        assert!(pixels[(36 * 64 + 25) * 4] < 90);
     }
 }

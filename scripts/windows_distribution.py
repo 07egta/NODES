@@ -16,6 +16,7 @@ import zipfile
 from packaged_smoke import agent_target
 
 ROOT = Path(__file__).resolve().parents[1]
+LOGO = ROOT / "assets/logo/nodes-app-icon.svg"
 MAX_FILE = 256 * 1024 * 1024
 CRT = re.compile(r"^(?:vcruntime|msvcp|msvcr\d|concrt|vcomp).*\.dll$", re.I)
 BUILD_ID = re.compile(r"[0-9a-f]{12}(?:-test[12])?")
@@ -108,36 +109,41 @@ def pe_imports(data):
 
 
 def icon_bytes():
-    # assets/logo/nodes-app-icon.svg, drawn from distances as a 32-bit ICO DIB.
-    def segment(x, y, a, b):
-        dx, dy = b[0] - a[0], b[1] - a[1]
-        t = max(0, min(1, ((x - a[0])*dx + (y - a[1])*dy) / (dx*dx + dy*dy)))
-        return math.hypot(x - a[0] - t*dx, y - a[1] - t*dy)
+    # assets/logo/nodes-app-icon.svg (one rounded tile, closed M/C paths), drawn from
+    # distances as a 32-bit ICO DIB.
+    def outline(data):
+        start, *curves = data.rstrip("Z").split("C")
+        points = [tuple(map(float, start[1:].split()))]
+        for curve in curves:
+            v = list(map(float, curve.split()))
+            p = [points[-1], *zip(v[::2], v[1::2])]
+            for t in (i/16 for i in range(1, 17)):
+                weights = (1 - t)**3, 3*(1 - t)**2*t, 3*(1 - t)*t*t, t**3
+                points.append(tuple(sum(w*q[i] for w, q in zip(weights, p)) for i in (0, 1)))
+        return list(zip(points, points[1:] + points[:1]))
 
-    def wire(t):
-        weights = (1 - t)**3, 3*(1 - t)**2*t, 3*(1 - t)*t*t, t**3
-        return tuple(sum(w*p[i] for w, p in zip(weights, ((17, 17), (36, 17), (28, 47), (47, 47))))
-                     for i in (0, 1))
+    def signed(x, y, edges):
+        inside, nearest = False, math.inf
+        for (ax, ay), (bx, by) in edges:
+            dx, dy = bx - ax, by - ay
+            if (ay > y) != (by > y) and x < dx*(y - ay)/dy + ax:
+                inside = not inside
+            t = max(0, min(1, ((x - ax)*dx + (y - ay)*dy) / ((dx*dx + dy*dy) or 1)))
+            nearest = min(nearest, math.hypot(x - ax - t*dx, y - ay - t*dy))
+        return -nearest if inside else nearest
 
-    curve = [wire(i/20) for i in range(21)]
+    svg = LOGO.read_text(encoding="utf-8")
+    shapes = [outline(data) for data in re.findall(r'<path d="([^"]+)"', svg)]
+    require(len(shapes) == 3, "unexpected logo shapes")
     pixels = bytearray()
     for y in reversed(range(64)):
         for x in range(64):
             px, py = x + 0.5, y + 0.5
-            qx, qy = abs(px - 32) - 15, abs(py - 32) - 15
-            tile = math.hypot(max(qx, 0), max(qy, 0)) + min(max(qx, qy), 0) - 15
-            pillars = min(segment(px, py, (17, 47), (17, 18)), segment(px, py, (47, 46), (47, 17)))
-            link = min(segment(px, py, a, b) for a, b in zip(curve, curve[1:]))
-            dots = min(math.hypot(px - 17, py - 17), math.hypot(px - 47, py - 47))
-            color, alpha = (0x16, 0x1C, 0x2A), max(0, min(1, 0.5 - tile))
-            for distance, paint in ((abs(tile + 0.75) - 0.75, (0x34, 0x40, 0x5C)),
-                                    (pillars - 3.5, (0xF2, 0xF5, 0xFC)),
-                                    (link - 3.5, (0x5B, 0x9B, 0xFF)),
-                                    (dots - 6.5, (0xFF, 0x8A, 0x65))):
-                cover = max(0, min(1, 0.5 - distance))
-                color = tuple(p*cover + c*(1 - cover) for p, c in zip(paint, color))
-            r, g, b = (round(c) for c in color)
-            pixels.extend((b, g, r, round(alpha*255)))
+            qx, qy = abs(px - 32) - 18, abs(py - 32) - 18
+            tile = math.hypot(max(qx, 0), max(qy, 0)) + min(max(qx, qy), 0) - 14
+            distance = min(signed(px, py, edges) for edges in shapes)
+            white = round(255*max(0, min(1, 0.5 - distance)))
+            pixels.extend((white, white, white, round(255*max(0, min(1, 0.5 - tile)))))
     mask = bytes(64*8)
     dib = struct.pack("<IiiHHIIiiII", 40, 64, 128, 1, 32, 0, len(pixels),
                       0, 0, 0, 0) + pixels + mask

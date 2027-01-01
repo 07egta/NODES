@@ -78,11 +78,11 @@ fn show_with_info(ctx: &egui::Context, open: &mut bool, info: &AboutInfo) -> Opt
                     ui.horizontal(|ui| {
                         let (r, _) =
                             ui.allocate_exact_size(egui::vec2(52., 52.), egui::Sense::hover());
-                        crate::svg_icon::paint(
+                        crate::svg_icon::paint_logo(
                             ui.painter(),
                             r,
                             "nodes-app-icon",
-                            crate::theme::ink(),
+                            egui::Color32::WHITE,
                         );
                         ui.heading("NODES");
                     });
