@@ -6,6 +6,7 @@
 | NODES3D パターン（このページ） | 穴あき板・彫り込み・浮き彫りの模様を作る |
 
 NODES for SolidCraft の組み立ては、下の「組み立て方」のコマンドの最後に `-- nodes-for-solidcraft` を付けます。
+グラフをノード図で編集する版は `-- nodes-for-solidcraft --canvas` で、`dist/nodes-for-solidcraft-canvas.zip` ができます。
 
 ## NODES3D パターン
 

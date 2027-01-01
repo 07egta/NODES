@@ -9,6 +9,10 @@ license = "MIT OR Apache-2.0"
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# The graph as a canvas: needs a SolidCraft whose UI kit has the `graph` control.
+canvas = []
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 sha2 = "=0.11.2"

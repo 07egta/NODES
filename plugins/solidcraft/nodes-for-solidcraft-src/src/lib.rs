@@ -1,4 +1,6 @@
 //! Design-owned NODES workspace. A single host call contains every edit including storage.set.
+#[cfg(any(test, feature = "canvas"))]
+mod canvas;
 #[path = "../../evaluation.rs"]
 mod evaluation;
 mod examples;
@@ -7,6 +9,7 @@ mod plugin;
 mod run;
 #[cfg(test)]
 mod tests;
+mod view;
 
 use nodes::{
     model::{Graph, InputSpec, Node, NodeKind as K},
@@ -118,6 +121,9 @@ pub fn choices(query: &str, current: &str) -> Vec<J> {
     }
     result
 }
+
+/// The most bytes the design keeps for the graph, under the host's 1 MiB for one call.
+const MAX_DOCUMENT: usize = 900_000;
 
 impl State {
     fn new(project: Project) -> Self {
@@ -270,6 +276,11 @@ impl State {
         Ok(true)
     }
     pub fn apply(&mut self, h: &mut impl Host, entry: &str, p: &J) -> R<J> {
+        #[cfg(any(test, feature = "canvas"))]
+        if entry == "panel" && p["path"] == "canvas" {
+            let (entry, p) = canvas::entry(&self.project, string(&p["value"], "text")?)?;
+            return self.apply(h, entry, &p);
+        }
         let mut changed = true;
         let g = &mut self.project.graph;
         match entry {
@@ -288,7 +299,12 @@ impl State {
                 let kind: K = serde_json::from_value(p["kind"].clone())
                     .map_err(|_| "検索してノードを選んでください。")?;
                 let i = g.nodes.len();
-                let nid = g.add(kind, [(i % 5) as f32 * 240., (i / 5) as f32 * 250.])?;
+                let place = |key: &str, free: f32| p[key].as_f64().map_or(free, |v| v as f32);
+                let at = [
+                    place("x", (i % 5) as f32 * 240.),
+                    place("y", (i / 5) as f32 * 250.),
+                ];
+                let nid = g.add(kind, at)?;
                 let n = g.node_mut(nid).unwrap();
                 if let Some(name) = p["name"].as_str().filter(|s| !s.is_empty()) {
                     n.name = name.into()
@@ -321,6 +337,12 @@ impl State {
                 g.remove_nodes_checked(&[nid].into())?;
                 self.selected = None
             }
+            "move" => {
+                let node = g.node_mut(id(p, "id")?).ok_or("ノードが見つかりません。")?;
+                let place = |key: &str| p[key].as_f64().map(|v| v as f32);
+                node.position = [place("x"), place("y")].map(|v| v.unwrap_or_default());
+                changed = false;
+            }
             "set" => self.set(
                 id(p, "node")?,
                 string(p, "input")?,
@@ -342,11 +364,9 @@ impl State {
             || entry == "example" && p["run"] == true
             || changed && self.auto && matches!(entry, "panel" | "set")
         {
-            let link = run::build(h, &self.project.graph, self.link.as_ref())?;
-            let built = link.is_some();
-            if let Some(link) = link {
+            let built = run::build(h, &self.project.graph, &mut self.link)?;
+            if let Some(link) = self.link.as_ref().filter(|_| built) {
                 self.status = link.summary();
-                self.link = Some(link);
             } else {
                 self.status = run::PREPARED.into();
             }
@@ -356,8 +376,18 @@ impl State {
                 self.status.push_str(" · ベイク済み");
             }
         }
-        let document = serde_json::to_value(&*self).map_err(|e| e.to_string())?;
-        if document.to_string().len() > 900_000 {
+        #[cfg_attr(not(feature = "canvas"), expect(unused_mut))]
+        let mut document = serde_json::to_value(&*self).map_err(|e| e.to_string())?;
+        // SolidCraft shows this again after an undo, a redo or opening the design.
+        // A graph so large that both don't fit is kept without it; 再表示 shows it then.
+        #[cfg(feature = "canvas")]
+        {
+            let panels = view::panels(self);
+            if document.to_string().len() + panels.to_string().len() < MAX_DOCUMENT {
+                document["solidcraft_panels"] = panels;
+            }
+        }
+        if document.to_string().len() > MAX_DOCUMENT {
             return Err("設計内データが 900 KB を超えました。グラフを分割してください。".into());
         }
         h.call("storage.set", json!({"document":document}))?;

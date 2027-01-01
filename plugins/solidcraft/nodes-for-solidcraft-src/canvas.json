@@ -1,0 +1,43 @@
+{
+  "ui_version": 2,
+  "panel": {
+    "id": "graph",
+    "title": "グラフ",
+    "zones": ["bottom"],
+    "default_height": 420.0,
+    "layout": {
+      "root": 0,
+      "nodes": [
+        { "widget": { "group": [1, 2] } },
+        {
+          "widget": {
+            "toolbar": [
+              { "label": "実行", "icon": null, "entry": "run" },
+              { "label": "ベイク", "icon": null, "entry": "bake" },
+              { "label": "再表示", "icon": null, "entry": "refresh" }
+            ]
+          }
+        },
+        {
+          "widget": {
+            "controls": {
+              "root": {
+                "control": "graph",
+                "id": "canvas",
+                "graph": { "bind": "/graph" },
+                "palette": { "bind": "/palette" },
+                "search_hint": "ノードを検索して追加",
+                "empty": "「再表示」で、保存したグラフとノードの検索欄が出ます。「部品例」からも始められます。",
+                "on_change": "panel"
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "workspace_panels": [
+    ["right", ["parameters", "results"]],
+    ["bottom", ["graph"]]
+  ]
+}

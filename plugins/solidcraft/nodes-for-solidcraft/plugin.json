@@ -599,7 +599,8 @@
           "id": "results",
           "title": "結果と問題",
           "zones": [
-            "bottom"
+            "bottom",
+            "right"
           ],
           "layout": {
             "root": 0,
@@ -704,7 +705,7 @@
           "builtin_panels": [
             "browser"
           ],
-          "on_enter": "refresh",
+          "on_enter": null,
           "on_exit": null
         }
       ]

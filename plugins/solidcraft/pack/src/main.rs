@@ -8,6 +8,8 @@
 //! ```sh
 //! cargo run --release --manifest-path plugins/solidcraft/pack/Cargo.toml
 //! ```
+//!
+//! `nodes-for-solidcraft --canvas` は、グラフをノード図で編集する版を `dist/nodes-for-solidcraft-canvas` に作る。
 
 use serde_json::Value;
 use std::{
@@ -49,8 +51,22 @@ fn run() -> Result<(), String> {
         .parent()
         .ok_or("フォルダーが見つかりません")?;
     let source = root.join(format!("{id}-src"));
-    let package = root.join(id);
-    let core = fs::read(build(&source, id)?).map_err(|e| e.to_string())?;
+    let canvas = env::args().nth(2).as_deref() == Some("--canvas");
+    if canvas && id != WORKSPACE {
+        return Err("--canvas は nodes-for-solidcraft だけで使えます。".into());
+    }
+    let dist = root.join("dist");
+    let name = if canvas {
+        format!("{id}-canvas")
+    } else {
+        id.to_string()
+    };
+    let package = if canvas {
+        canvas_package(&root.join(id), &source, &dist.join(&name))?
+    } else {
+        root.join(id)
+    };
+    let core = fs::read(build(&source, id, canvas)?).map_err(|e| e.to_string())?;
     let component = component(&core)?;
     println!("{:.1} MB → {:.1} MB", mb(core.len()), mb(component.len()));
     if component.len() > MOST_BYTES {
@@ -61,12 +77,41 @@ fn run() -> Result<(), String> {
     }
     write(&package.join(format!("{id}.wasm")), &component)?;
     write(&package.join(NOTICES), notices(&source)?.as_bytes())?;
-    let dist = root.join("dist");
     fs::create_dir_all(&dist).map_err(|e| e.to_string())?;
-    let zip = dist.join(format!("{id}.zip"));
+    let zip = dist.join(format!("{name}.zip"));
     write(&zip, &archive(&package, id)?)?;
     println!("{}", zip.display());
     Ok(())
+}
+
+/// ノード図版のパッケージ。設定は元の `plugin.json` に `canvas.json` を当てて作る。
+fn canvas_package(from: &Path, source: &Path, to: &Path) -> Result<PathBuf, String> {
+    let read = |path: PathBuf| -> Result<Value, String> {
+        let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+    };
+    // 前に作った版の残りを混ぜない。
+    if to.exists() {
+        fs::remove_dir_all(to).map_err(|e| e.to_string())?;
+    }
+    for folder in ["icons", "tests"] {
+        fs::create_dir_all(to.join(folder)).map_err(|e| e.to_string())?;
+        for file in fs::read_dir(from.join(folder)).map_err(|e| e.to_string())? {
+            let file = file.map_err(|e| e.to_string())?;
+            fs::copy(file.path(), to.join(folder).join(file.file_name()))
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    fs::copy(from.join("README.md"), to.join("README.md")).map_err(|e| e.to_string())?;
+    let mut manifest = read(from.join("plugin.json"))?;
+    let canvas = read(source.join("canvas.json"))?;
+    let ui = &mut manifest["runtime"]["ui"];
+    ui["ui_version"] = canvas["ui_version"].clone();
+    ui["panels"][0] = canvas["panel"].clone();
+    ui["workspaces"][0]["panels"] = canvas["workspace_panels"].clone();
+    let text = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
+    write(&to.join("plugin.json"), &text)?;
+    Ok(to.to_path_buf())
 }
 
 fn mb(bytes: usize) -> f64 {
@@ -78,7 +123,7 @@ fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 /// 出力先は `CARGO_TARGET_DIR` があればそれに従う。
-fn build(source: &Path, id: &str) -> Result<PathBuf, String> {
+fn build(source: &Path, id: &str, canvas: bool) -> Result<PathBuf, String> {
     let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let target =
         env::var_os("CARGO_TARGET_DIR").map_or_else(|| source.join("target"), PathBuf::from);
@@ -93,6 +138,7 @@ fn build(source: &Path, id: &str) -> Result<PathBuf, String> {
             "--target-dir",
         ])
         .arg(&target)
+        .args(canvas.then_some("--features=canvas"))
         .current_dir(source)
         .status()
         .map_err(|e| e.to_string())?;

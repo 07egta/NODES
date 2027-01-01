@@ -70,152 +70,46 @@ impl dialog_provider::Guest for Plugin {
     }
 }
 
-fn put(out: &mut Vec<Datum>, path: &str, value: V) {
-    out.push(Datum {
-        path: path.into(),
-        value,
-    })
-}
-fn row(out: &mut Vec<Datum>, table: &str, i: usize, id: String, fields: &[(&str, String)]) {
-    let key = format!("/{table}/{i}");
-    put(out, &format!("{key}/id"), V::Text(id));
-    for (k, v) in fields {
-        put(out, &format!("{key}/{k}"), V::Text(v.clone()))
-    }
+/// Every value in `value` under its path, as the host flattens what a design stores.
+fn flatten(path: String, value: J, out: &mut Vec<Datum>) {
+    let value = match value {
+        J::Object(fields) => {
+            return fields
+                .into_iter()
+                .for_each(|(key, value)| flatten(format!("{path}/{key}"), value, out));
+        }
+        J::Array(items) => {
+            return items
+                .into_iter()
+                .enumerate()
+                .for_each(|(i, value)| flatten(format!("{path}/{i}"), value, out));
+        }
+        J::Null => return,
+        J::Bool(flag) => V::Flag(flag),
+        J::Number(number) => match number.as_i64() {
+            Some(whole) => V::Integer(whole),
+            None => V::Number(number.as_f64().unwrap_or_default()),
+        },
+        J::String(text) => V::Text(text),
+    };
+    out.push(Datum { path, value });
 }
 fn display(state: &State) -> Result<(), Error> {
-    let mut graph = Vec::new();
-    let mut wires = Vec::new();
-    let mut params = Vec::new();
-    let mut results = Vec::new();
-    let mut i = 0;
-    let mut j = 0;
-    for n in &state.project.graph.nodes {
-        row(
-            &mut graph,
-            "tree",
-            i,
-            n.id.to_string(),
-            &[
-                ("name", format!("#{} {}", n.id, n.name)),
-                ("port", format!("{:?}", n.kind.spec().output)),
-            ],
-        );
-        i += 1;
-        for s in n.kind.spec().inputs {
-            let key = format!("{}/{}", n.id, s.key);
-            let source = n.inputs.get(s.key);
-            let caption = source.map(|f| format!(" ← #{f}")).unwrap_or_default();
-            row(
-                &mut graph,
-                "tree",
-                i,
-                key.clone(),
-                &[
-                    ("name", format!("  └ {}{}", s.label, caption)),
-                    ("port", s.key.into()),
-                ],
-            );
-            put(&mut graph, &format!("/tree/{i}/indent"), V::Integer(1));
-            i += 1;
-            if let Some(source) = source {
-                row(
-                    &mut wires,
-                    "wires",
-                    j,
-                    key,
-                    &[
-                        ("from", format!("#{source}")),
-                        ("to", format!("#{} {}", n.id, n.name)),
-                        ("input", s.key.into()),
-                    ],
-                );
-                j += 1
-            }
+    let J::Object(panels) = view::panels(state) else {
+        return Ok(());
+    };
+    for (name, value) in panels {
+        let mut values = Vec::new();
+        flatten(String::new(), value, &mut values);
+        // The same in every design, so it isn't stored with the rest.
+        #[cfg(feature = "canvas")]
+        if name == "graph" {
+            let palette = canvas::palette().to_string();
+            flatten("/palette".into(), palette.into(), &mut values);
         }
-    }
-    for (i, (n, s, value)) in parameters(&state.project).into_iter().enumerate() {
-        let label = format!("#{} {} · {}", n.id, n.name, s.label);
-        row(
-            &mut params,
-            "params",
-            i,
-            format!("{}/{}", n.id, s.key),
-            &[("name", label.clone()), ("value", value.to_string())],
-        );
-        if state
-            .selected
-            .as_ref()
-            .is_some_and(|(node, key)| *node == n.id && key == s.key)
-        {
-            row(
-                &mut params,
-                "active",
-                0,
-                "selected".into(),
-                &[
-                    ("name", label),
-                    ("range", format!("{}〜{} · ±{}", s.min, s.max, s.step)),
-                ],
-            );
-            put(&mut params, "/edit/value", V::Number(value));
-            put(&mut params, "/edit/toggle", V::Flag(value == 1.));
-            put(
-                &mut params,
-                "/edit/axis",
-                V::Text(
-                    ["X", "Y", "Z"]
-                        .get(value as usize)
-                        .unwrap_or(&"Z")
-                        .to_string(),
-                ),
-            );
-            put(&mut params, "/edit/step", V::Text("・".into()));
-        }
-    }
-    put(&mut params, "/edit/auto", V::Flag(state.auto));
-    row(
-        &mut results,
-        "results",
-        0,
-        "status".into(),
-        &[
-            ("name", state.project.name.clone()),
-            ("status", state.status.clone()),
-        ],
-    );
-    let mut r = 1;
-    for n in &state.project.graph.nodes {
-        for s in n.kind.spec().inputs {
-            if s.default.is_none()
-                && !n.inputs.contains_key(s.key)
-                && !n.off
-                && n.baked.is_none()
-                && n.kind != K::SolidcraftCommand
-            {
-                row(
-                    &mut results,
-                    "results",
-                    r,
-                    r.to_string(),
-                    &[
-                        ("name", format!("#{} {}", n.id, n.name)),
-                        ("status", format!("未接続 · {} ({})", s.label, s.key)),
-                    ],
-                );
-                r += 1;
-            }
-        }
-    }
-    for (name, values) in [
-        ("graph", graph),
-        ("parameters", params),
-        ("wires", wires),
-        ("results", results),
-    ] {
-        ui::clear_data(name)?;
+        ui::clear_data(&name)?;
         if !values.is_empty() {
-            ui::set_data(name, &values)?
+            ui::set_data(&name, &values)?
         }
     }
     Ok(())
@@ -280,6 +174,10 @@ fn widget(w: &J) -> ui::Widget {
             on_edit: None,
         });
     }
+    // The interface has no case for controls: the host puts the manifest's tree here.
+    if w.get("controls").is_some() {
+        return Widget::EmptyState("ノード図".into());
+    }
     let form = &w["form"];
     Widget::Form(FormSpec {
         bind: s(&form["bind"]),
@@ -302,12 +200,22 @@ fn widget(w: &J) -> ui::Widget {
 impl ui_provider::Guest for Plugin {
     fn describe() -> ui::Declarations {
         use ui::*;
-        let manifest: J =
+        #[cfg_attr(not(feature = "canvas"), expect(unused_mut))]
+        let mut manifest: J =
             serde_json::from_str(include_str!("../../nodes-for-solidcraft/plugin.json")).unwrap();
+        // The packer makes the same changes to the manifest it ships.
+        #[cfg(feature = "canvas")]
+        {
+            let canvas: J = serde_json::from_str(include_str!("../canvas.json")).unwrap();
+            let ui = &mut manifest["runtime"]["ui"];
+            ui["ui_version"] = canvas["ui_version"].clone();
+            ui["panels"][0] = canvas["panel"].clone();
+            ui["workspaces"][0]["panels"] = canvas["workspace_panels"].clone();
+        }
         let d = &manifest["runtime"]["ui"];
         let ws = &d["workspaces"][0];
         Declarations {
-            ui_version: 1,
+            ui_version: d["ui_version"].as_u64().unwrap() as u32,
             panels: list(&d["panels"])
                 .iter()
                 .map(|p| PanelSpec {
@@ -335,7 +243,8 @@ impl ui_provider::Guest for Plugin {
                     .map(|z| (dock(&z[0]), strings(&z[1])))
                     .collect(),
                 builtin_panels: strings(&ws["builtin_panels"]),
-                on_enter: Some(s(&ws["on_enter"])),
+                // SolidCraft allows this entry 1,000,000 fuel; showing the smallest graph takes 15,000,000.
+                on_enter: None,
                 on_exit: None,
                 ribbon: list(&ws["ribbon"])
                     .iter()

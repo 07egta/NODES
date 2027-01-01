@@ -30,8 +30,7 @@ impl Link {
     }
 }
 
-const UNSAFE: &str =
-    "以前の履歴を安全に更新できません。元の配線・履歴を戻すか、新しい設計で実行してください。";
+const UNSAFE: &str = "グラフで作った形に手で加えた変更があるため、作り直せません。加えた履歴を元に戻すか、先に「ベイク」してください。";
 fn doc(h: &mut impl Host) -> R<J> {
     let d = h.call("document.inspect", json!({}))?;
     let rows = d["timeline"].as_array().ok_or(UNSAFE)?;
@@ -62,8 +61,39 @@ fn fingerprint(h: &mut impl Host, feature: u64) -> R<String> {
 /// through a file needs two calls: the first writes the file, the second inserts it.
 pub const PREPARED: &str = "交換ファイルを用意しました。もう一度「実行」してください。";
 
-/// `None`: exchange files were written and the design is unchanged; run once more.
-pub fn build(h: &mut impl Host, graph: &Graph, old: Option<&Link>) -> R<Option<Link>> {
+/// Builds the graph and records what it made in `link`. `false`: exchange files were written and
+/// nothing is built yet; run once more.
+///
+/// New values are put into the features the last run made. Where that can't be done, as after a
+/// wiring change, those features are deleted and made anew, but only while they are all the
+/// design has and nobody changed them: what the user added by hand is never lost.
+pub fn build(h: &mut impl Host, graph: &Graph, link: &mut Option<Link>) -> R<bool> {
+    let made = match update(h, graph, link.as_ref()) {
+        Err(problem) if problem.starts_with(UNSAFE) && link.is_some() => {
+            let owned = link.as_ref().map(|l| &l.features).ok_or(UNSAFE)?;
+            let rows = doc(h)?["timeline"].as_array().map_or(0, Vec::len);
+            // A failed update may have changed some of them, so `update` says who changed them.
+            if problem.ends_with(EDITED) || rows != owned.len() {
+                return Err(UNSAFE.into());
+            }
+            let features: Vec<_> = owned.keys().copied().collect();
+            h.call("timeline.delete", json!({"features":features}))?;
+            *link = None;
+            update(h, graph, None)?
+        }
+        made => made?,
+    };
+    let built = made.is_some();
+    if built {
+        *link = made;
+    }
+    Ok(built)
+}
+
+/// Ends the problem when the user changed or deleted a feature the last run made.
+const EDITED: &str = "（手で変更済み）";
+
+fn update(h: &mut impl Host, graph: &Graph, old: Option<&Link>) -> R<Option<Link>> {
     let before = doc(h)?;
     let existing: BTreeSet<_> = before["timeline"]
         .as_array()
@@ -73,8 +103,8 @@ pub fn build(h: &mut impl Host, graph: &Graph, old: Option<&Link>) -> R<Option<L
         .collect::<R<_>>()?;
     if let Some(link) = old {
         for (&feature, mark) in &link.features {
-            if !existing.contains(&feature) || fingerprint(h, feature)? != *mark {
-                return Err(UNSAFE.into());
+            if !existing.contains(&feature) || fingerprint(h, feature).as_ref() != Ok(mark) {
+                return Err(format!("{UNSAFE}{EDITED}"));
             }
         }
     }
@@ -221,6 +251,7 @@ impl<H: Host> Builder<'_, H> {
                     "plastic.boss" => &["diameter", "height", "hole_diameter", "hole_depth"],
                     "solid.pattern.rectangular" => &["spacing1"],
                     "solid.pattern.circular" => &["angle"],
+                    "solid.cell_grid" => &["size", "web", "depth"],
                     _ => return Err(UNSAFE.into()),
                 };
                 let mut previous = step.args.clone();
