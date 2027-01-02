@@ -2,7 +2,7 @@
 Base: `b7cce51949ef229eb655bd004d87ee9880d739ac`. Candidate; build, tests and application runtime not verified.
 
 ## Existing assets
-SolidCraft 0.26.0 was already vendored from melt3D (7f18150), MIT OR Apache-2.0.
+SolidCraft 0.26.0 was already vendored from Blood (7f18150), MIT OR Apache-2.0.
 See [provenance](../SOLIDCRAFT_CHANGES.md). Reuse, no new dependency.
 GH1 Deconstruct Brep has three outputs; NODES currently exposes one output per node.
 Existing BrepFaces/Edges/Vertices use the restricted Solid type, not exact Brep.

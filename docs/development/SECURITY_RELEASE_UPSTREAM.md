@@ -38,7 +38,7 @@ Windows は target を x86_64-pc-windows-msvc にし UTF-8 (BOMなし) で metad
 
 | 上流 | 現行 pin / 取り込み | 注意 |
 | --- | --- | --- |
-| tangency-labs/solidcraft | melt3D 7f18150bdcc156944fee71617705d66213757dab, SolidCraft 0.26.0 | upstream original revision と fork の差を別確認 |
+| tangency-labs/solidcraft | Blood 7f18150bdcc156944fee71617705d66213757dab, SolidCraft 0.26.0 | upstream original revision と fork の差を別確認 |
 | ricosjp/truck / matext4cgmath | SolidCraft 経由 vendor 5 crate（Cargo.toml/lock） | 個別 upstream exact SHA は未確認、推測しない |
 | virtualritz/monstertruck | 467ac2f50bdca4dd75c6f3d220909443d8853d04（KERNEL_EVOLUTION_OMEGA01.md）、#287 | crate 全体でなく局所基底の移植。上流 HEAD と pin の差は更新候補にすぎない |
 | cadmpeg/cadmpeg | 9d7592c64b11bd8dcdac7794087f050506619b75 / 0.6.12 | Rhino codec の4ファイル変更は既存 vendor 記録を保持 |

@@ -71,5 +71,5 @@ pub fn finite_or(x: f64, fallback: f64) -> f64 {
 #[cfg(test)]
 mod tests;
 
-// Melt 3D mesh extraction; the upstream SolidCraft geometry API stays unchanged.
+// Blood mesh extraction; the upstream SolidCraft geometry API stays unchanged.
 pub mod melt;

@@ -1,5 +1,5 @@
 # Vendored from SolidCraft (MIT OR Apache-2.0, https://github.com/tangency-labs/solidcraft) via the
-# owner's melt3D fork. Changes are logged in docs/SOLIDCRAFT_CHANGES.md.
+# owner's Blood fork. Changes are logged in docs/SOLIDCRAFT_CHANGES.md.
 [package]
 name = "solidcraft-kernel"
 description = "SolidCraft B-rep kernel (solids, booleans, fillets, tessellation, STEP) on vendored truck, vendored into NODES"

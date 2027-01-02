@@ -3445,7 +3445,7 @@ fn category_icon(category: &str) -> &'static str {
     }
 }
 
-/// Melt 3D icon proportions: a 64-unit box with outlines of 4 units, round caps and joins,
+/// Blood icon proportions: a 64-unit box with outlines of 4 units, round caps and joins,
 /// and a margin of 6 units. Icons carry no text.
 const BOX_UNITS: f32 = 64.0;
 const OUTLINE_UNITS: f32 = 4.0;
