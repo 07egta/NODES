@@ -3,7 +3,7 @@ use crate::theme;
 use eframe::egui::{self, RichText};
 use nodes::{
     cluster,
-    model::{Graph, NodeId, NodeKind},
+    model::{Graph, Node, NodeId, NodeKind},
     script,
 };
 
@@ -86,6 +86,166 @@ pub fn script_editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) {
         base = buffer.clone();
     }
     ui.data_mut(|d| d.insert_temp(key, (buffer, base)));
+}
+
+#[derive(Clone, Default)]
+struct OptimizerEditDocument {
+    revision: u64,
+    widgets: std::collections::BTreeSet<NodeId>,
+    buffers: std::collections::BTreeMap<NodeId, (String, String)>,
+}
+
+fn optimizer_edits_key() -> egui::Id {
+    egui::Id::new("optimizer_script_edit_document")
+}
+
+fn optimizer_widget_id(revision: u64, id: NodeId) -> egui::Id {
+    egui::Id::new(("optimizer_script", revision, id))
+}
+
+/// Clear drafts and the TextEdit identity on document replacement. A different
+/// document can have the same numeric NodeId and the same last-saved script.
+pub(crate) fn optimizer_project_changed(ctx: &egui::Context) {
+    let retired = ctx.data_mut(|data| {
+        let edits = data.get_temp_mut_or_default::<OptimizerEditDocument>(optimizer_edits_key());
+        let revision = edits.revision;
+        let widgets = std::mem::take(&mut edits.widgets);
+        edits.revision = edits.revision.wrapping_add(1);
+        edits.buffers.clear();
+        let retired: Vec<_> = widgets
+            .into_iter()
+            .map(|id| optimizer_widget_id(revision, id))
+            .collect();
+        for &id in &retired {
+            data.remove::<egui::text_edit::TextEditState>(id);
+        }
+        retired
+    });
+    if !retired.is_empty() {
+        ctx.memory_mut(|memory| {
+            if let Some(id) = memory.focused()
+                && retired.contains(&id)
+            {
+                memory.surrender_focus(id);
+            }
+        });
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OptimizerScriptKind {
+    SingleLine,
+    WiredMethod,
+    Objectives,
+}
+
+fn optimizer_script_kind(node: &Node) -> OptimizerScriptKind {
+    if node.kind != NodeKind::OptEvolution {
+        return OptimizerScriptKind::SingleLine;
+    }
+    if node.inputs.contains_key("method") {
+        return OptimizerScriptKind::WiredMethod;
+    }
+    if node.params.get("method").copied().unwrap_or(0.) == 2. {
+        OptimizerScriptKind::Objectives
+    } else {
+        OptimizerScriptKind::SingleLine
+    }
+}
+
+/// Expression editor for optimization and iteration nodes.
+///
+/// Unconnected `OptEvolution` method 2 edits newline-separated objectives
+/// using the evaluator's parser. A wired method stays multiline because its
+/// solver is only known during evaluation. Multiline edits are capped at the
+/// persisted node script limit and never commit an oversized buffer.
+pub fn optimizer_expression_editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) {
+    let kind = {
+        let Some(node) = graph.node(id) else {
+            return;
+        };
+        optimizer_script_kind(node)
+    };
+    ui.label(theme::small(
+        "最適化: x は探索変数。反復: x は前回の値、y は反復番号。",
+    ));
+    let Some(node) = graph.node_mut(id) else {
+        return;
+    };
+    match kind {
+        OptimizerScriptKind::SingleLine => {
+            ui.add(
+                egui::TextEdit::singleline(&mut node.script).char_limit(nodes::expr::MAX_EXPR_LEN),
+            );
+            if let Err(error) = nodes::expr::parse(&node.script) {
+                ui.label(theme::small(error));
+            }
+            return;
+        }
+        OptimizerScriptKind::Objectives => {
+            ui.label(theme::small(
+                "NSGA-II: 目的式を1行に1つ、1〜8行で入力します（空行は無視）。",
+            ));
+        }
+        OptimizerScriptKind::WiredMethod => {
+            ui.label(theme::small(
+                "解法ポート接続中: 式の検証と有効な解法は評価時に決まります。",
+            ));
+        }
+    }
+    let (revision, draft) = ui.data_mut(|data| {
+        let edits = data.get_temp_mut_or_default::<OptimizerEditDocument>(optimizer_edits_key());
+        edits.widgets.insert(id);
+        (edits.revision, edits.buffers.remove(&id))
+    });
+    let (mut buffer, mut base) =
+        draft.unwrap_or_else(|| (node.script.clone(), node.script.clone()));
+    if base != node.script {
+        buffer = node.script.clone();
+        base = node.script.clone();
+    }
+    let limit = nodes::script::MAX_SCRIPT_BYTES;
+    let mut edit = egui::TextEdit::multiline(&mut buffer)
+        .id(optimizer_widget_id(revision, id))
+        .code_editor()
+        .desired_rows(3)
+        .desired_width(f32::INFINITY)
+        .char_limit(limit + 1);
+    if kind == OptimizerScriptKind::Objectives {
+        edit = edit.hint_text("例: (x - 1)^2 + y^2\n    (x - 3)^2 + y^2");
+    }
+    ui.add(edit);
+    if buffer.len() > limit {
+        ui.colored_label(
+            theme::error(),
+            format!("式が長すぎます（上限 {limit} バイト）。以前の式を保持しています。"),
+        );
+    } else {
+        if buffer != node.script {
+            node.script = buffer.clone();
+        }
+        base = buffer.clone();
+        if kind == OptimizerScriptKind::Objectives {
+            match nodes::optimization_nodes::objective_lines(&buffer) {
+                Ok(lines) => {
+                    ui.label(theme::small(format!(
+                        "NSGA-II の目的式: {} 行",
+                        lines.len()
+                    )));
+                }
+                Err(error) => {
+                    ui.colored_label(theme::error(), error);
+                }
+            }
+        }
+    }
+    if buffer != base {
+        ui.data_mut(|data| {
+            data.get_temp_mut_or_default::<OptimizerEditDocument>(optimizer_edits_key())
+                .buffers
+                .insert(id, (buffer, base));
+        });
+    }
 }
 
 /// Names are taken from the parsed tree, not guessed from the source text.
@@ -758,5 +918,199 @@ mod formula_overflow_tests {
         assert!(painted(&draft, "使用変数: なし").is_some());
         edit.click("適用");
         assert_eq!(edit.applied(), "1 / 0");
+    }
+
+    struct Optimizer {
+        ctx: egui::Context,
+        graph: Graph,
+        id: NodeId,
+    }
+
+    impl Optimizer {
+        fn evolution(method: f64) -> Self {
+            let mut graph = Graph::default();
+            let id = graph.add(NodeKind::OptEvolution, [0., 0.]).unwrap();
+            let node = graph.node_mut(id).unwrap();
+            node.script = OLD.into();
+            node.params.insert("method".into(), method);
+            Self {
+                ctx: egui::Context::default(),
+                graph,
+                id,
+            }
+        }
+
+        fn set_method(&mut self, method: f64) {
+            self.graph
+                .node_mut(self.id)
+                .unwrap()
+                .params
+                .insert("method".into(), method);
+        }
+
+        fn frame(&mut self, events: Vec<Event>) -> FullOutput {
+            self.ctx.run(
+                RawInput {
+                    // Oversized pastes wrap into many rows; keep the diagnostic
+                    // below the editor inside the viewport's clip rect.
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600., 1600.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        optimizer_expression_editor(ui, &mut self.graph, self.id);
+                    });
+                },
+            )
+        }
+
+        fn focus(&mut self) {
+            self.frame(vec![]);
+            let id = self.id;
+            let field = self.ctx.data_mut(|data| {
+                let edits =
+                    data.get_temp_mut_or_default::<OptimizerEditDocument>(optimizer_edits_key());
+                optimizer_widget_id(edits.revision, id)
+            });
+            self.ctx.memory_mut(|memory| memory.request_focus(field));
+            self.frame(vec![]);
+        }
+
+        fn paste(&mut self, text: &str) -> FullOutput {
+            self.frame(vec![
+                key(Key::A, Modifiers::COMMAND | Modifiers::CTRL),
+                Event::Paste(text.into()),
+            ])
+        }
+
+        fn script(&self) -> &str {
+            &self.graph.node(self.id).unwrap().script
+        }
+    }
+
+    #[test]
+    fn optimizer_method_two_validates_objectives_and_respects_script_limit() {
+        let mut edit = Optimizer::evolution(2.);
+        edit.focus();
+        let long_a = format!("x{}", " + 1".repeat(40));
+        let long_b = format!("y{}", " + 2".repeat(40));
+        let objectives = format!(" {long_a} \n\n {long_b} ");
+        assert!(objectives.chars().count() > expr::MAX_EXPR_LEN);
+        let frame = edit.paste(&objectives);
+        assert_eq!(edit.script(), objectives);
+        assert!(painted(&frame, "NSGA-II の目的式: 2 行").is_some());
+
+        let oversized = "あ".repeat(3_000);
+        assert!(oversized.len() > script::MAX_SCRIPT_BYTES);
+        assert!(oversized.chars().count() <= script::MAX_SCRIPT_BYTES);
+        let frame = edit.paste(&oversized);
+        assert_eq!(edit.script(), objectives);
+        let limit_note = format!("上限 {} バイト", script::MAX_SCRIPT_BYTES);
+        assert!(painted(&frame, &limit_note).is_some());
+
+        let too_many = format!("{}x", "x\n".repeat(8));
+        let expected = nodes::optimization_nodes::objective_lines(&too_many).unwrap_err();
+        let frame = edit.paste(&too_many);
+        assert_eq!(edit.script(), too_many);
+        assert!(painted(&frame, &expected).is_some());
+    }
+
+    #[test]
+    fn optimizer_method_switch_preserves_multiline_and_others_stay_single_line() {
+        let mut edit = Optimizer::evolution(2.);
+        edit.focus();
+        let lines = "x + 1\ny + 1";
+        edit.paste(lines);
+
+        edit.set_method(0.);
+        let frame = edit.frame(vec![]);
+        assert_eq!(edit.script(), lines);
+        assert!(painted(&frame, &expr::parse(lines).unwrap_err()).is_some());
+        assert!(painted(&frame, "NSGA-II の目的式").is_none());
+
+        edit.set_method(1.);
+        assert_eq!(
+            optimizer_script_kind(edit.graph.node(edit.id).unwrap()),
+            OptimizerScriptKind::SingleLine
+        );
+        edit.set_method(2.);
+        let frame = edit.frame(vec![]);
+        assert_eq!(edit.script(), lines);
+        assert!(painted(&frame, "NSGA-II の目的式: 2 行").is_some());
+
+        let mut grid = Graph::default();
+        let grid_id = grid.add(NodeKind::OptGridSearch, [0., 0.]).unwrap();
+        assert_eq!(
+            optimizer_script_kind(grid.node(grid_id).unwrap()),
+            OptimizerScriptKind::SingleLine
+        );
+    }
+
+    #[test]
+    fn optimizer_wired_method_is_bounded_multiline_without_false_validation() {
+        let mut edit = Optimizer::evolution(2.);
+        let number = edit.graph.add(NodeKind::Number, [200., 0.]).unwrap();
+        edit.graph.connect(number, edit.id, "method").unwrap();
+        assert_eq!(
+            optimizer_script_kind(edit.graph.node(edit.id).unwrap()),
+            OptimizerScriptKind::WiredMethod
+        );
+
+        edit.focus();
+        let lines = "x + 1\ny + 1";
+        let frame = edit.paste(lines);
+        assert_eq!(edit.script(), lines);
+        assert!(painted(&frame, "式の検証と有効な解法は評価時に決まります").is_some());
+        assert!(painted(&frame, &expr::parse(lines).unwrap_err()).is_none());
+
+        let oversized = "あ".repeat(3_000);
+        let frame = edit.paste(&oversized);
+        assert_eq!(edit.script(), lines);
+        let limit_note = format!("上限 {} バイト", script::MAX_SCRIPT_BYTES);
+        assert!(painted(&frame, &limit_note).is_some());
+    }
+
+    #[test]
+    fn optimizer_replacement_document_with_same_id_and_script_drops_oversized_draft() {
+        let mut edit = Optimizer::evolution(2.);
+        edit.focus();
+        let oversized = "あ".repeat(3_000);
+        let limit_note = format!("上限 {} バイト", script::MAX_SCRIPT_BYTES);
+        let frame = edit.paste(&oversized);
+        assert_eq!(edit.script(), OLD);
+        assert!(painted(&frame, &limit_note).is_some());
+
+        let mut replacement = Graph::default();
+        let replacement_id = replacement.add(NodeKind::OptEvolution, [0., 0.]).unwrap();
+        assert_eq!(replacement_id, edit.id);
+        let node = replacement.node_mut(replacement_id).unwrap();
+        node.script = OLD.into();
+        node.params.insert("method".into(), 2.);
+        let id = edit.id;
+        let old_widget = edit.ctx.data_mut(|data| {
+            let edits =
+                data.get_temp_mut_or_default::<OptimizerEditDocument>(optimizer_edits_key());
+            optimizer_widget_id(edits.revision, id)
+        });
+        assert!(edit.ctx.data_mut(|data| {
+            data.get_persisted::<egui::text_edit::TextEditState>(old_widget)
+                .is_some()
+        }));
+        optimizer_project_changed(&edit.ctx);
+        assert!(edit.ctx.data_mut(|data| {
+            data.get_persisted::<egui::text_edit::TextEditState>(old_widget)
+                .is_none()
+                && data
+                    .get_temp::<OptimizerEditDocument>(optimizer_edits_key())
+                    .is_some_and(|edits| edits.buffers.is_empty() && edits.widgets.is_empty())
+        }));
+        edit.graph = replacement;
+
+        let frame = edit.frame(vec![]);
+        assert!(painted(&frame, &limit_note).is_none());
+        edit.focus();
+        edit.paste("x + 1");
+        assert_eq!(edit.script(), "x + 1");
     }
 }
