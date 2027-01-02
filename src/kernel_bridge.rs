@@ -14,7 +14,7 @@ use solidcraft_geom::bspline::basis_bezier;
 use solidcraft_geom::{Loop2, MAX_BEZIER_CTRL, Plane, Region2, Seg2, Vec2, Vec3};
 use solidcraft_kernel::{self as sk, Body, KernelError};
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 pub type R<T> = Result<T, String>;
 pub type Stop<'a> = &'a dyn Fn() -> bool;
@@ -147,6 +147,7 @@ pub(crate) fn kernel<T>(what: &str, stop: Stop, f: impl FnOnce() -> sk::Result<T
 pub struct BrepValue {
     body: Body,
     preview: Arc<Mesh>,
+    preview_signed_volume: OnceLock<f64>,
     closed: bool,
     native_closed: bool,
     recovered_boolean_preview: bool,
@@ -188,6 +189,7 @@ impl BrepValue {
         Ok(Self {
             body,
             preview,
+            preview_signed_volume: OnceLock::new(),
             closed,
             native_closed,
             recovered_boolean_preview: false,
@@ -200,6 +202,20 @@ impl BrepValue {
     /// faceted preview while retaining the original B-rep.
     pub fn preview(&self) -> &Arc<Mesh> {
         &self.preview
+    }
+    fn signed_preview_volume(&self) -> f64 {
+        if let Some(&volume) = self.preview_signed_volume.get() {
+            return volume;
+        }
+        // Do not wait for another caller's scan on a cold parallel miss.
+        let volume = mesh_volume(&self.preview);
+        let _ = self.preview_signed_volume.set(volume);
+        volume
+    }
+
+    fn replace_preview(&mut self, preview: Mesh) {
+        self.preview = Arc::new(preview);
+        self.preview_signed_volume = OnceLock::new();
     }
     /// Whether the display mesh is watertight and, for a native body, its shells are closed.
     pub fn is_closed(&self) -> bool {
@@ -1043,7 +1059,7 @@ fn require_closed_preview(what: &str, value: &BrepValue, stop: Stop) -> R<()> {
             "{what}: 結果のメッシュに開きまたは面方向の問題があるため、立体として返せません。"
         ));
     }
-    let volume = mesh_volume(value.preview());
+    let volume = value.signed_preview_volume();
     if !volume.is_finite() || volume <= 0.0 {
         return Err(format!("{what}: 結果の体積または面方向が無効です。"));
     }
@@ -1553,7 +1569,7 @@ pub fn boolean(a: &BrepValue, b: &BrepValue, op: Bool, stop: Stop) -> R<BrepValu
                 // Keep the original body for STEP, measurement and subsequent operations.
                 let preview =
                     faceted_boolean_preview(a.body(), b.body(), result.body(), kop, stop)?;
-                result.preview = Arc::new(preview);
+                result.replace_preview(preview);
                 result.closed = true;
                 result.recovered_boolean_preview = true;
             }
@@ -2022,7 +2038,7 @@ pub fn translate(b: &BrepValue, d: P3, stop: Stop) -> R<BrepValue> {
         && !moved.is_closed()
         && let Some(preview) = move_recovered_preview(b.preview(), d, stop)?
     {
-        moved.preview = Arc::new(preview);
+        moved.replace_preview(preview);
         moved.closed = true;
         moved.recovered_boolean_preview = true;
     }
@@ -4255,5 +4271,205 @@ mod intersection_local_refinement_tests {
             "successes={successes}, max residual={max_residual:e}, evaluations={work}, elapsed={:?}",
             start.elapsed()
         );
+    }
+}
+
+#[cfg(test)]
+mod recovered_signed_preview_cache {
+    use super::*;
+    use std::cell::Cell;
+    use std::hint::black_box;
+
+    #[test]
+    fn cache_preserves_exact_cut_and_does_not_mask_stop_or_invalid_preview() {
+        let mut stock = box_solid(12., 10., 8., &|| false).unwrap();
+        let tool = box_solid(2., 3., 4., &|| false).unwrap();
+        let cutter = translate(&tool, [1.5, -1., 2.], &|| false).unwrap();
+        let result = boolean(&stock, &cutter, Bool::Difference, &|| false).unwrap();
+        assert!(result.is_closed() && result.native_is_closed() && !result.body().is_mesh());
+        assert!((result.volume().unwrap() - 936.).abs() < 1e-5);
+        assert!(!result.body().contains(Vec3::new(1.5, -1., 4.)));
+        assert!(result.body().contains(Vec3::new(-3., -1., 4.)));
+        let original = stock.preview().as_ref().clone();
+        let bits = mesh_volume(&original).to_bits();
+        assert_eq!(stock.preview_signed_volume.get().unwrap().to_bits(), bits);
+        let checks = Cell::new(0);
+        let stop = || {
+            let previous = checks.get();
+            checks.set(previous + 1);
+            previous > 0
+        };
+        assert_eq!(
+            require_closed_preview("warm stop", &stock, &stop).unwrap_err(),
+            STOPPED
+        );
+        assert_eq!(checks.get(), 2);
+        assert_eq!(stock.preview_signed_volume.get().unwrap().to_bits(), bits);
+        let mut reversed = original.clone();
+        for triangle in &mut reversed.triangles {
+            triangle.swap(1, 2);
+        }
+        assert!(is_watertight(&reversed));
+        stock.replace_preview(reversed);
+        assert!(stock.preview_signed_volume.get().is_none());
+        assert!(
+            require_closed_preview("winding", &stock, &|| false)
+                .unwrap_err()
+                .contains("体積または面方向")
+        );
+        stock.replace_preview(original);
+        require_closed_preview("restored", &stock, &|| false).unwrap();
+        assert_eq!(stock.preview_signed_volume.get().unwrap().to_bits(), bits);
+    }
+
+    // Separate correctness control: not part of the timed fan-out.
+    #[test]
+    fn translated_touch_cut_preserves_stock_material_and_lineage_when_warm() {
+        use sk::history::FaceOrigin;
+
+        let cold_stock = box_solid(12., 10., 8., &|| false).unwrap();
+        let cold_stock = translate(&cold_stock, [1024., -128., 32.], &|| false).unwrap();
+        let tool = box_solid(2., 3., 4., &|| false).unwrap();
+        let tool = translate(&tool, [1031., -129., 34.], &|| false).unwrap();
+        assert!(cold_stock.preview_signed_volume.get().is_none());
+        let mut cold_stock = cold_stock;
+        // Keep the same stock and cutter handles. Only the stock cache is reset.
+        require_closed_preview("warm cutter", &tool, &|| false).unwrap();
+        let cold = boolean(&cold_stock, &tool, Bool::Difference, &|| false).unwrap();
+        assert!(cold_stock.preview_signed_volume.take().is_some());
+        require_closed_preview("warm stock", &cold_stock, &|| false).unwrap();
+        let cached = *cold_stock.preview_signed_volume.get().unwrap();
+        let warm = boolean(&cold_stock, &tool, Bool::Difference, &|| false).unwrap();
+        assert_eq!(cold_stock.preview_signed_volume.get(), Some(&cached));
+        let caps = |body: &Body| {
+            (0..body.face_count())
+                .filter(|&i| {
+                    body.planar_face(i).is_some_and(|p| {
+                        (p.origin.x - 1030.).abs() < 1e-9 && p.normal().x.abs() > 1. - 1e-12
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
+        let stock_caps = caps(cold_stock.body());
+        assert_eq!(stock_caps.len(), 1);
+        for cut in [&cold, &warm] {
+            assert!(cut.is_closed() && cut.native_is_closed() && !cut.body().is_mesh());
+            assert_eq!(cut.body().inspection_topology().unwrap().0.shells.len(), 1);
+            let volume = cut.volume().unwrap();
+            assert!((volume - 960.).abs() < 1e-8);
+            assert!(cut.body().contains(Vec3::new(1029., -129., 36.)));
+            assert!(!cut.body().contains(Vec3::new(1030.5, -129., 36.)));
+            let result_caps = caps(cut.body());
+            assert!(!result_caps.is_empty());
+            let history = cut.body().history().expect("native cap lineage");
+            assert_eq!(history.operands, 2);
+            history
+                .check(cut.body(), &[cold_stock.body(), tool.body()])
+                .unwrap();
+            for i in result_caps {
+                assert_eq!(
+                    history.faces[i].origins,
+                    [FaceOrigin::Face {
+                        operand: 0,
+                        face: stock_caps[0]
+                    }]
+                );
+            }
+        }
+        assert_eq!(
+            cold.volume().unwrap().to_bits(),
+            warm.volume().unwrap().to_bits()
+        );
+        assert_eq!(
+            cold.body().inspection_topology().unwrap(),
+            warm.body().inspection_topology().unwrap()
+        );
+        assert_eq!(cold.body().face_sources(), warm.body().face_sources());
+        assert_eq!(cold.body().history(), warm.body().history());
+    }
+
+    fn refine(mut mesh: Mesh, levels: usize) -> Mesh {
+        for _ in 0..levels {
+            let mut midpoints = HashMap::new();
+            let triangles = std::mem::take(&mut mesh.triangles);
+            let mut faces = Vec::with_capacity(triangles.len() * 4);
+            let mut middle = |a: u32, b: u32| {
+                *midpoints.entry((a.min(b), a.max(b))).or_insert_with(|| {
+                    let p = mesh.vertices[a as usize];
+                    let q = mesh.vertices[b as usize];
+                    let id = mesh.vertices.len() as u32;
+                    mesh.vertices.push([
+                        (p[0] + q[0]) * 0.5,
+                        (p[1] + q[1]) * 0.5,
+                        (p[2] + q[2]) * 0.5,
+                    ]);
+                    id
+                })
+            };
+            for [a, b, c] in triangles {
+                let (ab, bc, ca) = (middle(a, b), middle(b, c), middle(c, a));
+                faces.extend([[a, ab, ca], [ab, b, bc], [bc, c, ca], [ab, bc, ca]]);
+            }
+            mesh.triangles = faces;
+        }
+        mesh
+    }
+
+    #[test]
+    #[ignore = "manual pinned direct geometry bridge timing; not canvas throughput"]
+    fn compare_native_cut_fanout_with_cold_and_warm_stock() {
+        let mut stock = box_solid(12., 10., 8., &|| false).unwrap();
+        let dense = refine(stock.preview().as_ref().clone(), 6);
+        assert_eq!(dense.triangles.len(), 49152);
+        assert!(is_watertight(&dense));
+        assert_eq!(mesh_volume(&dense), 960.);
+        stock.replace_preview(dense);
+        let tool = box_solid(2., 3., 4., &|| false).unwrap();
+        let inside = translate(&tool, [1.5, -1., 2.], &|| false).unwrap();
+        let cutters: Vec<_> = (0..24)
+            .map(|i| translate(&tool, [25. + 5. * i as f64, -3., 2.], &|| false).unwrap())
+            .collect();
+        for cutter in cutters.iter().chain([&inside]) {
+            require_closed_preview("warm cutter", cutter, &|| false).unwrap();
+        }
+        require_closed_preview("warm stock", &stock, &|| false).unwrap();
+        let mut batch = |cold: bool, mixed: bool| {
+            let start = std::time::Instant::now();
+            let out: Vec<_> = cutters
+                .iter()
+                .enumerate()
+                .map(|(i, distant)| {
+                    if cold {
+                        stock.preview_signed_volume.take();
+                    }
+                    let cutter = if mixed && i == 0 { &inside } else { distant };
+                    black_box(boolean(&stock, cutter, Bool::Difference, &|| false)).unwrap()
+                })
+                .collect();
+            let elapsed = start.elapsed().as_micros();
+            for (i, result) in out.into_iter().enumerate() {
+                let expect = if mixed && i == 0 { 936. } else { 960. };
+                assert!(
+                    result.native_is_closed() && result.is_closed() && !result.body().is_mesh()
+                );
+                assert!((result.volume().unwrap() - expect).abs() < 1e-5);
+            }
+            elapsed
+        };
+        for mixed in [false, true] {
+            let paired: Vec<_> = (0..11)
+                .map(|i| {
+                    if i % 2 == 0 {
+                        (batch(true, mixed), batch(false, mixed))
+                    } else {
+                        let warm = batch(false, mixed);
+                        (batch(true, mixed), warm)
+                    }
+                })
+                .collect();
+            eprintln!(
+                "24 direct Cuts, 49152 stock triangles; one contained Cut={mixed}; paired cold/warm us: {paired:?}"
+            );
+        }
     }
 }

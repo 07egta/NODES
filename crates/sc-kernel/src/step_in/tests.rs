@@ -2602,3 +2602,45 @@ fn closed_shell_repeating_a_face_is_refused() {
         assert!(t0.elapsed().as_secs_f64() < 5.0, "{repeats} listings took {:?}", t0.elapsed());
     }
 }
+
+#[test]
+fn mapped_anisotropic_sheet_preview_recomputes_the_placed_normal() {
+    let imported = step_import(include_str!("fixtures/affine_mapped_open_sheet.step")).unwrap();
+    assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
+    assert_eq!(imported.bodies.len(), 2);
+    let first = &imported.bodies[0].body;
+    let stretched = &imported.bodies[1].body;
+    for case in [first, stretched] {
+        assert!(case.is_surface() && !case.is_mesh());
+        assert_eq!((case.face_count(), case.edge_count()), (1, 4));
+    }
+    assert!(first.display_share().is_some());
+    let wanted = Vec3::new(-0.5, 0., 1.).normalized().unwrap();
+    let surface = |body: &crate::Body, label: &str| {
+        let m = measure(body).unwrap();
+        assert!((m.area - 5.0_f64.sqrt() / 2.).abs() < 1e-8, "{label}: {}", m.area);
+        assert!(m.bbox.min.dist(Vec3::new(5., -3., 7.)) < 1e-9, "{label}");
+        assert!(m.bbox.max.dist(Vec3::new(7., -2.5, 8.)) < 1e-9, "{label}");
+        let mesh = body.reference_display_mesh_angular(0.001, crate::DISPLAY_ANGLE).unwrap();
+        let dot = mesh.normals.iter().map(|n| n.normalized().unwrap().dot(wanted)).fold(1.0_f64, f64::min);
+        assert!(!mesh.normals.is_empty() && dot > 0.999999, "{label}: mapped normals cap {dot}");
+        assert!(mesh.positions.iter().all(|p| (p.z - 7. - (p.x - 5.) / 2.).abs() < 1e-9));
+    };
+    surface(stretched, "mapped input");
+    assert!(stretched.display_share().is_none());
+    let export = step_export(&[stretched], "Placed open sheet").unwrap();
+    struct Scratch(std::path::PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let dir = Scratch(std::env::temp_dir().join(format!("nodes-mapped-sheet-{}-{stamp}", std::process::id())));
+    std::fs::create_dir(&dir.0).unwrap();
+    let path = dir.0.join("placed.step");
+    std::fs::write(&path, export).unwrap();
+    let reopened = step_import(&std::fs::read_to_string(path).unwrap()).unwrap();
+    assert!(reopened.warnings.is_empty() && reopened.bodies.len() == 1 && !reopened.bodies[0].closed);
+    surface(&reopened.bodies[0].body, "baked disk output");
+}

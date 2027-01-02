@@ -695,6 +695,138 @@ pub(super) fn has_node_cycle(project: &PortProject) -> bool {
     )
 }
 
+fn named_dependencies(graph: &Graph, live_senders: &BTreeSet<NodeId>) -> Vec<(NodeId, NodeId)> {
+    // A named receiver depends on every source of its unique sender's value.
+    // Use the sender as an intermediate dependency instead of expanding all
+    // sender-source/receiver pairs. A live sender has only its value input,
+    // so this preserves cycle detection while bounding edge count. Duplicate
+    // and empty names remain diagnostics, matching the legacy remote model.
+    let mut senders = BTreeMap::<&str, Option<&Node>>::new();
+    for node in &graph.nodes {
+        if node.kind == NodeKind::RemoteSend {
+            senders
+                .entry(node.script.as_str())
+                .and_modify(|sender| *sender = None)
+                .or_insert(Some(node));
+        }
+    }
+    let mut edges = Vec::new();
+    for node in &graph.nodes {
+        if node.kind != NodeKind::RemoteReceive
+            || node.baked.is_some()
+            || node.script.trim().is_empty()
+        {
+            continue;
+        }
+        if let Some(sender) = senders.get(node.script.as_str()).copied().flatten()
+            && (sender.baked.is_some() || live_senders.contains(&sender.id))
+        {
+            edges.push((sender.id, node.id));
+        }
+    }
+    edges
+}
+
+/// Reject a changed conservative dependency that lies in a final node-level
+/// cycle. Historical cycles remain editable without authorizing unrelated ones.
+pub(super) fn has_new_node_cycle(before: &PortProject, after: &PortProject) -> bool {
+    if !has_node_cycle(after) {
+        return false;
+    }
+    if !has_node_cycle(before) {
+        return true;
+    }
+    let edges = |project: &PortProject| {
+        let graph = &project.project.graph;
+        let remote_sends: BTreeSet<_> = graph
+            .nodes
+            .iter()
+            .filter(|n| n.kind == NodeKind::RemoteSend)
+            .map(|n| n.id)
+            .collect();
+        let live_senders: BTreeSet<_> = project
+            .wires
+            .iter()
+            .filter(|w| w.input == crate::remote_nodes::VALUE_KEY && remote_sends.contains(&w.to))
+            .map(|w| w.to)
+            .collect();
+        project
+            .wires
+            .iter()
+            .map(|w| (w.from.node, w.to))
+            .chain(named_dependencies(graph, &live_senders))
+            .collect::<BTreeSet<_>>()
+    };
+    let original = edges(before);
+    let final_edges = edges(after);
+    let added: Vec<_> = final_edges.difference(&original).copied().collect();
+    if added.is_empty() {
+        return false;
+    }
+    let ids: BTreeMap<_, _> = after
+        .project
+        .graph
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.id, i))
+        .collect();
+    let mut forward = vec![Vec::new(); ids.len()];
+    let mut reverse = vec![Vec::new(); ids.len()];
+    for (from, to) in final_edges {
+        let (u, v) = (ids[&from], ids[&to]);
+        forward[u].push(v);
+        reverse[v].push(u);
+    }
+    let component = strongly_connected_components(&forward, &reverse);
+    added
+        .into_iter()
+        .any(|(u, v)| component[ids[&u]] == component[ids[&v]])
+}
+
+/// Iterative Kosaraju on dense adjacency. Topology limits permit deep graphs,
+/// so do not recurse or traverse the entire graph once per activated receiver.
+fn strongly_connected_components(forward: &[Vec<usize>], reverse: &[Vec<usize>]) -> Vec<usize> {
+    let mut seen = vec![false; forward.len()];
+    let mut finish_order = Vec::with_capacity(forward.len());
+    let mut dfs = Vec::new();
+    for start in 0..forward.len() {
+        if std::mem::replace(&mut seen[start], true) {
+            continue;
+        }
+        dfs.push((start, 0));
+        while let Some((at, next)) = dfs.last_mut() {
+            if let Some(&child) = forward[*at].get(*next) {
+                *next += 1;
+                if !std::mem::replace(&mut seen[child], true) {
+                    dfs.push((child, 0));
+                }
+            } else {
+                finish_order.push(*at);
+                dfs.pop();
+            }
+        }
+    }
+    let mut component = vec![usize::MAX; forward.len()];
+    let mut pending = Vec::new();
+    for root in finish_order.into_iter().rev() {
+        if component[root] != usize::MAX {
+            continue;
+        }
+        component[root] = root;
+        pending.push(root);
+        while let Some(at) = pending.pop() {
+            for &parent in &reverse[at] {
+                if component[parent] == usize::MAX {
+                    component[parent] = root;
+                    pending.push(parent);
+                }
+            }
+        }
+    }
+    component
+}
+
 fn connection_order(
     graph: &Graph,
     wires: &[Wire],
@@ -796,32 +928,8 @@ fn connection_order(
         edge(wire.from.node, wire.to)?;
     }
 
-    // A named receiver depends on every source of its unique sender's value.
-    // Use the sender as an intermediate dependency instead of expanding all
-    // sender-source/receiver pairs. A live sender has only its value input,
-    // so this preserves cycle detection while bounding edge count. Duplicate
-    // and empty names remain diagnostics, matching the legacy remote model.
-    let mut senders = BTreeMap::<&str, Option<&Node>>::new();
-    for node in &graph.nodes {
-        if node.kind == NodeKind::RemoteSend {
-            senders
-                .entry(node.script.as_str())
-                .and_modify(|sender| *sender = None)
-                .or_insert(Some(node));
-        }
-    }
-    for node in &graph.nodes {
-        if node.kind != NodeKind::RemoteReceive
-            || node.baked.is_some()
-            || node.script.trim().is_empty()
-        {
-            continue;
-        }
-        if let Some(sender) = senders.get(node.script.as_str()).copied().flatten()
-            && (sender.baked.is_some() || live_senders.contains(&sender.id))
-        {
-            edge(sender.id, node.id)?;
-        }
+    for (from, to) in named_dependencies(graph, &live_senders) {
+        edge(from, to)?;
     }
 
     let mut ready: BTreeSet<_> = indegree

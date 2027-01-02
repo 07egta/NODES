@@ -151,6 +151,21 @@ impl Panel {
         })
     }
 
+    #[cfg(test)]
+    pub(super) fn pending_for_test(value: &Value, path: &[u32]) -> (Self, Arc<AtomicBool>) {
+        let stop = Arc::new(AtomicBool::new(false));
+        (
+            Self {
+                source: Identity::new(value).unwrap(),
+                path: path.to_vec(),
+                index: 0,
+                stop: Arc::clone(&stop),
+                state: Arc::new(Mutex::new(State::Pending)),
+            },
+            stop,
+        )
+    }
+
     pub(super) fn matches_tree(&self, tree: &Tree) -> bool {
         let v = tree
             .branches

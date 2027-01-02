@@ -144,6 +144,7 @@ impl ControlPanelWindow {
         let mut pending = None;
         crate::panel_layout::FloatingPanel::Control
             .window(ctx)
+            .vscroll(true)
             .open(&mut open)
             .show(ctx, |ui| {
                 if rows.is_empty() {
@@ -151,8 +152,16 @@ impl ControlPanelWindow {
                     ui.label(theme::small(EMPTY_MESSAGE));
                     return;
                 }
+                let may_reveal_keyboard_focus = ui.input(|input| {
+                    input.focused
+                        && !input.pointer.any_down()
+                        && !input.pointer.any_pressed()
+                        && !input.pointer.any_released()
+                        && input.raw_scroll_delta.y == 0.0
+                });
+                let mut keyboard_rows = Vec::new();
                 for (index, row) in rows.iter().enumerate() {
-                    ui.push_id(("operation_control_row", row.id), |ui| {
+                    let row_scope = ui.push_id(("operation_control_row", row.id), |ui| {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(&row.name).strong().size(13.));
                             ui.with_layout(
@@ -195,11 +204,41 @@ impl ControlPanelWindow {
                         });
                         ui.add(egui::Label::new(theme::small(range_text(row))).wrap());
                     });
+                    if may_reveal_keyboard_focus {
+                        keyboard_rows.push(row_scope.response.rect);
+                    }
                     ui.separator();
                 }
                 ui.label(theme::small(
                     "値は元の数値ノードと同じものです。並び順と表示は作品に保存されます。",
                 ));
+                // Resolve the actual focused widget after Tab/Shift+Tab have
+                // registered the rows. A composite slider response may only
+                // retain the track ID, not its separate numeric text field.
+                if may_reveal_keyboard_focus
+                    && let Some(id) = ctx.memory(|memory| memory.focused())
+                    && let Some(focused) = ctx.read_response(id)
+                    && focused.enabled()
+                    && focused.gained_focus()
+                    && focused.layer_id == ui.layer_id()
+                    && let Some(row) = keyboard_rows
+                        .iter()
+                        .find(|row| row.contains(focused.rect.center()))
+                {
+                    let clip = ui.clip_rect();
+                    let target = if row.height() <= clip.height() {
+                        *row
+                    } else {
+                        focused.rect
+                    };
+                    if target.top() < clip.top() || target.bottom() > clip.bottom() {
+                        ui.scroll_to_rect_animation(
+                            target,
+                            None,
+                            egui::style::ScrollAnimation::none(),
+                        );
+                    }
+                }
             });
         self.open = open;
         match pending {
@@ -308,6 +347,195 @@ mod tests {
         let project = Project::new("空", Graph::default());
         assert!(control_rows(&project).is_empty());
         assert!(EMPTY_MESSAGE.contains("操作盤に登録された数値はありません"));
+    }
+
+    #[test]
+    fn tab_reveals_controls_without_wheeling_or_editing() {
+        use egui::{Event, Key, Modifiers, Pos2, RawInput, Rect, Shape, Vec2};
+
+        fn painted(frame: &egui::FullOutput, label: &str) -> Option<Pos2> {
+            fn find(shape: &Shape, clip: Rect, label: &str) -> Option<Pos2> {
+                match shape {
+                    Shape::Text(t) if t.galley.text() == label => {
+                        let pos = t.visual_bounding_rect().center();
+                        clip.contains(pos).then_some(pos)
+                    }
+                    Shape::Vec(shapes) => shapes.iter().find_map(|s| find(s, clip, label)),
+                    _ => None,
+                }
+            }
+            frame
+                .shapes
+                .iter()
+                .find_map(|shape| find(&shape.shape, shape.clip_rect, label))
+        }
+
+        let mut graph = Graph::default();
+        let mut controls = Vec::new();
+        for index in 1..=12 {
+            let id = graph.add(NodeKind::Number, [0.; 2]).unwrap();
+            let n = graph.node_mut(id).unwrap();
+            n.name = format!("寸法{index:02}");
+            n.params.insert("value".into(), 10. + f64::from(index));
+            controls.push(id);
+        }
+        let mut project = Project::new("操作盤をキーボードで操作", graph);
+        project.controls = controls;
+        let before = project.clone();
+        let mut window = ControlPanelWindow { open: true };
+        let ctx = egui::Context::default();
+        ctx.style_mut(|s| s.animation_time = 0.);
+        let mut time = 0.;
+        let mut frame = |events, modifiers| {
+            time += 1. / 60.;
+            ctx.run(
+                RawInput {
+                    focused: true,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(580., 360.))),
+                    time: Some(time),
+                    events,
+                    modifiers,
+                    ..Default::default()
+                },
+                |ctx| window.show(ctx, &mut project),
+            )
+        };
+        let key = |pressed, modifiers| Event::Key {
+            key: Key::Tab,
+            physical_key: Some(Key::Tab),
+            pressed,
+            repeat: false,
+            modifiers,
+        };
+        let _ = frame(Vec::new(), Modifiers::NONE);
+        let warm = frame(Vec::new(), Modifiers::NONE);
+        assert!(painted(&warm, "寸法01").is_some());
+        assert!(painted(&warm, "寸法12").is_none());
+        let mut forward_focus = std::collections::HashSet::new();
+        let mut reached_last = false;
+        for _ in 0..115 {
+            let _ = frame(vec![key(true, Modifiers::NONE)], Modifiers::NONE);
+            let _ = frame(vec![key(false, Modifiers::NONE)], Modifiers::NONE);
+            let output = frame(Vec::new(), Modifiers::NONE);
+            if let Some(id) = ctx.memory(|m| m.focused()) {
+                forward_focus.insert(id);
+                let numeric_focus = ctx.read_response(id).is_some_and(|response| {
+                    painted(&output, "22").is_some_and(|pos| response.interact_rect.contains(pos))
+                });
+                if numeric_focus
+                    && painted(&output, "寸法12").is_some()
+                    && painted(&output, "寸法01").is_none()
+                {
+                    reached_last = true;
+                    break;
+                }
+            }
+        }
+        // Multiple actual focus IDs distinguish a clipped navigation bug
+        // from failure to inject Tab into the window at all.
+        assert!(
+            forward_focus.len() > 5,
+            "focus traversal did not enter the panel"
+        );
+        assert!(
+            reached_last,
+            "Tab traversed the controls but did not reveal the last row"
+        );
+        let mut reached_first = false;
+        for _ in 0..115 {
+            let _ = frame(vec![key(true, Modifiers::SHIFT)], Modifiers::SHIFT);
+            let _ = frame(vec![key(false, Modifiers::SHIFT)], Modifiers::SHIFT);
+            let output = frame(Vec::new(), Modifiers::NONE);
+            let numeric_focus = ctx
+                .memory(|m| m.focused())
+                .and_then(|id| ctx.read_response(id))
+                .is_some_and(|response| {
+                    painted(&output, "11").is_some_and(|pos| response.interact_rect.contains(pos))
+                });
+            if numeric_focus
+                && painted(&output, "寸法01").is_some()
+                && painted(&output, "寸法12").is_none()
+            {
+                reached_first = true;
+                break;
+            }
+        }
+        assert!(reached_first, "Shift+Tab did not reveal the first row");
+        assert_eq!(project, before, "keyboard focus must not edit the project");
+    }
+
+    #[test]
+    fn wheel_reaches_the_last_named_control_in_a_compact_window() {
+        use egui::{Event, Modifiers, MouseWheelUnit, Pos2, Rect, Shape, Vec2};
+
+        fn visible(frame: &egui::FullOutput, label: &str) -> Option<Pos2> {
+            fn find(shape: &Shape, clip: Rect, label: &str) -> Option<Pos2> {
+                match shape {
+                    Shape::Text(text) if text.galley.text() == label => {
+                        let pos = text.visual_bounding_rect().center();
+                        clip.contains(pos).then_some(pos)
+                    }
+                    Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, clip, label)),
+                    _ => None,
+                }
+            }
+            frame
+                .shapes
+                .iter()
+                .find_map(|shape| find(&shape.shape, shape.clip_rect, label))
+        }
+
+        let mut graph = Graph::default();
+        let mut controls = Vec::new();
+        for index in 1..=12 {
+            let id = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+            graph.node_mut(id).unwrap().name = format!("寸法{index:02}");
+            controls.push(id);
+        }
+        let mut project = Project::new("小窓の操作盤", graph);
+        project.controls = controls;
+        let before = project.clone();
+        let mut window = ControlPanelWindow { open: true };
+        let ctx = egui::Context::default();
+        ctx.style_mut(|style| style.animation_time = 0.);
+        let mut time = 0.;
+        let mut frame = |events| {
+            time += 1. / 60.;
+            ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(580., 360.))),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| window.show(ctx, &mut project),
+            )
+        };
+        let _ = frame(vec![]);
+        let before_wheel = frame(vec![]);
+        let at = visible(&before_wheel, "寸法01").expect("first control is actually visible");
+        assert!(
+            visible(&before_wheel, "寸法12").is_none(),
+            "the last row must be clipped before scrolling"
+        );
+        let _ = frame(vec![Event::PointerMoved(at)]);
+        let mut after_wheel = frame(vec![Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: Vec2::new(0., -1500.),
+            modifiers: Modifiers::NONE,
+        }]);
+        for _ in 0..30 {
+            if visible(&after_wheel, "寸法12").is_some() {
+                break;
+            }
+            after_wheel = frame(vec![]);
+        }
+        assert!(
+            visible(&after_wheel, "寸法12").is_some(),
+            "wheel could not reach the last registered control"
+        );
+        assert_eq!(project, before, "scrolling must not edit a control");
     }
 
     #[test]

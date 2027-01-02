@@ -415,3 +415,49 @@ fn outline_bounds_hold_the_display_mesh() {
         assert!(outline.diagonal() <= mesh.diagonal() * 1.5, "and is not much larger");
     }
 }
+
+#[test]
+fn determinant_one_affine_display_copy_uses_its_own_shading_normals() {
+    use crate::{PlanarBodyCoedge, PlanarBodyEdge, PlanarBodyFace, PlanarBodyInput};
+    let normal = Vec3::new(-1., 0., 1.).normalized().unwrap();
+    let base = PlanarBodyInput {
+        vertices: vec![Vec3::ZERO, Vec3::new(1., 0., 1.), Vec3::new(1., 1., 1.), Vec3::Y],
+        edges: (0..4).map(|i| PlanarBodyEdge { start: i, end: (i + 1) % 4 }).collect(),
+        faces: vec![PlanarBodyFace {
+            origin: Vec3::ZERO,
+            normal,
+            loops: vec![(0..4).map(|edge| PlanarBodyCoedge { edge, forward: true }).collect()],
+        }],
+        closed: false,
+    }
+    .into_body()
+    .unwrap();
+    assert!(base.is_surface());
+    let sharing = super::DisplayShare::new(base.clone());
+    let rotate = [[0., 1., 0., 0.], [-1., 0., 0., 0.], [0., 0., 1., 0.], [2., 3., 4., 1.]];
+    let rigid = crate::ops::place_matrix(&base, rotate).unwrap().with_display_share(&sharing, rotate);
+    assert_eq!(rigid.display_share().unwrap().0.id(), sharing.id());
+    let reference_rigid = rigid.reference_display_mesh_angular(0.001, DISPLAY_ANGLE).unwrap();
+    let want_rotated = Vec3::new(0., -1., 1.).normalized().unwrap();
+    assert!(!reference_rigid.normals.is_empty());
+    assert!(reference_rigid.normals.iter().all(|n| n.normalized().unwrap().dot(want_rotated) > 0.999999));
+
+    // Its determinant equals +1, but the conforming normal uses A^-T, not A.
+    let affine = [[2., 0., 0., 0.], [0., 0.5, 0., 0.], [0., 0., 1., 0.], [5., -3., 7., 1.]];
+    let fresh = crate::ops::place_matrix(&base, affine).unwrap();
+    let wanted = Vec3::new(-0.5, 0., 1.).normalized().unwrap();
+    let natural = fresh.reference_display_mesh_angular(0.001, DISPLAY_ANGLE).unwrap();
+    assert!(!natural.normals.is_empty() && natural.normals.iter().all(|n| n.normalized().unwrap().dot(wanted) > 0.999999));
+    let instance = fresh.with_display_share(&sharing, affine);
+    let shown = instance.reference_display_mesh_angular(0.001, DISPLAY_ANGLE).unwrap();
+    assert!(!shown.normals.is_empty(), "the placed sheet must be drawable");
+    let alignment = shown.normals.iter().map(|n| n.normalized().unwrap().dot(wanted)).fold(1.0_f64, f64::min);
+    assert!(alignment > 0.999999, "a determinant-one affine copy reused rigid-only normals: {alignment}");
+    assert!(instance.display_share().is_none(), "nonrigid displays must not advertise sharing");
+    assert!(!shown.triangles.is_empty() && shown.bounds() == natural.bounds());
+    for tri in &shown.triangles {
+        let [a, b, c] = shown.tri(tri).unwrap();
+        assert!((b - a).cross(c - a).normalized().unwrap().dot(wanted) > 0.999999);
+    }
+    assert!(shown.positions.iter().all(|p| (p.z - 7. - (p.x - 5.) / 2.).abs() < 1e-9));
+}

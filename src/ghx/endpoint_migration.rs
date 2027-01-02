@@ -289,5 +289,6 @@ pub fn bind_reviewed_wires(
     let mut candidate = project.clone();
     candidate.wires.extend(wires);
     candidate.validate()?;
+    project.reject_new_node_cycle(&candidate)?;
     Ok((archive, candidate))
 }

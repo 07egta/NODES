@@ -140,8 +140,14 @@ Changes:
   from the same start to `TOLERANCE` as a distance. Every search truck settles keeps its answer.
   `double_projection` does this through `nearest::project` even for surfaces whose own search
   goes straight to truck_geotrait (a surface of revolution inside `truck_modeling::Surface`).
+  `nearest::project` also searches again where truck's search stopped on its hint because the
+  determinant of the squared distance's Hessian was below `TOLERANCE`: that determinant goes
+  with the fourth power of the surface's size, so on a torus 0.04 mm across every search stopped
+  at once and no intersection curve on it evaluated. Only where truck's own convergence test
+  was not met and the determinant is still above 1e-6 of `|uder|² |vder|²` (speeds multiplying
+  to under 1 mm²), and only an answer that meets truck's test is taken.
   `crates/sc-kernel/tests/boolean_scale_invariance.rs` holds booleans to the same result from
-  parts 0.4 mm to 4 km across.
+  parts 0.04 mm to 4 km across.
 
 ### NODES kernel evolution Ω01: Monstertruck local support (Apache-2.0)
 

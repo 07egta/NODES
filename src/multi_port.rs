@@ -410,8 +410,8 @@ impl PortProject {
     /// order work per node and reject such a document as a cycle. Refuse an
     /// edit that closes a node-level loop; a document that already holds one
     /// (saved before this check) still opens, evaluates and accepts edits.
-    fn reject_new_node_cycle(&self, candidate: &PortProject) -> Result<(), String> {
-        if graph::has_node_cycle(candidate) && !graph::has_node_cycle(self) {
+    pub(crate) fn reject_new_node_cycle(&self, candidate: &PortProject) -> Result<(), String> {
+        if graph::has_new_node_cycle(self, candidate) {
             return Err("wire would create a node-level dependency cycle".into());
         }
         Ok(())
@@ -1272,6 +1272,98 @@ mod tests {
             )
             .unwrap();
         assert!(document.connect(PortRef::primary(add), point, "x").is_err());
+    }
+
+    #[test]
+    fn tagged_historical_cycle_does_not_authorize_another_component_cycle() {
+        let mut graph = Graph::default();
+        let older = add(&mut graph, NodeKind::SetDispatch);
+        let unrelated = add(&mut graph, NodeKind::SetDispatch);
+        let sink = add(&mut graph, NodeKind::Reroute);
+        let first_a = PortRef {
+            node: older,
+            port: DISPATCH_A_PORT,
+        };
+        let other_a = PortRef {
+            node: unrelated,
+            port: DISPATCH_A_PORT,
+        };
+        let mut clean = PortProject::from_legacy(Project::new("older typed file", graph)).unwrap();
+        assert!(
+            clean
+                .connect(other_a, unrelated, "side")
+                .unwrap_err()
+                .contains("node-level dependency cycle")
+        );
+
+        // Older tagged files allowed a loop visible to the one-node order,
+        // but not to the port-lowered evaluator: Dispatch.A ignores side.
+        clean.wires.push(Wire {
+            from: first_a,
+            to: older,
+            input: "side".into(),
+        });
+        let bytes = clean.encode().unwrap();
+        let mut opened = PortProject::decode(&bytes).unwrap();
+        assert_eq!(opened.encode().unwrap(), bytes);
+        assert!(graph::has_node_cycle(&opened));
+        let result = opened.connect(other_a, unrelated, "side");
+        assert!(
+            result.is_err(),
+            "an existing historical cycle authorized a second component cycle"
+        );
+        assert_eq!(opened.encode().unwrap(), bytes);
+
+        opened.connect(other_a, sink, "value").unwrap();
+        let saved = opened.encode().unwrap();
+        let reopened = PortProject::decode(&saved).unwrap();
+        assert_eq!(reopened.wires[0], clean.wires[0]);
+        assert_eq!(reopened.wires[1].from, other_a);
+        assert_eq!(reopened.wires[1].to, sink);
+    }
+
+    #[test]
+    fn tagged_historical_cycle_detects_a_new_named_remote_cycle() {
+        let mut graph = Graph::default();
+        let old = add(&mut graph, NodeKind::SetDispatch);
+        let dispatch = add(&mut graph, NodeKind::SetDispatch);
+        let send = add(&mut graph, NodeKind::RemoteSend);
+        let receive = add(&mut graph, NodeKind::RemoteReceive);
+        graph.node_mut(send).unwrap().script = "Cycle channel".into();
+        graph.node_mut(receive).unwrap().script = "Cycle channel".into();
+        let a = |node| PortRef {
+            node,
+            port: DISPATCH_A_PORT,
+        };
+        let mut project =
+            PortProject::from_legacy(Project::new("historical remote", graph)).unwrap();
+        project.wires.push(Wire {
+            from: a(old),
+            to: old,
+            input: "side".into(),
+        });
+        project
+            .connect(PortRef::primary(receive), dispatch, "side")
+            .unwrap();
+        let bytes = project.encode().unwrap();
+        let mut opened = PortProject::decode(&bytes).unwrap();
+        let result = opened.connect(a(dispatch), send, crate::remote_nodes::VALUE_KEY);
+        assert!(
+            result.is_err(),
+            "a newly populated named sender closed a second component cycle"
+        );
+        assert!(result.unwrap_err().contains("node-level dependency cycle"));
+        assert_eq!(opened.encode().unwrap(), bytes);
+
+        // An unbound receiver does not create a phantom sender dependency.
+        opened.project.graph.node_mut(receive).unwrap().script = "unbound".into();
+        opened
+            .connect(a(dispatch), send, crate::remote_nodes::VALUE_KEY)
+            .unwrap();
+        assert_eq!(
+            PortProject::decode(&opened.encode().unwrap()).unwrap(),
+            opened
+        );
     }
 
     #[test]

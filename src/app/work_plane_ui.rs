@@ -3,7 +3,11 @@ use super::*;
 use nodes::kernel_bridge::BrepValue;
 use nodes::model::Value;
 use nodes::surface_kernel::Surface;
-use nodes::work_plane::{CoordinateInput, Point, WorkPlane, WorkPlanes, parse_xyz};
+use nodes::work_plane::{CoordinateInput, MAX_NAME_BYTES, Point, WorkPlane, WorkPlanes, parse_xyz};
+
+#[cfg(test)]
+#[path = "work_plane_point_key_tests.rs"]
+mod point_key_tests;
 
 // Matches the existing viewport's supported coordinate magnitude. The core
 // conversion API is not restricted to previewable positions.
@@ -200,12 +204,34 @@ impl Panel {
         });
 
         egui::CollapsingHeader::new("名前付き作業平面（編集中のみ）").show(ui, |ui| {
-            ui.add(
+            let _name_editor = ui.add(
                 egui::TextEdit::singleline(&mut self.name)
-                    .char_limit(128)
+                    .char_limit(MAX_NAME_BYTES * 2)
                     .hint_text("名前"),
             );
-            if ui.small_button("現在の平面を登録").clicked() {
+            let trimmed = self.name.trim();
+            let validation = WorkPlanes::validate_name(trimmed);
+            ui.label(format!(
+                "名前: {}/{MAX_NAME_BYTES} バイト（前後の空白を除く）",
+                trimmed.len()
+            ));
+            if !trimmed.is_empty()
+                && let Err(error) = validation
+            {
+                ui.label(error);
+            }
+            let register = ui.add_enabled(
+                validation.is_ok(),
+                egui::Button::new("現在の平面を登録").small(),
+            );
+            #[cfg(test)]
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(
+                    egui::Id::new("test-work-plane-name-controls"),
+                    (_name_editor.rect, register.rect, register.enabled()),
+                );
+            });
+            if register.clicked() {
                 self.message = match self.planes.save(&self.name) {
                     Ok(()) => {
                         self.selected_name = self.name.trim().to_owned();
@@ -289,12 +315,35 @@ impl Panel {
                         self.reference = Some(world);
                     }
                 });
-                if ui
-                    .add_enabled(
-                        can_create && previewable(world),
-                        egui::Button::new("点ノードを作成"),
-                    )
-                    .clicked()
+                let create = ui.add_enabled(
+                    can_create && previewable(world),
+                    egui::Button::new("点ノードを作成"),
+                );
+                #[cfg(test)]
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(egui::Id::new("test-work-plane-create-point"), create.id)
+                });
+                // Holding a key should not repeatedly create nodes or move
+                // the anchor for the next relative point.
+                if create.clicked()
+                    && (create.clicked_by(egui::PointerButton::Primary)
+                        || !ui.input(|input| {
+                            let mut repeated = false;
+                            let mut fresh = false;
+                            for event in &input.events {
+                                if let egui::Event::Key {
+                                    key: egui::Key::Enter | egui::Key::Space,
+                                    pressed: true,
+                                    repeat,
+                                    ..
+                                } = event
+                                {
+                                    repeated |= *repeat;
+                                    fresh |= !*repeat;
+                                }
+                            }
+                            repeated && !fresh
+                        }))
                 {
                     self.pending = Some(world);
                 }
@@ -403,6 +452,160 @@ mod tests {
             single_value(evaluated.outputs[&id].as_ref().unwrap()),
             Some(&Value::Point([14., 22., 33.]))
         );
+    }
+
+    #[test]
+    fn actual_name_panel_marks_the_utf8_limit_before_registration() {
+        fn find(shape: &egui::epaint::Shape, text: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::epaint::Shape::Text(value) if value.galley.text() == text => {
+                    Some(value.pos + value.galley.rect.center().to_vec2())
+                }
+                egui::epaint::Shape::Vec(shapes) => {
+                    shapes.iter().find_map(|shape| find(shape, text))
+                }
+                _ => None,
+            }
+        }
+        let ctx = egui::Context::default();
+        ctx.style_mut(|style| style.animation_time = 0.);
+        let mut panel = Panel::default();
+        let run = |panel: &mut Panel, events| {
+            ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(760., 580.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default()
+                        .show(ctx, |ui| panel.show(ui, None, None, None, false));
+                },
+            )
+        };
+        let click = |panel: &mut Panel, point| {
+            let event = |pressed| egui::Event::PointerButton {
+                pos: point,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let _ = run(panel, vec![egui::Event::PointerMoved(point), event(true)]);
+            let _ = run(panel, vec![event(false)]);
+        };
+        let read = || {
+            ctx.data(|data| {
+                data.get_temp::<(egui::Rect, egui::Rect, bool)>(egui::Id::new(
+                    "test-work-plane-name-controls",
+                ))
+            })
+            .expect("actual open panel")
+        };
+        let ready = run(&mut panel, vec![]);
+        let header = ready
+            .shapes
+            .iter()
+            .find_map(|clip| {
+                find(&clip.shape, "名前付き作業平面（編集中のみ）")
+                    .filter(|point| clip.clip_rect.contains(*point))
+            })
+            .unwrap();
+        click(&mut panel, header);
+        let _ = run(&mut panel, vec![]);
+        click(&mut panel, read().0.center());
+        let over = "桜".repeat(43);
+        let over_frame = run(&mut panel, vec![egui::Event::Paste(over.clone())]);
+        assert_eq!(panel.name, over);
+        let (edit, register, enabled) = read();
+        assert!(!enabled, "129-byte Japanese name looked registerable");
+        assert!(
+            over_frame.shapes.iter().any(|shape| find(
+                &shape.shape,
+                "名前: 129/128 バイト（前後の空白を除く）"
+            )
+            .is_some()),
+            "visible count must use committed UTF-8 bytes"
+        );
+        click(&mut panel, register.center());
+        assert!(panel.planes.names().next().is_none());
+        assert!(panel.message.is_empty(), "disabled button submitted");
+        assert_eq!(panel.name, over);
+
+        click(&mut panel, edit.center());
+        let wanted = format!("{}ab", "桜".repeat(42));
+        let padded = format!("　{wanted}　");
+        assert_eq!(wanted.len(), 128);
+        let modifiers = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        };
+        let _ = run(
+            &mut panel,
+            vec![
+                egui::Event::Key {
+                    key: egui::Key::A,
+                    physical_key: Some(egui::Key::A),
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                },
+                egui::Event::Paste(padded.clone()),
+                egui::Event::Key {
+                    key: egui::Key::A,
+                    physical_key: Some(egui::Key::A),
+                    pressed: false,
+                    repeat: false,
+                    modifiers,
+                },
+            ],
+        );
+        assert_eq!(panel.name, padded);
+        assert!(read().2, "exactly 128 trimmed UTF-8 bytes must register");
+        let at_limit = run(&mut panel, vec![]);
+        assert!(
+            at_limit.shapes.iter().any(|shape| find(
+                &shape.shape,
+                "名前: 128/128 バイト（前後の空白を除く）"
+            )
+            .is_some())
+        );
+        click(&mut panel, read().1.center());
+        assert_eq!(panel.planes.names().collect::<Vec<_>>(), [wanted.as_str()]);
+        assert_eq!(panel.selected_name, wanted);
+        // A full ASCII name plus surrounding spaces would exceed a raw
+        // 128-character widget cap, but must survive trimmed validation.
+        click(&mut panel, read().0.center());
+        let ascii = "a".repeat(128);
+        let padded = format!(" {ascii} ");
+        let _ = run(
+            &mut panel,
+            vec![
+                egui::Event::Key {
+                    key: egui::Key::A,
+                    physical_key: Some(egui::Key::A),
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                },
+                egui::Event::Paste(padded.clone()),
+                egui::Event::Key {
+                    key: egui::Key::A,
+                    physical_key: Some(egui::Key::A),
+                    pressed: false,
+                    repeat: false,
+                    modifiers,
+                },
+            ],
+        );
+        assert_eq!(panel.name, padded);
+        assert!(read().2);
+        click(&mut panel, read().1.center());
+        assert_eq!(panel.selected_name, ascii);
     }
 
     #[test]
