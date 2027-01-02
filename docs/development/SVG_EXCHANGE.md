@@ -21,7 +21,7 @@ This is not a browser renderer. Percentage and font-relative units, nested SVG v
 
 ## Security and limits
 
-UTF-8 only; reject DTD/entity declarations, processing instructions, foreign namespaces and unsupported elements/attributes. No script evaluation, network or resource resolution. XML parser uses the existing locked xml-rs dependency. Maximum 8 MiB input/output, 20,000 elements, 64 nesting levels, 100,000 path commands, 256 transforms per list, bounded numeric magnitude, cancellation and a native knot insertion work budget. Non-finite values and numeric underflow to zero rejected by the path scanner. Atomic replacement uses the existing persistence helper. These are defensive limits, not a formal security audit.
+UTF-8 only, plus ASCII-only documents declaring `US-ASCII`/`ASCII` (non-ASCII bytes with those declarations and all other encoding declarations are rejected); reject DTD/entity declarations, processing instructions, foreign namespaces and unsupported elements/attributes. No script evaluation, network or resource resolution. XML parser uses the existing locked xml-rs dependency. Maximum 8 MiB input/output, 20,000 elements, 64 nesting levels, 100,000 path commands, 256 transforms per list, bounded numeric magnitude, cancellation and a native knot insertion work budget. Non-finite values and numeric underflow to zero rejected by the path scanner. Atomic replacement uses the existing persistence helper. These are defensive limits, not a formal security audit.
 
 ## Verification status
 

@@ -31,6 +31,11 @@ const WELD_SCALE: f64 = 1.0e6;
 const MIN_CROSS: f64 = 1.0e-12;
 const STL_HEADER_BYTES: usize = 84;
 const STL_RECORD_BYTES: usize = 50;
+/// Binary STL exporters may append a short signature or alignment padding.
+/// Accept 4–16 extra bytes after the declared records; smaller extra tails,
+/// truncated files and oversized tails are rejected.
+const STL_MIN_TRAILING_BYTES: usize = 4;
+const STL_MAX_TRAILING_BYTES: usize = 16;
 const CHECK_INTERVAL: usize = 4_096;
 // A per-face limit alone permits expensive work to accumulate over many OBJ faces.
 const MAX_OBJ_PREDICATES: usize = 64_000_000;
@@ -214,6 +219,8 @@ fn read_stl_file(path: &Path, cancel: &dyn Fn() -> bool) -> Result<Mesh, String>
         let mut header = [0u8; STL_HEADER_BYTES];
         file.read_exact(&mut header).map_err(|_| BAD_FORMAT)?;
         if let Some(count) = binary_stl_count_for_len(&header, len) {
+            let base = STL_HEADER_BYTES as u64 + STL_RECORD_BYTES as u64 * u64::from(count);
+            let trailing = (len - base) as usize;
             let mut reader = BufReader::with_capacity(64 * 1024, file);
             let mesh = parse_binary_stl_records(
                 count,
@@ -225,8 +232,14 @@ fn read_stl_file(path: &Path, cancel: &dyn Fn() -> bool) -> Result<Mesh, String>
                 cancel,
             )?;
             cancelled(cancel)?;
-            // Detect a file which grew after metadata was obtained. A partial
-            // record is rejected by read_exact; trailing bytes are not ignored.
+            // Consume the bounded trailing padding/metadata described by the
+            // opened length, then require EOF so a file which grew is rejected.
+            if trailing > 0 {
+                let mut padding = [0u8; STL_MAX_TRAILING_BYTES];
+                reader
+                    .read_exact(&mut padding[..trailing])
+                    .map_err(|_| BAD_FORMAT)?;
+            }
             let mut extra = [0u8; 1];
             loop {
                 match reader.read(&mut extra) {
@@ -246,8 +259,11 @@ fn read_stl_file(path: &Path, cancel: &dyn Fn() -> bool) -> Result<Mesh, String>
     parse_stl(&bytes, cancel)
 }
 
-/// Parses binary or ASCII STL. A file is binary when its size equals 84 + 50 × count
-/// (whatever its header says); otherwise try the ASCII STL grammar (including a UTF-8 BOM).
+/// Parses binary or ASCII STL. A file is binary when its length is
+/// `84 + 50 × count`, or 4–16 bytes longer for trailing padding/metadata,
+/// whatever its header says. Otherwise it must follow the ASCII STL grammar
+/// (including a UTF-8 BOM); truncated or oversized binary tails do not parse
+/// as binary and are rejected.
 pub fn parse_stl(bytes: &[u8], cancel: &dyn Fn() -> bool) -> Result<Mesh, String> {
     check_import_size(bytes.len())?;
     cancelled(cancel)?;
@@ -267,7 +283,10 @@ fn binary_stl_count_for_len(header: &[u8], len: u64) -> Option<u32> {
     let raw: [u8; 4] = <[u8; 4]>::try_from(header.get(80..84)?).ok()?;
     let count = u32::from_le_bytes(raw);
     let expected = STL_HEADER_BYTES as u64 + STL_RECORD_BYTES as u64 * u64::from(count);
-    (expected == len).then_some(count)
+    let trailing = len.checked_sub(expected)?;
+    (trailing == 0
+        || (STL_MIN_TRAILING_BYTES as u64..=STL_MAX_TRAILING_BYTES as u64).contains(&trailing))
+    .then_some(count)
 }
 
 fn parse_binary_stl(bytes: &[u8], count: u32, cancel: &dyn Fn() -> bool) -> Result<Mesh, String> {

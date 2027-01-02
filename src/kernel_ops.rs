@@ -7,7 +7,7 @@ use crate::curve_geometry::{CurveGeometry, NurbsCurve};
 use crate::kernel_bridge::{
     self as kb, BrepValue, R, Stop, brep, kernel, p3, positive, stopped, tol, v3,
 };
-use crate::model::Curve;
+use crate::model::{Curve, Mesh};
 use solidcraft_geom::{Plane, Vec3};
 use solidcraft_kernel::{self as sk, Body};
 
@@ -461,13 +461,24 @@ fn shell_thickness(thickness: f64) -> R<f64> {
     Ok(thickness)
 }
 
+/// Whether the kernel refused because an offset folds a face over.
+///
+/// The exact cylinder path still says "fold the face over", while a fitted offset names a
+/// "sampled concave radius" and its "risk of a fold". Match both wordings (and the older
+/// "curvature" phrase) so the advice below stays reachable if the kernel's diagnostic changes.
+fn is_fold_refusal(message: &str) -> bool {
+    message.contains("fold the face over")
+        || message.contains("risk of a fold")
+        || message.contains("curvature")
+}
+
 /// The offset kernel already detects local folds and unsupported corner joins. Keep its
 /// diagnostic intact and add operation-specific advice; cancellation is not a geometry error.
 fn thickness_refusal(message: String) -> String {
     if message == kb::STOPPED {
         return message;
     }
-    let advice = if message.contains("fold the face over") || message.contains("curvature") {
+    let advice = if is_fold_refusal(&message) {
         "局所曲率に対して厚みが大きすぎます。厚みを減らすか、方向を反転してください。"
     } else if message.contains("inside corner") || message.contains("gap does not close flat") {
         "角部でオフセット面を接合できません。厚みの方向や開口面を変更してください。"
@@ -801,7 +812,43 @@ pub fn transformed_copies(
         let body = kernel(what, cancelled, || {
             sk::transform_matrix(b.body(), mats[index])
         })?;
-        brep(body, cancelled)
+        let mut result = brep(body, cancelled)?;
+        if let Some(preview) = b.recovered_preview()
+            && !result.is_closed()
+        {
+            let m = &mats[index];
+            let mut vertices = Vec::with_capacity(preview.vertices.len());
+            let mut valid = true;
+            for (i, &[x, y, z]) in preview.vertices.iter().enumerate() {
+                if i % 1024 == 0 {
+                    stopped(cancelled)?;
+                }
+                let q = [
+                    m[0][0] * x + m[0][1] * y + m[0][2] * z + m[0][3],
+                    m[1][0] * x + m[1][1] * y + m[1][2] * z + m[1][3],
+                    m[2][0] * x + m[2][1] * y + m[2][2] * z + m[2][3],
+                ];
+                if q.iter()
+                    .any(|v| !v.is_finite() || v.abs() > kb::limits::MAX_COORDINATE)
+                {
+                    valid = false;
+                    break;
+                }
+                vertices.push(q);
+            }
+            if valid {
+                let moved = Mesh {
+                    vertices,
+                    triangles: preview.triangles.clone(),
+                };
+                match result.restore_recovered_preview(moved, cancelled) {
+                    Ok(()) => {}
+                    Err(e) if e == kb::STOPPED => return Err(e),
+                    Err(_) => {}
+                }
+            }
+        }
+        Ok(result)
     })
 }
 
@@ -2940,9 +2987,24 @@ mod shell_faces_tests {
         .unwrap();
         let (bottom, top) = cap_indices(&b);
         let err = shell_faces(&b, 21., &[bottom, top], &|| false).unwrap_err();
+        assert!(is_fold_refusal(&err), "{err}");
+        assert!(err.contains("局所曲率に対して厚みが大きすぎます"), "{err}");
+    }
+
+    /// The fitted path (a NURBS sphere) refuses a deep offset with a different message from the
+    /// exact cylinder path. `thickness_refusal` must still recognise it and add the curvature
+    /// advice; this fails if the kernel wording and the matcher drift apart again.
+    #[test]
+    fn sampled_offset_fold_keeps_the_curvature_advice() {
+        let sphere = sk::sphere(Vec3::ZERO, 10.).unwrap();
+        let faces: Vec<usize> = (0..sphere.face_count()).collect();
+        let err = sk::offset_surface(&sphere, &faces, -10., 0.01).unwrap_err();
+        let message = kb::kernel_error("オフセット", err);
+        assert!(message.contains("sampled concave radius"), "{message}");
+        let advised = thickness_refusal(message);
         assert!(
-            err.contains("fold the face over") || err.contains("局所曲率"),
-            "{err}"
+            advised.contains("局所曲率に対して厚みが大きすぎます"),
+            "{advised}"
         );
     }
 

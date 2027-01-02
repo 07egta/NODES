@@ -534,6 +534,48 @@ fn primitive(name: &str, attrs: &mut Attrs, stop: &dyn Fn() -> bool) -> Res<Vec<
     Ok(p)
 }
 
+/// Extract the encoding pseudo-attribute from an XML declaration at the start
+/// of the document (after an optional UTF-8 BOM). Malformed declarations are
+/// left to the XML parser; only a complete leading declaration is inspected.
+fn declared_xml_encoding(bytes: &[u8]) -> Option<&str> {
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    let rest = bytes.strip_prefix(b"<?xml")?;
+    if !rest
+        .first()
+        .is_some_and(|&byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n'))
+    {
+        return None;
+    }
+    let end = rest
+        .windows(2)
+        .position(|window| window[0] == b'?' && window[1] == b'>')?;
+    let declaration = std::str::from_utf8(&rest[..end]).ok()?;
+    let mut remaining = declaration.trim_start_matches([' ', '\t', '\r', '\n']);
+    while !remaining.is_empty() {
+        let name_end = remaining
+            .find(|c: char| c.is_ascii_whitespace() || c == '=')
+            .unwrap_or(remaining.len());
+        let name = &remaining[..name_end];
+        let tail = remaining[name_end..].trim_start_matches([' ', '\t', '\r', '\n']);
+        let tail = tail
+            .strip_prefix('=')?
+            .trim_start_matches([' ', '\t', '\r', '\n']);
+        let quote = tail.chars().next()?;
+        if !matches!(quote, '"' | '\'') {
+            return None;
+        }
+        let value_and_rest = &tail[quote.len_utf8()..];
+        let value_end = value_and_rest.find(quote)?;
+        let value = &value_and_rest[..value_end];
+        if name == "encoding" {
+            return Some(value);
+        }
+        remaining = value_and_rest[value_end + quote.len_utf8()..]
+            .trim_start_matches([' ', '\t', '\r', '\n']);
+    }
+    None
+}
+
 /// Strict static subset. No script, external retrieval, DTD, CSS selectors,
 /// references, clipping, animation, filters, images or text-to-outline work.
 /// Unsupported visual content returns an error, never a partial drawing.
@@ -541,7 +583,18 @@ pub fn parse_svg(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<SvgDocument> {
     if bytes.len() > MAX_SVG_BYTES {
         return Err("SVG: byte limit".into());
     }
-    let source = std::str::from_utf8(bytes).map_err(|_| "SVG: UTF-8 required")?;
+    if let Some(encoding) = declared_xml_encoding(bytes) {
+        let utf8 = encoding.eq_ignore_ascii_case("utf-8") || encoding.eq_ignore_ascii_case("utf8");
+        let ascii =
+            encoding.eq_ignore_ascii_case("us-ascii") || encoding.eq_ignore_ascii_case("ascii");
+        if !utf8 && !(ascii && bytes.is_ascii()) {
+            return Err(format!(
+                "SVG: XML 宣言の文字コード「{encoding}」は未対応、または内容と一致しません。UTF-8 で保存してください。"
+            ));
+        }
+    }
+    let source = std::str::from_utf8(bytes)
+        .map_err(|_| "SVG: UTF-8 の文字列として読み込めません（文字コードを確認してください）。")?;
     if source.contains('\0') || source.contains("<!DOCTYPE") || source.contains("<!ENTITY") {
         return Err("SVG: DTD/entities are disabled".into());
     }

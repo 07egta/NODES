@@ -25,7 +25,9 @@ pub const MAX_OUTPUT_BYTES: usize = 64 * 1024 * 1024;
 pub const EDGE_MARGIN_MM: f64 = 10.0;
 const SAMPLE_SPACING_MM: f64 = 1.0;
 const MIN_RING_POINTS: usize = 8;
-const MIN_LOOP_AREA_MM2: f64 = 1.0;
+/// Smallest cross-section loop (mm²) the slicer keeps. Smaller slivers and
+/// needle-thin contacts are dropped so they cannot produce unprintable paths.
+pub(crate) const MIN_LOOP_AREA_MM2: f64 = 1.0;
 pub(crate) const MAX_VASE_NESTING_CHECKS: usize = 8_000_000;
 const PURGE_Y_MM: f64 = 4.0;
 const PURGE_LENGTH_MM: f64 = 120.0;
@@ -327,21 +329,28 @@ pub fn generate(trees: &[Tree], settings: &GcodeSettings) -> Result<(String, Gco
     let mut prev_start: Option<[f64; 2]> = None;
     let mut nesting_budget = MAX_VASE_NESTING_CHECKS;
     let mut fan_started = false;
+    let mut tiny_dropped = 0usize;
     for k in 0..layer_count {
         let plane = (k as f64 + 0.5) * h;
-        let loops: Vec<Vec<[f64; 2]>> = slice_plane(&verts, &mesh.triangles, plane)
-            .into_iter()
-            .filter(|l| signed_area(l.as_slice()).abs() >= MIN_LOOP_AREA_MM2)
-            .collect();
+        let (loops, dropped) = filter_tiny_loops(slice_plane(&verts, &mesh.triangles, plane));
+        tiny_dropped += dropped;
         let Some(outer) = vase_outer(&loops, &mut nesting_budget, &|| false)
             .map_err(|e| format!("層 {}: {e}", k + 1))?
         else {
-            return Err(format!(
-                "高さ {plane:.2} mm で断面が得られません。形状が閉じているか確認してください。"
-            ));
+            return Err(if dropped > 0 {
+                format!(
+                    "高さ {plane:.2} mm で断面が得られません（最小面積 {MIN_LOOP_AREA_MM2:.1} mm² 未満の輪郭 {dropped} 個を省略）。形状を大きくするか、厚みを増やしてください。"
+                )
+            } else {
+                format!(
+                    "高さ {plane:.2} mm で断面が得られません。形状が閉じているか確認してください。"
+                )
+            });
         };
         let Some(mut ring) = resample_ring(outer, SAMPLE_SPACING_MM)? else {
-            return Err("断面の輪郭が小さすぎるため、書き出せません。".into());
+            return Err(format!(
+                "断面の輪郭が小さすぎるため、書き出せません。断面の輪郭は最小面積 {MIN_LOOP_AREA_MM2:.1} mm² 以上にしてください。"
+            ));
         };
         if let Some(target) = prev_start {
             rotate_to_nearest(&mut ring, target);
@@ -376,6 +385,11 @@ pub fn generate(trees: &[Tree], settings: &GcodeSettings) -> Result<(String, Gco
         }
     }
 
+    if tiny_dropped > 0 {
+        writer.line(&format!(
+            "; 注意: 最小面積 {MIN_LOOP_AREA_MM2:.1} mm² 未満の断面輪郭を {tiny_dropped} 個省略しました。"
+        ))?;
+    }
     let top_mm = layer_count as f64 * h;
     write_end(&mut writer, settings, top_mm)?;
     let text = writer.out;
@@ -601,6 +615,22 @@ pub(crate) fn signed_area(points: &[[f64; 2]]) -> f64 {
         .map(|(a, b)| a[0] * b[1] - b[0] * a[1])
         .sum();
     twice * 0.5
+}
+
+/// Keep the cross-section loops that reach `MIN_LOOP_AREA_MM2` and report how many
+/// smaller loops were dropped. Both the slice node and the vase path use this so
+/// their geometry and their explanation of the 1 mm² minimum agree.
+pub(crate) fn filter_tiny_loops(loops: Vec<Vec<[f64; 2]>>) -> (Vec<Vec<[f64; 2]>>, usize) {
+    let mut kept = Vec::with_capacity(loops.len());
+    let mut dropped = 0usize;
+    for ring in loops {
+        if signed_area(ring.as_slice()).abs() >= MIN_LOOP_AREA_MM2 {
+            kept.push(ring);
+        } else {
+            dropped += 1;
+        }
+    }
+    (kept, dropped)
 }
 
 /// A single vase spiral may enclose holes, but must not omit other exteriors

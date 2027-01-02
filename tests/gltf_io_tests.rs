@@ -199,6 +199,113 @@ fn glb_truncation_and_cancellation_are_rejected() {
 }
 
 #[test]
+fn cancellation_is_checked_after_json_parse_and_around_resolution() {
+    let doc = Document::from_meshes(&[native_triangle()], &no_cancel).unwrap();
+    let gltf = doc.encode_gltf().unwrap();
+    assert!(Document::decode(&gltf, &no_cancel).is_ok());
+    let checks = std::cell::Cell::new(0usize);
+    let stop = || {
+        let next = checks.get() + 1;
+        checks.set(next);
+        next >= 3
+    };
+    let error = Document::decode(&gltf, &stop).unwrap_err();
+    assert!(error.contains("停止しました"), "{error}");
+    assert!(
+        checks.get() <= 4,
+        "cancellation after JSON parse must stop before full validation: {}",
+        checks.get()
+    );
+
+    let (mut json, mut buffers) = rich_parts();
+    let indices = buffers[0].split_off(108);
+    buffers.push(indices);
+    json["buffers"] =
+        json!([{"byteLength":108,"uri":"geometry.bin"},{"byteLength":3,"uri":"indices.bin"}]);
+    json["bufferViews"][4]["buffer"] = json!(1);
+    json["bufferViews"][4]["byteOffset"] = json!(0);
+    let bytes = serde_json::to_vec(&json).unwrap();
+    let resolved = std::cell::Cell::new(0usize);
+    let cancelled = std::cell::Cell::new(false);
+    let stop = || cancelled.get();
+    let result = Document::decode_with(&bytes, &stop, |uri, max| {
+        resolved.set(resolved.get() + 1);
+        match (uri, max) {
+            ("geometry.bin", 108) => Ok(buffers[0].clone()),
+            ("indices.bin", 3) => {
+                cancelled.set(true);
+                Ok(buffers[1].clone())
+            }
+            _ => Err("unexpected external request".into()),
+        }
+    });
+    let error = result.unwrap_err();
+    assert!(error.contains("停止しました"), "{error}");
+    assert_eq!(
+        resolved.get(),
+        2,
+        "must stop immediately after resolving the final external buffer"
+    );
+}
+
+#[test]
+fn base64_decode_observes_cancellation_while_decoding() {
+    let payload = vec![0u8; 100_000];
+    let length = payload.len();
+    let source = Document::from_parts(
+        json!({
+            "asset":{"version":"2.0"},
+            "buffers":[{"byteLength":length}]
+        }),
+        vec![payload],
+    )
+    .unwrap();
+    let bytes = source.encode_gltf().unwrap();
+    assert!(Document::decode(&bytes, &no_cancel).is_ok());
+    let checks = std::cell::Cell::new(0usize);
+    let stop = || {
+        let next = checks.get() + 1;
+        checks.set(next);
+        next >= 10
+    };
+    let error = Document::decode(&bytes, &stop).unwrap_err();
+    assert!(error.contains("停止しました"), "{error}");
+    assert_eq!(checks.get(), 10);
+}
+
+#[test]
+fn validation_loops_observe_cancellation() {
+    let count = 1_000usize;
+    let views: Vec<Value> = (0..count)
+        .map(|_| json!({"buffer":0,"byteOffset":0,"byteLength":4}))
+        .collect();
+    let accessors: Vec<Value> = (0..count)
+        .map(|_| json!({"bufferView":0,"componentType":5126,"count":1,"type":"SCALAR"}))
+        .collect();
+    let source = Document::from_parts(
+        json!({
+            "asset":{"version":"2.0"},
+            "buffers":[{"byteLength":4}],
+            "bufferViews":views,
+            "accessors":accessors
+        }),
+        vec![vec![0u8; 4]],
+    )
+    .unwrap();
+    let bytes = source.encode_gltf().unwrap();
+    assert!(Document::decode(&bytes, &no_cancel).is_ok());
+    let checks = std::cell::Cell::new(0usize);
+    let stop = || {
+        let next = checks.get() + 1;
+        checks.set(next);
+        next >= 50
+    };
+    let error = Document::decode(&bytes, &stop).unwrap_err();
+    assert!(error.contains("停止しました"), "{error}");
+    assert_eq!(checks.get(), 50);
+}
+
+#[test]
 fn missing_attributes_nonindexed_and_triangle_fan() {
     let (mut json, buffers) = rich_parts();
     json["meshes"][0]["primitives"][0] = json!({"attributes":{"POSITION":0},"mode":6});

@@ -68,13 +68,29 @@ enum ItemJson {
         surface: ExactSurface,
     },
     /// An exact B-rep, stored as the kernel's STEP text (NURBS faces are kept exactly).
+    /// A recovered Boolean fallback preview is stored only when it is in use.
     Brep {
         step: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recovered_preview: Option<RecoveredPreviewJson>,
     },
     /// A plain polygon SubD cage (grid and T-spline cages are refused).
     Cage {
         cage: CageJson,
     },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecoveredPreviewJson {
+    vertices: Vec<[f64; 3]>,
+    triangles: Vec<[u32; 3]>,
+}
+
+#[derive(Serialize)]
+struct RecoveredPreviewRef<'a> {
+    vertices: &'a [[f64; 3]],
+    triangles: &'a [[u32; 3]],
 }
 
 #[derive(Serialize, Deserialize)]
@@ -143,6 +159,8 @@ enum ItemRef<'a> {
     },
     Brep {
         step: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        recovered_preview: Option<RecoveredPreviewRef<'a>>,
     },
     Cage {
         cage: CageRef<'a>,
@@ -199,6 +217,64 @@ fn finite(p: [f64; 3]) -> bool {
     p.iter().all(|c| c.is_finite())
 }
 
+/// The count and coordinate bounds `restore_recovered_preview` requires. Both
+/// sides must use the same constants: the mesh node limits, not the larger
+/// kernel tessellation limit.
+fn preview_within_limits(preview: &Mesh) -> bool {
+    preview.vertices.len() <= crate::model::MAX_VERTICES
+        && preview.triangles.len() <= crate::model::MAX_TRIANGLES
+        && preview.vertices.iter().all(|p| {
+            finite(*p)
+                && p.iter()
+                    .all(|coordinate| coordinate.abs() <= kb::limits::MAX_COORDINATE)
+        })
+        // Every index must be in range before the reader's volume/bounds pass
+        // indexes the vertices directly.
+        && preview
+            .triangles
+            .iter()
+            .flatten()
+            .all(|&id| (id as usize) < preview.vertices.len())
+}
+
+/// The same checks the reader applies, so a preview that would be dropped on
+/// load is never stored in the first place. The validation is delegated to the
+/// reader's own `restore_recovered_preview` on a throwaway copy, which keeps
+/// the counts, coordinate range, watertightness, volume and bounds rules in
+/// lockstep. The body is unchanged either way.
+fn preview_storage_error(body: &kb::BrepValue, preview: &Mesh) -> Result<(), String> {
+    // Cheap rejection before copying a large body.
+    if !preview_within_limits(preview) {
+        return Err("回復した表示メッシュが保存できる個数または座標の範囲を超えています。".into());
+    }
+    let mut candidate = body.clone();
+    candidate.restore_recovered_preview(preview.clone(), &|| false)
+}
+
+fn encode_brep<'a>(
+    body: &kb::BrepValue,
+    recovered_preview: Option<&'a Mesh>,
+) -> Result<ItemRef<'a>, String> {
+    // STEP keeps the NURBS faces exactly; the stored string must fit the limit.
+    let step = kb::step_export(&[body], &|| false)
+        .map_err(|_| "この B-rep は値として固定できません。".to_string())?;
+    if step.len() > MAX_BAKED_BYTES {
+        return Err(size_error(step.len()));
+    }
+    // A preview the reader would reject is display-only and skipped; the exact
+    // STEP body is still stored, and the in-memory fallback is not modified.
+    let recovered_preview = recovered_preview
+        .filter(|preview| preview_storage_error(body, preview).is_ok())
+        .map(|preview| RecoveredPreviewRef {
+            vertices: preview.vertices.as_slice(),
+            triangles: preview.triangles.as_slice(),
+        });
+    Ok(ItemRef::Brep {
+        step,
+        recovered_preview,
+    })
+}
+
 fn encode_item(value: &Value) -> Result<ItemRef<'_>, String> {
     match value {
         Value::Number(v) if v.is_finite() => Ok(ItemRef::Number { value: *v }),
@@ -231,15 +307,7 @@ fn encode_item(value: &Value) -> Result<ItemRef<'_>, String> {
                 .map_err(|_| "この曲面は値として固定できません。".to_string())?;
             Ok(ItemRef::Surface { surface })
         }
-        Value::Brep(b) => {
-            // STEP keeps the NURBS faces exactly; the stored string must fit the limit.
-            let step = kb::step_export(&[b.as_ref()], &|| false)
-                .map_err(|_| "この B-rep は値として固定できません。".to_string())?;
-            if step.len() > MAX_BAKED_BYTES {
-                return Err(size_error(step.len()));
-            }
-            Ok(ItemRef::Brep { step })
-        }
+        Value::Brep(b) => encode_brep(b, b.recovered_preview().map(|preview| preview.as_ref())),
         Value::Cage(c) => encode_cage(c).map(|cage| ItemRef::Cage { cage }),
         Value::Text(t) => {
             if t.len() > crate::text_nodes::MAX_TEXT_BYTES {
@@ -308,7 +376,17 @@ fn encode_cage(c: &Cage) -> Result<CageRef<'_>, String> {
     })
 }
 
-fn decode_item(item: ItemJson, cancel: &dyn Fn() -> bool) -> Result<Value, String> {
+fn preview_dropped_notice(reason: &str) -> String {
+    format!(
+        "表示用プレビューを検証できなかったため破棄しました（{reason}）。形状データは保持しています。"
+    )
+}
+
+fn decode_item(
+    item: ItemJson,
+    cancel: &dyn Fn() -> bool,
+    notices: &mut Vec<String>,
+) -> Result<Value, String> {
     Ok(match item {
         ItemJson::Number { value } => Value::Number(value),
         ItemJson::Point { point } => Value::Point(point),
@@ -330,12 +408,45 @@ fn decode_item(item: ItemJson, cancel: &dyn Fn() -> bool) -> Result<Value, Strin
             let geometry = Surface::from_exact_form(surface)?;
             Value::Surface(Arc::new(SurfaceValue::new(geometry, cancel)?))
         }
-        ItemJson::Brep { step } => {
+        ItemJson::Brep {
+            step,
+            recovered_preview,
+        } => {
             let mut bodies = kb::step_import(&step, cancel)?;
             if bodies.len() != 1 {
                 return Err("固定された B-rep の個数が正しくありません。".into());
             }
-            Value::Brep(Arc::new(bodies.remove(0)))
+            let mut body = bodies.remove(0);
+            if let Some(preview) = recovered_preview {
+                // The preview is a display-only cache. A preview that no longer
+                // matches the exact body must never stop a project from opening:
+                // keep the body and report the drop to the caller.
+                let indices_valid = preview
+                    .triangles
+                    .iter()
+                    .flatten()
+                    .all(|&id| (id as usize) < preview.vertices.len());
+                if !indices_valid {
+                    notices.push(preview_dropped_notice("三角形の頂点番号が範囲外です"));
+                } else if !body.native_is_closed() {
+                    notices.push(preview_dropped_notice(
+                        "回復した表示メッシュには閉じた B-rep が必要です",
+                    ));
+                } else {
+                    match body.restore_recovered_preview(
+                        Mesh {
+                            vertices: preview.vertices,
+                            triangles: preview.triangles,
+                        },
+                        cancel,
+                    ) {
+                        Ok(()) => {}
+                        Err(error) if error == kb::STOPPED => return Err(error),
+                        Err(error) => notices.push(preview_dropped_notice(&error)),
+                    }
+                }
+            }
+            Value::Brep(Arc::new(body))
         }
         ItemJson::Cage { cage } => {
             let creases = cage.creases.into_iter().map(|[a, b]| (a, b)).collect();
@@ -414,6 +525,16 @@ pub(crate) fn decode_tree(
     data: &serde_json::Value,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Tree, String> {
+    decode_tree_noticing(data, cancel, &mut Vec::new())
+}
+
+/// [`decode_tree`] that also collects non-fatal display notices (for example a
+/// recovered preview that had to be dropped). The geometry is always kept.
+pub(crate) fn decode_tree_noticing(
+    data: &serde_json::Value,
+    cancel: &dyn Fn() -> bool,
+    notices: &mut Vec<String>,
+) -> Result<Tree, String> {
     let json = <TreeJson<ItemJson> as Deserialize>::deserialize(data)
         .map_err(|_| "固定された値を読み込めません。ファイルが壊れている可能性があります。")?;
     // Validate topology before any exact geometry is reconstructed. A compact
@@ -446,7 +567,7 @@ pub(crate) fn decode_tree(
     for branch in json.branches {
         let mut items = Vec::with_capacity(branch.items.len());
         for item in branch.items {
-            let value = decode_item(item, cancel)?;
+            let value = decode_item(item, cancel, notices)?;
             weight = weight.saturating_add(value.weight());
             if weight > MAX_TOTAL_WEIGHT / 2 {
                 return Err(limit_error());
@@ -456,6 +577,112 @@ pub(crate) fn decode_tree(
         branches.insert(branch.path, items);
     }
     crate::engine::checked_tree(Tree { branches }, cancel)
+}
+
+fn has_recovered_preview(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Object(object) => {
+            object.contains_key("recovered_preview") || object.values().any(has_recovered_preview)
+        }
+        serde_json::Value::Array(items) => items.iter().any(has_recovered_preview),
+        _ => false,
+    }
+}
+
+/// Drop stored previews that the reader would refuse before the document is
+/// validated, so a damaged display-only cache cannot prevent a project from
+/// opening. Every item keeps its exact stored geometry; only the failed
+/// `recovered_preview` field is removed. Reasons are appended to `notices`.
+pub(crate) fn repair_data(
+    data: &mut serde_json::Value,
+    cancel: &dyn Fn() -> bool,
+    notices: &mut Vec<String>,
+) -> Result<(), String> {
+    if !has_recovered_preview(data) {
+        return Ok(());
+    }
+    let Some(branches) = data.get_mut("branches").and_then(|b| b.as_array_mut()) else {
+        return Ok(());
+    };
+    for branch in branches {
+        let Some(items) = branch.get_mut("items").and_then(|i| i.as_array_mut()) else {
+            continue;
+        };
+        for item in items {
+            if item.get("recovered_preview").is_none() {
+                continue;
+            }
+            // Decode this item alone so a failed preview is attributed to it.
+            // A structurally broken preview is display-only too: drop just that
+            // field and retry. Any other damage is still a hard error.
+            let decoded: ItemJson = match serde_json::from_value(item.clone()) {
+                Ok(decoded) => decoded,
+                Err(_) => {
+                    let mut without_preview = item.clone();
+                    if let Some(object) = without_preview.as_object_mut() {
+                        object.remove("recovered_preview");
+                    }
+                    if serde_json::from_value::<ItemJson>(without_preview.clone()).is_err() {
+                        return Err(
+                            "固定された値を読み込めません。ファイルが壊れている可能性があります。"
+                                .into(),
+                        );
+                    }
+                    *item = without_preview;
+                    notices.push(preview_dropped_notice(
+                        "表示用プレビューの形式が壊れています",
+                    ));
+                    continue;
+                }
+            };
+            let mut item_notices = Vec::new();
+            decode_item(decoded, cancel, &mut item_notices)?;
+            if item_notices.is_empty() {
+                continue;
+            }
+            if let Some(object) = item.as_object_mut() {
+                object.remove("recovered_preview");
+            }
+            notices.extend(item_notices);
+        }
+    }
+    Ok(())
+}
+
+fn label_notices(notices: &mut [String], from: usize, label: &str) {
+    for notice in &mut notices[from..] {
+        *notice = format!("{label}: {notice}");
+    }
+}
+
+/// Repair the display-only caches of every fixed value in a graph before load
+/// validation. Cluster definitions are stored flat, so one level covers them.
+pub(crate) fn repair_recovered_previews(
+    graph: &mut Graph,
+    cancel: &dyn Fn() -> bool,
+    notices: &mut Vec<String>,
+) -> Result<(), String> {
+    for node in &mut graph.nodes {
+        let Some(baked) = node.baked.as_mut() else {
+            continue;
+        };
+        let before = notices.len();
+        repair_data(Arc::make_mut(&mut baked.data), cancel, notices)?;
+        let label = format!("ノード「{}」", node.name);
+        label_notices(notices, before, &label);
+    }
+    for definition in &mut graph.clusters {
+        for node in &mut definition.graph.nodes {
+            let Some(baked) = node.baked.as_mut() else {
+                continue;
+            };
+            let before = notices.len();
+            repair_data(Arc::make_mut(&mut baked.data), cancel, notices)?;
+            let label = format!("部品「{}」のノード「{}」", definition.name, node.name);
+            label_notices(notices, before, &label);
+        }
+    }
+    Ok(())
 }
 
 impl Graph {
@@ -724,6 +951,228 @@ mod tests {
         data["branches"][0]["items"] = serde_json::Value::Array(items);
         assert!(stored_bytes(&data) <= MAX_BAKED_BYTES);
         assert!(decode_tree(&data, &|| false).unwrap_err().contains("上限"));
+    }
+
+    #[test]
+    fn exact_brep_keeps_the_legacy_schema_and_drops_a_bad_recovered_preview() {
+        let tree = Tree::single(Value::Brep(Arc::new(
+            kb::box_solid(2., 3., 4., &|| false).unwrap(),
+        )));
+        let encoded = encode_item(&tree.branches[&vec![0]][0]).unwrap();
+        assert_legacy_item(&encoded);
+        let (data, _) = encode_data(&tree).unwrap();
+        let item = &data["branches"][0]["items"][0];
+        assert_eq!(item["type"], "brep");
+        assert!(item.get("recovered_preview").is_none());
+
+        let decoded = decode_tree(&data, &|| false).unwrap();
+        let mut items = decoded.branches.values().flatten();
+        let Some(Value::Brep(body)) = items.next() else {
+            panic!("expected brep");
+        };
+        assert!(items.next().is_none());
+        assert!(body.is_closed() && body.native_is_closed());
+        assert!(!body.uses_recovered_preview());
+        assert!((body.volume().unwrap() - 24.).abs() < 1e-6);
+
+        // A damaged preview is display-only: drop it, keep the exact body and
+        // report a non-fatal notice instead of failing the whole load.
+        let mut bad = data.clone();
+        bad["branches"][0]["items"][0]["recovered_preview"] = serde_json::json!({
+            "vertices": [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]],
+            "triangles": [[0, 1, 2]]
+        });
+        let mut notices = Vec::new();
+        let decoded = decode_tree_noticing(&bad, &|| false, &mut notices).unwrap();
+        let mut items = decoded.branches.values().flatten();
+        let Some(Value::Brep(body)) = items.next() else {
+            panic!("expected brep");
+        };
+        assert!(items.next().is_none());
+        assert!(body.is_closed() && body.native_is_closed());
+        assert!(!body.uses_recovered_preview());
+        assert!((body.volume().unwrap() - 24.).abs() < 1e-6);
+        assert_eq!(body.face_count(), 6);
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0].contains("表示用プレビュー"), "{notices:?}");
+        assert!(notices[0].contains("形状データは保持"), "{notices:?}");
+
+        // Out-of-range triangle indices are dropped before the reader indexes
+        // the vertex list, so a corrupt preview cannot panic the load.
+        let mut out_of_range = data.clone();
+        out_of_range["branches"][0]["items"][0]["recovered_preview"] = serde_json::json!({
+            "vertices": [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]],
+            "triangles": [[0, 1, 3]]
+        });
+        let mut notices = Vec::new();
+        let decoded = decode_tree_noticing(&out_of_range, &|| false, &mut notices).unwrap();
+        let mut items = decoded.branches.values().flatten();
+        let Some(Value::Brep(body)) = items.next() else {
+            panic!("expected brep");
+        };
+        assert!(items.next().is_none());
+        assert!(!body.uses_recovered_preview());
+        assert_eq!(notices.len(), 1, "{notices:?}");
+    }
+
+    // The recovered Boolean fallback fixture used by the persistence tests.
+    fn fallback_body() -> Arc<kb::BrepValue> {
+        let stop = || false;
+        let sphere = kb::sphere([0., 0., 0.], 5., &stop).unwrap();
+        let cylinder = kb::cylinder([0., 0., 0.], [0., 0., 1.], 4.875, 20., &stop).unwrap();
+        let cylinder = kb::translate(&cylinder, [0., 0., -10.], &stop).unwrap();
+        let body = kb::boolean(&sphere, &cylinder, kb::Bool::Difference, &stop).unwrap();
+        assert!(body.is_closed() && body.native_is_closed());
+        assert!(body.uses_recovered_preview());
+        Arc::new(body)
+    }
+
+    #[test]
+    fn recovered_preview_writer_uses_the_same_limits_as_the_reader() {
+        let body = fallback_body();
+        let preview = body.preview().as_ref();
+        assert!(preview.vertices.len() <= crate::model::MAX_VERTICES);
+        assert!(preview.triangles.len() <= crate::model::MAX_TRIANGLES);
+        assert_eq!(preview_storage_error(&body, preview), Ok(()));
+
+        // A preview accepted by the writer round-trips unchanged.
+        let tree = Tree::single(Value::Brep(body.clone()));
+        let (data, _) = encode_data(&tree).unwrap();
+        assert!(
+            data["branches"][0]["items"][0]["recovered_preview"].is_object(),
+            "the checked fallback preview must be stored"
+        );
+        assert_eq!(decode_tree(&data, &|| false).unwrap(), tree);
+
+        // Exactly at the reader's triangle limit is allowed; one over is not.
+        // The mesh needs a vertex for index 0 to stay in range, otherwise the
+        // index check (not the count check) would reject the boundary mesh.
+        let at_limit = Mesh {
+            vertices: vec![[0., 0., 0.]],
+            triangles: vec![[0, 0, 0]; crate::model::MAX_TRIANGLES],
+        };
+        assert!(preview_within_limits(&at_limit));
+        let mut over_limit = at_limit;
+        over_limit.triangles.push([0, 0, 0]);
+        assert!(!preview_within_limits(&over_limit));
+        // The kernel generator limit is larger than the reader's limit, so a
+        // preview generated at that size must be skipped by the writer. Check it
+        // at compile time: clippy rejects `assert!` on constants, and this keeps
+        // the boundary case meaningful if either limit changes.
+        const {
+            assert!(kb::limits::MAX_TRIANGLES > crate::model::MAX_TRIANGLES);
+        }
+        let generated_max = Mesh {
+            vertices: vec![[0., 0., 0.]],
+            triangles: vec![[0, 0, 0]; kb::limits::MAX_TRIANGLES],
+        };
+        assert!(!preview_within_limits(&generated_max));
+
+        // Coordinates use the reader's range, inclusive at the boundary.
+        let at_range = Mesh {
+            vertices: vec![[kb::limits::MAX_COORDINATE, 0., 0.]],
+            triangles: Vec::new(),
+        };
+        assert!(preview_within_limits(&at_range));
+        let mut over_range = at_range;
+        over_range.vertices[0][0] = kb::limits::MAX_COORDINATE * 2.0;
+        assert!(!preview_within_limits(&over_range));
+
+        // A preview the reader would refuse is skipped, not stored; the exact
+        // STEP body and the in-memory fallback are untouched.
+        let mut far = (*preview).clone();
+        far.vertices[0][0] = kb::limits::MAX_COORDINATE * 2.0;
+        assert!(preview_storage_error(&body, &far).is_err());
+        let encoded = encode_brep(&body, Some(&far)).unwrap();
+        let json = serde_json::to_value(&encoded).unwrap();
+        assert_eq!(json["type"], "brep");
+        assert!(json.get("recovered_preview").is_none());
+        assert!(body.uses_recovered_preview());
+
+        // Save then restore: the skipped preview still round-trips the exact body.
+        let stored = serde_json::json!({
+            "branches": [{"path": [0], "items": [json]}]
+        });
+        let restored = decode_tree(&stored, &|| false).unwrap();
+        let mut items = restored.branches.values().flatten();
+        let Some(Value::Brep(restored)) = items.next() else {
+            panic!("expected brep");
+        };
+        assert!(items.next().is_none());
+        assert!(restored.is_closed() && restored.native_is_closed());
+        assert!(!restored.uses_recovered_preview());
+        // STEP re-import may split periodic faces differently, so compare the
+        // solid with the exchange contract's relative tolerance instead of the
+        // original face count or an absolute 1e-6 mm³ bound.
+        assert!(restored.face_count() > 0);
+        let expected = body.volume().unwrap();
+        let actual = restored.volume().unwrap();
+        assert!(
+            (actual - expected).abs() <= expected.abs() * 1e-3,
+            "restored volume {actual} vs {expected}"
+        );
+    }
+
+    #[test]
+    fn repair_drops_a_bad_preview_but_keeps_the_exact_body() {
+        let body = fallback_body();
+        let tree = Tree::single(Value::Brep(body.clone()));
+        let (mut data, _) = encode_data(&tree).unwrap();
+        let stored_step = data["branches"][0]["items"][0]["step"].clone();
+        data["branches"][0]["items"][0]["recovered_preview"]["triangles"]
+            .as_array_mut()
+            .unwrap()
+            .pop();
+
+        let mut notices = Vec::new();
+        repair_data(&mut data, &|| false, &mut notices).unwrap();
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0].contains("表示用プレビュー"), "{notices:?}");
+        assert!(
+            data["branches"][0]["items"][0]
+                .get("recovered_preview")
+                .is_none()
+        );
+        // The exact stored STEP text is preserved instead of re-exporting.
+        assert_eq!(data["branches"][0]["items"][0]["step"], stored_step);
+
+        let decoded = decode_tree(&data, &|| false).unwrap();
+        let mut items = decoded.branches.values().flatten();
+        let Some(Value::Brep(restored)) = items.next() else {
+            panic!("expected brep");
+        };
+        assert!(items.next().is_none());
+        assert!(restored.is_closed() && restored.native_is_closed());
+        assert!(!restored.uses_recovered_preview());
+        // See the exchange contract above: STEP re-import may split periodic
+        // faces differently while preserving the solid within exchange tolerance.
+        assert!(restored.face_count() > 0);
+        let expected = body.volume().unwrap();
+        let actual = restored.volume().unwrap();
+        assert!(
+            (actual - expected).abs() <= expected.abs() * 1e-3,
+            "restored volume {actual} vs {expected}"
+        );
+
+        // A structurally broken preview is also display-only and is dropped.
+        let (mut broken, _) = encode_data(&Tree::single(Value::Brep(body.clone()))).unwrap();
+        broken["branches"][0]["items"][0]["recovered_preview"] = serde_json::json!("bad");
+        let mut notices = Vec::new();
+        repair_data(&mut broken, &|| false, &mut notices).unwrap();
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0].contains("表示用プレビュー"), "{notices:?}");
+        assert!(
+            broken["branches"][0]["items"][0]
+                .get("recovered_preview")
+                .is_none()
+        );
+        let decoded = decode_tree(&broken, &|| false).unwrap();
+        let mut items = decoded.branches.values().flatten();
+        let Some(Value::Brep(restored)) = items.next() else {
+            panic!("expected brep");
+        };
+        assert!(!restored.uses_recovered_preview());
+        assert!(restored.native_is_closed());
     }
 
     #[test]

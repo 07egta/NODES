@@ -165,16 +165,50 @@ fn streamed_binary_and_slice_parsers_agree_on_valid_and_corrupt_files() {
     ]);
     bytes[..5].copy_from_slice(b"solid");
     fs::write(&path, &bytes).unwrap();
-    assert_eq!(read(&path), parse_stl(&bytes, &|| false).unwrap());
+    let expected = parse_stl(&bytes, &|| false).unwrap();
+    assert_eq!(read(&path), expected);
 
-    bytes.push(0);
-    fs::write(&path, &bytes).unwrap();
+    for padding in 4..=16 {
+        let mut padded = bytes.clone();
+        padded.extend((0..padding).map(|i| (i as u8).wrapping_mul(29).wrapping_add(7)));
+        fs::write(&path, &padded).unwrap();
+        assert_eq!(read(&path), expected, "file padding {padding}");
+        assert_eq!(
+            parse_stl(&padded, &|| false).unwrap(),
+            expected,
+            "slice padding {padding}"
+        );
+    }
+    for padding in [1usize, 2, 3, 17, 128] {
+        let mut padded = bytes.clone();
+        padded.resize(bytes.len() + padding, 0);
+        fs::write(&path, &padded).unwrap();
+        assert!(
+            read_file(path.to_str().unwrap(), &|| false).is_err(),
+            "file padding {padding}"
+        );
+        assert!(
+            parse_stl(&padded, &|| false).is_err(),
+            "slice padding {padding}"
+        );
+    }
+    for cut in [1usize, 2, 49, 50] {
+        let truncated = &bytes[..bytes.len() - cut];
+        fs::write(&path, truncated).unwrap();
+        assert!(
+            read_file(path.to_str().unwrap(), &|| false).is_err(),
+            "file truncated {cut}"
+        );
+        assert!(
+            parse_stl(truncated, &|| false).is_err(),
+            "slice truncated {cut}"
+        );
+    }
+    let mut wrong_count = bytes.clone();
+    wrong_count[80..84].copy_from_slice(&1u32.to_le_bytes());
+    fs::write(&path, &wrong_count).unwrap();
     assert!(read_file(path.to_str().unwrap(), &|| false).is_err());
-    assert!(parse_stl(&bytes, &|| false).is_err());
-    bytes.truncate(bytes.len() - 2);
-    fs::write(&path, &bytes).unwrap();
-    assert!(read_file(path.to_str().unwrap(), &|| false).is_err());
-    assert!(parse_stl(&bytes, &|| false).is_err());
+    assert!(parse_stl(&wrong_count, &|| false).is_err());
 }
 
 #[test]

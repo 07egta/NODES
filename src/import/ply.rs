@@ -80,13 +80,21 @@ struct Header {
 }
 
 fn header(bytes: &[u8], cancel: &dyn Fn() -> bool) -> Result<Header, String> {
+    // The 64 KiB header budget starts after the optional UTF-8 BOM, but the
+    // body offset still includes the BOM's three bytes.
+    let mut offset = 0;
+    let bytes = if let Some(rest) = bytes.strip_prefix(b"\xef\xbb\xbf") {
+        offset = 3;
+        rest
+    } else {
+        bytes
+    };
     let prefix = &bytes[..bytes.len().min(MAX_HEADER_BYTES)];
     let mut encoding = None;
     let mut vertices = None;
     let mut faces = None;
     let mut index = None;
     let mut properties = Vec::new();
-    let mut offset = 0;
     for (line_no, line) in prefix.split_inclusive(|&b| b == b'\n').enumerate() {
         if line_no % CHECK_INTERVAL == 0 {
             cancelled(cancel)?;
