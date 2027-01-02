@@ -9,7 +9,7 @@ These files are test inputs only. They are not application source or release-pac
 - `rod_doubled_edge.step` was generated with public SolidCraft commands, as described
   in [the original fixture description](README.md). Its blob is unchanged from
   [SolidCraft commit 743accc](https://github.com/tangency-labs/solidcraft/blob/743accca7a7145452908eeb2979713a9714f3def/tests/step-regressions/rod_doubled_edge.step)
-  and the same Melt 3D vendoring source. The SolidCraft contributors’ original
+  and the same Blood vendoring source. The SolidCraft contributors’ original
   [MIT license text](LICENSE-MIT) is retained here for this fixture and description.
 
 The existing kernel expectations are unchanged. The repository checkout now

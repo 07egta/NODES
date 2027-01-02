@@ -2,7 +2,7 @@
 
 NODES は厳密 NURBS / B-rep / T-spline のために、SolidCraft（MIT OR Apache-2.0、
 https://github.com/tangency-labs/solidcraft）の幾何カーネルを取り込んでいます。
-取り込み元は [melt3D の `7f18150`](https://github.com/07egta/melt3D/tree/7f18150bdcc156944fee71617705d66213757dab) の SolidCraft 0.26.0 です。
+取り込み元は [Blood の `7f18150`](https://github.com/07egta/melt3D/tree/7f18150bdcc156944fee71617705d66213757dab) の SolidCraft 0.26.0 です。
 NODES の [取り込みコミット `1fe143b`](https://github.com/07egta/NODES/commit/1fe143bcf9e745f3d12ade83ea7a790d9ac83a6c)
 とファイルのハッシュを照合し、対応する `crates/geom`・`crates/kernel` のソースおよび
 下表の vendor ディレクトリが一致することを確認しました。

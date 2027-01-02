@@ -1,4 +1,4 @@
-//! Melt 3D style widgets and small painters shared by the canvas and the panels.
+//! Blood style widgets and small painters shared by the canvas and the panels.
 use crate::theme;
 use eframe::egui::{
     self, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Response, Sense, Shape, Stroke,

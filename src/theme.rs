@@ -15,7 +15,7 @@ pub const LINE: Color32 = Color32::from_rgb(124, 134, 156);
 pub const CANVAS: Color32 = Color32::from_rgb(238, 241, 247);
 pub const ERROR: Color32 = Color32::from_rgb(159, 52, 49);
 
-/// Visual themes. `Melt` (the Melt 3D look) is the default; the older dark and light
+/// Visual themes. `Melt` (the Blood look) is the default; the older dark and light
 /// themes stay selectable in the 表示 menu and are kept in the settings file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -125,7 +125,7 @@ const fn c(r: u8, g: u8, b: u8) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
-// Melt 3D tokens.
+// Blood tokens.
 pub const MELT_PANEL_DARK: Color32 = c(16, 19, 25);
 pub const MELT_PANEL: Color32 = c(23, 27, 35);
 pub const MELT_CARD: Color32 = c(33, 39, 50);
@@ -486,7 +486,7 @@ fn apply_accessible_dark(ctx: &egui::Context) {
     ctx.set_style(style);
 }
 
-/// The Melt 3D look: flat graphite surfaces, one blue accent, 1px edges, small radii.
+/// The Blood look: flat graphite surfaces, one blue accent, 1px edges, small radii.
 fn apply_melt(ctx: &egui::Context) {
     let mut style = (*ctx.style()).clone();
     let mut v = Visuals::dark();

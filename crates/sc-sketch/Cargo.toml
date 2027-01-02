@@ -1,5 +1,5 @@
 # Vendored from SolidCraft (MIT OR Apache-2.0, https://github.com/tangency-labs/solidcraft) via the
-# owner's melt3D fork, without text shaping and fonts. Changes: docs/SOLIDCRAFT_CHANGES.md.
+# owner's Blood fork, without text shaping and fonts. Changes: docs/SOLIDCRAFT_CHANGES.md.
 [package]
 name = "solidcraft-sketch"
 description = "SolidCraft sketches: points, curves, constraints, dimensions, the solver and profile detection, vendored into NODES"
