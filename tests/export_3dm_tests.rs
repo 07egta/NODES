@@ -137,8 +137,8 @@ fn box_brep() -> Arc<BrepValue> {
     Arc::new(BrepValue::new(body, &|| false).expect("B-rep"))
 }
 
-fn curved_brep() -> Arc<BrepValue> {
-    let body = solidcraft_kernel::cylinder(Vec3::ZERO, Vec3::Z, 5.0, 20.0).expect("cylinder");
+fn unsupported_curved_brep() -> Arc<BrepValue> {
+    let body = solidcraft_kernel::sphere(Vec3::ZERO, 5.0).expect("unsupported curved fixture");
     Arc::new(BrepValue::new(body, &|| false).expect("B-rep"))
 }
 
@@ -385,9 +385,9 @@ fn planar_brep_encoding_is_byte_identical_across_calls() {
 }
 
 #[test]
-fn mixed_mesh_and_planar_brep_report_both_counts_and_skip_a_curved_brep() {
+fn mixed_mesh_and_planar_brep_report_both_counts_and_skip_a_unsupported_curved_brep() {
     let (bytes, summary) =
-        encode_scene(&[cube()], &[box_brep(), curved_brep()]).expect("scene encodes");
+        encode_scene(&[cube()], &[box_brep(), unsupported_curved_brep()]).expect("scene encodes");
     assert_eq!(summary.meshes_written, 1);
     assert_eq!(summary.breps_written, 1);
     assert_eq!(summary.breps_skipped, 1);
@@ -706,7 +706,8 @@ fn the_planar_body_builder_rebuilds_the_exported_box() {
 fn a_refused_brep_leaves_no_partial_file() {
     let directory = TempDir::new();
     let path = directory.file("curved.3dm");
-    let error = write_scene(&path, &[], &[curved_brep()]).expect_err("curved B-rep is refused");
+    let error =
+        write_scene(&path, &[], &[unsupported_curved_brep()]).expect_err("curved B-rep is refused");
     assert!(error.contains("曲面"));
     assert!(!path.exists(), "a rejected B-rep must not create a file");
     let leftovers = fs::read_dir(&directory.0)

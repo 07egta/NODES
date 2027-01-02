@@ -601,7 +601,11 @@ fn singular_edge(lookup: &Lookup<'_>, edge: &Edge) -> bool {
 
 /// The exact curve record of one edge.
 ///
-/// A carrier range that is the curve's own domain uses the whole curve unchanged. A proper
+/// A carrier range that is the curve's own domain uses the whole curve unchanged, except a
+/// full-domain two-pole degree-1 polynomial line outside the exporter's canonical `[0,0,1,1]`
+/// record. A clamped such line is normalized to the exact analytic segment from `edge.start` to
+/// `edge.end` only when its poles match those vertices in either order; otherwise the original
+/// whole polynomial Spline is kept, so normalization never introduces a rejection. A proper
 /// subrange is only represented when that is exact: a straight degree-1 segment becomes the exact
 /// segment between the range's evaluated endpoints, and a circle or ellipse range becomes the
 /// corresponding arc. Every other trimmed curve is refused; the whole curve is never substituted.
@@ -629,6 +633,11 @@ fn portable_edge_curve(
             if range.is_some_and(|range| !whole_nurbs_domain(nurbs, range)) {
                 return trimmed_nurbs_edge(model, edge, nurbs, range.expect("checked"));
             }
+            if straight_whole_line_needs_normalizing(nurbs)
+                && let Some(line) = whole_line_following_vertices(model, edge, nurbs)
+            {
+                return Ok(line);
+            }
             nurbs_curve(nurbs)
         }
         SolvedCurveGeometry::Degenerate(_) => Err("長さのない退化した稜線は未対応です".into()),
@@ -637,6 +646,57 @@ fn portable_edge_curve(
             curve_kind(other)
         )),
     }
+}
+
+/// A clamped full-domain straight NURBS line in a domain other than the exporter's canonical
+/// `[0, 0, 1, 1]` record is a candidate for its exact analytic segment. The canonical two-pole
+/// record stays a polynomial `Spline` so writer-produced seams reimport unchanged.
+fn straight_whole_line_needs_normalizing(nurbs: &NurbsCurve) -> bool {
+    let canonical = [0.0_f64, 0.0, 1.0, 1.0];
+    let knots = nurbs.knots().as_slice();
+    nurbs.degree() == 1
+        && nurbs.pole_count() == 2
+        && !nurbs.periodic()
+        && nurbs.pole_rows().weights().is_none()
+        && clamped_domain(knots, nurbs.degree() as usize, nurbs.pole_count())
+        && knots != canonical.as_slice()
+}
+
+/// The exact analytic segment from `edge.start` to `edge.end` for a clamped, non-canonical
+/// full-domain polynomial line. Returns `None` unless the whole active domain is proven to be the
+/// non-degenerate straight segment between the two poles and those poles match the edge's vertices
+/// in either order; the caller then keeps the original Spline import unchanged.
+fn whole_line_following_vertices(
+    model: &Model,
+    edge: &Edge,
+    nurbs: &NurbsCurve,
+) -> Option<PortableCurve> {
+    let domain = cadmpeg_ir::eval::nurbs_curve_parameter_domain(nurbs)?.endpoints();
+    if !(domain[0].is_finite() && domain[1].is_finite() && domain[0] < domain[1]) {
+        return None;
+    }
+    let poles = nurbs.control_points();
+    let (Some(first), Some(last)) = (poles.first(), poles.get(1)) else {
+        return None;
+    };
+    let (first, last) = (point3(first.get())?, point3(last.get())?);
+    let (start, end) = (
+        vertex_position(model, &edge.start)?,
+        vertex_position(model, &edge.end)?,
+    );
+    // A tolerance match would silently move the original carrier to the vertices.
+    if first == last {
+        return None;
+    }
+    let forward = first == start && last == end;
+    let reversed = first == end && last == start;
+    if !forward && !reversed {
+        return None;
+    }
+    Some(PortableCurve::Line {
+        start: [start.x, start.y, start.z],
+        end: [end.x, end.y, end.z],
+    })
 }
 
 /// Whitespace-separated warning pieces stay Japanese-first and name the exact unsupported case.
@@ -686,7 +746,14 @@ fn trimmed_line(
         }
         let first = point3(first.get())?;
         let last = point3(last.get())?;
-        Some(first + (last - first) * t)
+        let point = if t == 0.0 {
+            first
+        } else if t == 1.0 {
+            last
+        } else {
+            first + (last - first) * t
+        };
+        (point.x.is_finite() && point.y.is_finite() && point.z.is_finite()).then_some(point)
     };
     let (Some(start), Some(end)) = (at(range[0]), at(range[1])) else {
         return Err("直線の NURBS 稜線の範囲を評価できません".into());
@@ -1493,6 +1560,188 @@ mod tests {
         assert!(reason.contains("曲線全体で代用しません"), "{reason}");
     }
 
+    fn bounded_line_edge(model: &Model) -> Option<(usize, cadmpeg_ir::ids::CurveId)> {
+        model.edges.iter().enumerate().find_map(|(index, edge)| {
+            let EdgeCarrier::Bounded(id, _) = &edge.carrier else {
+                return None;
+            };
+            let curve = model.curves.iter().find(|curve| curve.id == *id)?;
+            match curve.geometry.solved()? {
+                SolvedCurveGeometry::Nurbs(nurbs)
+                    if nurbs.degree() == 1 && nurbs.pole_count() == 2 =>
+                {
+                    Some((index, id.clone()))
+                }
+                _ => None,
+            }
+        })
+    }
+
+    /// A full-domain line whose parameter direction is reversed against its edge vertices still
+    /// becomes a Line oriented from `edge.start` to `edge.end`, never a Line pointing backwards.
+    #[test]
+    fn a_reversed_whole_line_is_oriented_from_edge_vertices() {
+        let bytes = include_bytes!("../../tests/fixtures/rhino/cylinder_r5_h20_a80.3dm");
+        let ir = decode_3dm_archive(bytes).expect("Rhino cylinder decodes");
+        let mut model = ir.model;
+        let (index, id) = bounded_line_edge(&model).expect("the cylinder has a straight seam");
+        let edge = model.edges[index].clone();
+        let expected_start = vertex_position(&model, &edge.start).expect("seam start");
+        let expected_end = vertex_position(&model, &edge.end).expect("seam end");
+        let (reversed_domain, reversed_start, reversed_end) = {
+            let curve = model
+                .curves
+                .iter_mut()
+                .find(|curve| curve.id == id)
+                .expect("seam curve");
+            let CurveGeometry::Solved(SolvedCurveGeometry::Nurbs(nurbs)) = &mut curve.geometry
+            else {
+                panic!("the seam is a NURBS curve");
+            };
+            assert_ne!(
+                nurbs.knots().as_slice(),
+                [0.0, 0.0, 1.0, 1.0].as_slice(),
+                "the Rhino seam uses its own non-canonical domain"
+            );
+            // The archive's upper vertex is slightly off the original seam pole. Construct
+            // an exact match here to exercise orientation independently of that discrepancy.
+            *nurbs = NurbsCurve::from_lanes(
+                1,
+                nurbs.knots().as_slice().to_vec(),
+                vec![
+                    Point3::new(expected_start.x, expected_start.y, expected_start.z),
+                    Point3::new(expected_end.x, expected_end.y, expected_end.z),
+                ],
+                None,
+                false,
+            )
+            .expect("a seam with poles exactly at the vertices");
+            nurbs.reverse_parameterization();
+            let domain = cadmpeg_ir::eval::nurbs_curve_parameter_domain(nurbs)
+                .expect("the reversed seam has a full domain")
+                .endpoints();
+            let poles = nurbs.control_points();
+            let pole = |index: usize| point3(poles[index].get()).expect("finite reversed pole");
+            (domain, pole(0), pole(1))
+        };
+        assert_eq!(
+            (reversed_start, reversed_end),
+            (expected_end, expected_start)
+        );
+        model.edges[index].carrier = EdgeCarrier::Bounded(
+            id,
+            ParameterInterval::new(reversed_domain).expect("reversed full domain"),
+        );
+        let brep = curved_brep(&model, &model.bodies[0]).expect("a reversed seam still maps");
+        let shell = &brep.shells[0];
+        let lines = shell
+            .edges
+            .iter()
+            .filter(|edge| matches!(&edge.curve, PortableCurve::Line { .. }))
+            .collect::<Vec<_>>();
+        let [line] = lines.as_slice() else {
+            panic!("one reversed seam normalizes to one Line");
+        };
+        let PortableCurve::Line { start, end } = &line.curve else {
+            unreachable!("just selected a Line");
+        };
+        assert_eq!(
+            *start,
+            [expected_start.x, expected_start.y, expected_start.z],
+            "line start follows edge.start"
+        );
+        assert_eq!(
+            *end,
+            [expected_end.x, expected_end.y, expected_end.z],
+            "line end follows edge.end"
+        );
+        assert_eq!(
+            (*start, *end),
+            (
+                shell.vertices[line.vertices[0] as usize],
+                shell.vertices[line.vertices[1] as usize],
+            ),
+            "line follows the edge vertex order"
+        );
+    }
+
+    /// The whole-line normalization must not introduce a rejection for a line whose vertices no
+    /// longer match its poles: the previous polynomial Spline import is kept unchanged.
+    #[test]
+    fn a_whole_line_with_vertices_off_its_poles_keeps_the_spline() {
+        for offset in [1.0e-3, 1.0e-10] {
+            assert_seam_poles_preserved(offset);
+        }
+    }
+
+    fn assert_seam_poles_preserved(offset: f64) {
+        let bytes = include_bytes!("../../tests/fixtures/rhino/cylinder_r5_h20_a80.3dm");
+        let ir = decode_3dm_archive(bytes).expect("Rhino cylinder decodes");
+        let mut model = ir.model;
+        let (index, id) = bounded_line_edge(&model).expect("the cylinder has a straight seam");
+        let edge = model.edges[index].clone();
+        let curve = model
+            .curves
+            .iter()
+            .find(|curve| curve.id == id)
+            .expect("seam curve");
+        let CurveGeometry::Solved(SolvedCurveGeometry::Nurbs(nurbs)) = &curve.geometry else {
+            panic!("the seam is a NURBS curve");
+        };
+        let knots = nurbs.knots().as_slice().to_vec();
+        let points = nurbs
+            .control_points()
+            .into_iter()
+            .map(|point| {
+                let point = point.get();
+                [point.x, point.y, point.z]
+            })
+            .collect::<Vec<_>>();
+        assert_ne!(
+            knots.as_slice(),
+            [0.0, 0.0, 1.0, 1.0].as_slice(),
+            "the Rhino seam uses its own non-canonical domain"
+        );
+        let point_id = model
+            .vertices
+            .iter()
+            .find(|vertex| vertex.id == edge.start)
+            .expect("seam start vertex")
+            .point
+            .clone();
+        let point = model
+            .points
+            .iter_mut()
+            .find(|point| point.id == point_id)
+            .expect("seam start point");
+        let position = point.position().get();
+        assert_ne!(position.x + offset, position.x);
+        point.set_position(finite_point([position.x + offset, position.y, position.z]));
+        let brep = curved_brep(&model, &model.bodies[0])
+            .expect("a mismatched vertex keeps the original Spline import");
+        let shell = &brep.shells[0];
+        assert!(
+            shell
+                .edges
+                .iter()
+                .all(|edge| !matches!(&edge.curve, PortableCurve::Line { .. })),
+            "a line whose vertices disagree with its poles is not normalized"
+        );
+        let spline = shell
+            .edges
+            .iter()
+            .find_map(|edge| match &edge.curve {
+                PortableCurve::Spline {
+                    knots: output_knots,
+                    points: output_points,
+                } => Some((output_knots, output_points)),
+                _ => None,
+            })
+            .expect("the original polynomial Spline seam is kept");
+        assert_eq!(spline.0.as_slice(), knots.as_slice(), "source knots stay");
+        assert_eq!(spline.1.as_slice(), points.as_slice(), "source poles stay");
+    }
+
     /// A proper subrange of a straight degree-1 NURBS is exact only when its evaluated endpoints
     /// are the edge's own vertices. A range that disagrees with the vertices is refused.
     #[test]
@@ -1584,6 +1833,50 @@ mod tests {
         assert_eq!(origin, [1.0, 2.0, 3.0]);
         assert_eq!(u_point, [2.0, 2.0, 3.0], "the reference axis is +x");
         assert_eq!(v_point, [1.0, 3.0, 3.0], "normal × reference is +y");
+    }
+
+    /// The exact endpoint branches still reject an overflowing intermediate evaluation
+    /// instead of letting a non-finite point pass the vertex tolerance check.
+    #[test]
+    fn trimmed_nurbs_line_rejects_overflowing_range_evaluation() {
+        use cadmpeg_ir::geometry::nurbs::NurbsPoles3;
+        use cadmpeg_ir::ids::{EdgeId, PointId, VertexId};
+
+        let mut ir = CadIr::empty();
+        let point_id = PointId::mint("nodes:test:point#0").expect("point id");
+        let vertex_id = VertexId::mint("nodes:test:vertex#0").expect("vertex id");
+        ir.model.points.push(Point::new(
+            point_id.clone(),
+            finite_point([0.0, 0.0, 0.0]),
+            None,
+        ));
+        ir.model.vertices.push(Vertex {
+            id: vertex_id.clone(),
+            point: point_id,
+            tolerance: None,
+        });
+        let line = NurbsCurve::new(
+            1,
+            vec![0.0, 0.0, 1.0, 1.0],
+            NurbsPoles3::Polynomial {
+                points: vec![
+                    finite_point([0.0, 0.0, 0.0]),
+                    finite_point([10.0, 0.0, 0.0]),
+                ],
+            },
+            false,
+        )
+        .expect("degree-1 line");
+        let edge = Edge {
+            id: EdgeId::mint("nodes:test:edge#0").expect("edge id"),
+            carrier: EdgeCarrier::Free,
+            start: vertex_id.clone(),
+            end: vertex_id,
+            tolerance: None,
+        };
+        let error = trimmed_line(&ir.model, &edge, &line, [0.0, 1.0e308])
+            .expect_err("an overflowing trimmed line must be refused");
+        assert!(error.contains("評価できません"), "{error}");
     }
 
     /// A closed sphere face (one seam used twice) is split at the opposite meridian into two
