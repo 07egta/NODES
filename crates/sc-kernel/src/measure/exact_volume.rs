@@ -99,18 +99,20 @@ fn refined_separated_xy(a: &Brep, b: &Brep, budget: &mut usize) -> Option<bool> 
             Some(())
         }
 
-        fn new(spans: &[Patch], [x, y]: [i8; 2]) -> Option<Self> {
-            fn signed(i: I, s: i8) -> Option<I> {
-                match s {
-                    -1 => I::new(-i.hi, -i.lo),
-                    0 => I::p(0.),
-                    1 => Some(i),
-                    _ => None,
-                }
+        fn new(spans: &[Patch], [x, y]: [f64; 2]) -> Option<Self> {
+            // The fixed 2e-8 endpoint allowance is expressed for direction
+            // components no larger than one. Reject larger candidates here so
+            // an accidental unnormalised direction cannot shrink that margin.
+            if !x.is_finite() || !y.is_finite() || x.abs() > 1. || y.abs() > 1. || (x == 0. && y == 0.) {
+                return None;
             }
+            // The direction is only a candidate; the strict support
+            // inequality below remains the sole acceptance test. Interval
+            // multiplication encloses the projection for any finite direction.
+            let (x, y) = (I::p(x)?, I::p(y)?);
             let mut support = Self { leaves: Vec::with_capacity(spans.len()), lower: f64::NEG_INFINITY };
             for &[a, b, c] in spans {
-                let project = |[u, v, w]: [I; 3]| Some([signed(u, x)?.add(signed(v, y)?)?, w]);
+                let project = |[u, v, w]: [I; 3]| Some([u.mul(x)?.add(v.mul(y)?)?, w]);
                 support.push([project(a)?, project(b)?, project(c)?], 0, f64::INFINITY)?;
             }
             Some(support)
@@ -138,17 +140,46 @@ fn refined_separated_xy(a: &Brep, b: &Brep, budget: &mut usize) -> Option<bool> 
         }
     }
 
-    let vertices = |body: &Brep, x: i8, y: i8| {
+    let vertices = |body: &Brep, x: f64, y: f64| {
         body.shells.first()?.vertices.iter().try_fold(f64::NEG_INFINITY, |upper, p| {
-            let u = I::p(f64::from(x))?.mul(I::p(p[0])?)?;
-            let v = I::p(f64::from(y))?.mul(I::p(p[1])?)?;
+            let u = I::p(x)?.mul(I::p(p[0])?)?;
+            let v = I::p(y)?.mul(I::p(p[1])?)?;
             Some(upper.max(u.add(v)?.hi))
         })
     };
+    // The two cap seams give each axial prism four vertices; their XY mean is
+    // the cap centre for the symmetric case. This average is only a direction
+    // proposal, not a centre certificate and never an acceptance criterion.
+    // Dividing by the largest component keeps both components inside the
+    // constructor's absolute-value <= 1 precondition for the fixed 2e-8
+    // endpoint allowance. The strict interval support test still decides
+    // acceptance, so a bad candidate can only return an inconclusive fallback.
+    let center = |body: &Brep| -> Option<[f64; 2]> {
+        let shell = body.shells.first()?;
+        if shell.vertices.is_empty() {
+            return None;
+        }
+        let mut x = 0.;
+        let mut y = 0.;
+        for point in &shell.vertices {
+            x += point[0];
+            y += point[1];
+        }
+        let center = [x / shell.vertices.len() as f64, y / shell.vertices.len() as f64];
+        center.into_iter().all(f64::is_finite).then_some(center)
+    };
     let (a_body, b_body) = (a, b);
+    let mut directions = vec![[1., 0.], [-1., 0.], [0., 1.], [0., -1.], [1., 1.], [-1., -1.], [1., -1.], [-1., 1.]];
+    if let (Some(a_center), Some(b_center)) = (center(a_body), center(b_body)) {
+        let difference = [b_center[0] - a_center[0], b_center[1] - a_center[1]];
+        let scale = difference[0].abs().max(difference[1].abs());
+        if scale.is_finite() && scale > 0. {
+            directions.push([difference[0] / scale, difference[1] / scale]);
+        }
+    }
     let a = span_set(a_body)?;
     let b = span_set(b_body)?;
-    for [x, y] in [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, -1], [1, -1], [-1, 1]] {
+    for [x, y] in directions {
         let (mut a, mut b) = (Support::new(&a, [x, y])?, Support::new(&b, [-x, -y])?);
         let (a_vertices, b_vertices) = (vertices(a_body, x, y)?, vertices(b_body, -x, -y)?);
         for step in 0..=64 {
@@ -917,26 +948,45 @@ mod refined_asymmetric_cases {
     use super::*;
     use solidcraft_geom::Vec3;
 
-    fn cylinder(x: f64, y: f64, r: f64, h: f64) -> Brep {
-        let body = crate::cylinder(Vec3::new(x, y, 0.), Vec3::Z, r, h).unwrap();
+    fn cylinder([x, y, z]: [f64; 3], r: f64, h: f64) -> Brep {
+        let body = crate::cylinder(Vec3::new(x, y, z), Vec3::Z, r, h).unwrap();
         let (raw, tolerance) = body.inspection_topology().unwrap();
         assert!(tolerance.is_none());
         raw.validate().unwrap();
-        assert!(volume(&raw).is_some(), "single cap ({x}, {y})");
+        assert!(volume(&raw).is_some(), "single cap ({x}, {y}, {z})");
         raw
     }
 
     #[test]
-    fn proves_near_separation_but_refuses_tangent_overlap_and_exhaustion() {
+    fn proves_near_separation_but_refuses_tangent_and_overlap() {
         let d = 2f64.powi(-12);
+        let mut cases = vec![[8. + d, 0., 1.], [8., 0., 0.], [8. - d, 0., 0.], [5.7, 5.7, 1.]];
+        for degrees in [22.5_f64, 11.25] {
+            let angle = degrees.to_radians();
+            for (radius, good) in [(8.1, 1.), (8., 0.), (8. - d, 0.)] {
+                cases.push([radius * angle.cos(), radius * angle.sin(), good]);
+            }
+        }
         for [x, y] in [[0., 0.], [512., -512.], [65536., -65536.]] {
-            let a = cylinder(x, y, 5., 10.);
-            for [dx, dy, good] in [[8. + d, 0., 1.], [8., 0., 0.], [8. - d, 0., 0.], [5.7, 5.7, 1.]] {
-                let b = cylinder(x + dx, y + dy, 3., 4.);
+            let a = cylinder([x, y, 0.], 5., 10.);
+            for &[dx, dy, good] in &cases {
+                let b = cylinder([x + dx, y + dy, 0.], 3., 4.);
                 for (a, b) in [(&a, &b), (&b, &a)] {
                     let (ab, bb) = (convex_edge_box(&a.shells[0]).unwrap(), convex_edge_box(&b.shells[0]).unwrap());
                     assert!(!ab.iter().zip(bb).any(|(u, v)| u.hi < v.lo || v.hi < u.lo));
-                    assert_ne!(refined_separated_xy(a, b, &mut 0), Some(true));
+                    let mut budget = 1024;
+                    let direct = refined_separated_xy(a, b, &mut budget);
+                    if good == 1. {
+                        // A direct, nonzero-budget proof must actually return
+                        // the positive result, not merely let the compound
+                        // fallback succeed.
+                        assert_eq!(direct, Some(true), "direct proof refused ({x},{y}) + ({dx},{dy})");
+                    } else {
+                        // Some(false) is no separation; None is an inconclusive
+                        // early failure. Neither may be promoted to the
+                        // positive proof.
+                        assert_ne!(direct, Some(true), "direct proof fabricated ({x},{y}) + ({dx},{dy})");
+                    }
                     let box_pair = Brep { version: a.version, shells: vec![a.shells[0].clone(), b.shells[0].clone()] };
                     let r = certified_compound_interval(box_pair);
                     if good == 1. {
@@ -945,6 +995,55 @@ mod refined_asymmetric_cases {
                     } else {
                         assert!(r.is_none(), "added tangent/overlap at ({x},{y}) + ({dx},{dy})");
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn exact_shared_cap_vertex_refuses_separation_in_both_orders() {
+        let origin = 65_568.;
+        let height = 4.;
+        let radius = 4.;
+        let a = cylinder([origin, origin, 0.], radius, height);
+        let contact = *a.shells[0].vertices.iter().find(|p| p[2] == height).unwrap();
+        let [x, y, z] = contact;
+
+        // Place B's base in A's top plane, reflecting its XY centre about A's
+        // carried seam vertex. The XY coordinates stay on the same binary64
+        // grid, so the opposite seam vertex rounds back to the same point.
+        let b = cylinder([x + (x - origin), y + (y - origin), z], radius, height);
+        assert!(b.shells[0].vertices.contains(&contact), "expected an exact common vertex");
+
+        for (a, b) in [(&a, &b), (&b, &a)] {
+            let mut budget = 1024;
+            assert_ne!(refined_separated_xy(a, b, &mut budget), Some(true), "certified separation despite an exact common vertex");
+        }
+    }
+
+    #[test]
+    fn zero_initial_budget_refuses_near_disjoint_pairs() {
+        let d = 2f64.powi(-12);
+        let mut gaps = vec![[8. + d, 0.], [5.7, 5.7]];
+        for degrees in [22.5_f64, 11.25] {
+            let angle = degrees.to_radians();
+            gaps.push([8.1 * angle.cos(), 8.1 * angle.sin()]);
+        }
+        for [x, y] in [[0., 0.], [512., -512.], [65536., -65536.]] {
+            let a = cylinder([x, y, 0.], 5., 10.);
+            for &[dx, dy] in &gaps {
+                let b = cylinder([x + dx, y + dy, 0.], 3., 4.);
+                for (a, b) in [(&a, &b), (&b, &a)] {
+                    // The budget starts at zero, so no refinement split can run.
+                    // Even though these pairs are genuinely separated, the
+                    // unrefined candidate must not be promoted to Some(true).
+                    // This covers only the initial zero-budget refusal; it does
+                    // not exercise budget consumption or exhaustion after a
+                    // split. Keep this negative separate from tangent/overlap.
+                    let mut budget = 0;
+                    let direct = refined_separated_xy(a, b, &mut budget);
+                    assert_ne!(direct, Some(true), "initial zero budget fabricated separation ({x},{y}) + ({dx},{dy})");
+                    assert_eq!(budget, 0, "initial zero budget was consumed ({x},{y}) + ({dx},{dy})");
                 }
             }
         }
