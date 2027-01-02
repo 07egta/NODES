@@ -1644,8 +1644,9 @@ impl StepReading {
     fn finish_document(mut self) -> Result<(StepImport, Option<Vec<StepOccurrenceSourceNode>>)> {
         while self.step() {}
         let rd = &mut self.rd;
-        // Cancelled: what was read so far is dropped here, not cached.
-        if rd.cancelled || rd.watch.as_ref().is_some_and(|w| w.cancelled()) {
+        // Cancelled (by the Watch or the thread's cancellable scope): what was read so far is
+        // dropped here, not returned or cached.
+        if rd.cancelled || rd.watch.as_ref().is_some_and(|w| w.cancelled()) || crate::watch::is_cancelled() {
             return Err(crate::watch::cancelled_error("STEP import"));
         }
         let mut tree = std::mem::take(&mut self.tree);

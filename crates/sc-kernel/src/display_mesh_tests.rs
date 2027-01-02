@@ -415,3 +415,47 @@ fn outline_bounds_hold_the_display_mesh() {
         assert!(outline.diagonal() <= mesh.diagonal() * 1.5, "and is not much larger");
     }
 }
+
+#[test]
+fn cancelled_angular_display_mesh_rejects_cached_and_fallback_success() {
+    use std::sync::Arc;
+
+    let original = crate::torus(Vec3::ZERO, 6.0, 2.0).unwrap();
+    let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
+    let share = crate::DisplayShare::new(original.clone());
+    let copy = original.clone().with_display_share(&share, identity);
+    let (tol, angle) = (display_tol(&copy), DISPLAY_ANGLE);
+    let expected = copy.reference_display_mesh_angular(tol, angle).unwrap();
+    assert!(share.0.mesh.get().is_some());
+
+    // A cached display must not turn cancellation into a successful fallback result.
+    for result in [
+        crate::watch::cancellable(Arc::new(|| true), || copy.display_mesh_angular(tol, angle)),
+        crate::watch::cancellable(Arc::new(|| true), || copy.reference_display_mesh_angular(tol, angle)),
+    ] {
+        assert!(matches!(&result, Err(crate::KernelError::Failed(message)) if message.as_str() == "tessellation cancelled"), "{result:?}");
+    }
+    let after = copy.reference_display_mesh_angular(tol, angle).unwrap();
+    assert_eq!(after.triangles, expected.triangles);
+    assert_eq!(after.positions, expected.positions);
+
+    let fresh_share = crate::DisplayShare::new(original.clone());
+    let fresh = original.clone().with_display_share(&fresh_share, identity);
+    // A request cancelled before it starts must not begin or populate the shared mesh.
+    for result in [
+        crate::watch::cancellable(Arc::new(|| true), || fresh.display_mesh_angular(tol, angle)),
+        crate::watch::cancellable(Arc::new(|| true), || fresh.reference_display_mesh_angular(tol, angle)),
+    ] {
+        assert!(matches!(&result, Err(crate::KernelError::Failed(message)) if message.as_str() == "tessellation cancelled"), "{result:?}");
+    }
+    assert!(fresh_share.0.mesh.get().is_none(), "cancelled requests must not start the shared mesh");
+
+    // Cancellation arriving as the shared mesh completes rejects the result and keeps the full mesh.
+    let shared = fresh_share.0.clone();
+    let result = crate::watch::cancellable(Arc::new(move || shared.mesh.get().is_some()), || fresh.reference_display_mesh_angular(tol, angle));
+    assert!(matches!(&result, Err(crate::KernelError::Failed(message)) if message.as_str() == "tessellation cancelled"), "{result:?}");
+    assert!(fresh_share.0.mesh.get().is_some(), "the completed shared mesh stays cached");
+    let after = fresh.reference_display_mesh_angular(tol, angle).unwrap();
+    assert_eq!(after.triangles, expected.triangles);
+    assert_eq!(after.positions, expected.positions);
+}

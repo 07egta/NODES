@@ -1776,6 +1776,39 @@ fn watched_import_reports_progress_and_stops_on_cancel_without_caching() {
 }
 
 #[test]
+fn cancellable_scope_rejects_finish_after_partial_conversion_without_caching() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let text = boxes_step(2, "cancellable finish");
+    let stop = Arc::new(AtomicBool::new(false));
+    let check = stop.clone();
+    let result = crate::watch::cancellable(Arc::new(move || check.load(Ordering::Relaxed)), || {
+        let mut reading = StepReading::with_workers(&text, 1).unwrap();
+        assert!(reading.step());
+        assert_eq!(reading.progress(), (1, 2));
+        stop.store(true, Ordering::Relaxed);
+        reading.finish()
+    });
+    assert!(matches!(&result, Err(KernelError::Failed(message)) if message.as_str() == "STEP import cancelled"), "{result:?}");
+
+    let text = boxes_step(2, "cancellable shared finish");
+    let stop = Arc::new(AtomicBool::new(false));
+    let check = stop.clone();
+    let result = crate::watch::cancellable(Arc::new(move || check.load(Ordering::Relaxed)), || {
+        let mut reading = StepReading::with_workers(&text, 1).unwrap();
+        assert!(reading.step());
+        assert_eq!(reading.progress(), (1, 2));
+        stop.store(true, Ordering::Relaxed);
+        reading.finish_shared()
+    });
+    assert!(matches!(&result, Err(KernelError::Failed(message)) if message.as_str() == "STEP import cancelled"), "{result:?}");
+    // `finish_shared` must not have remembered the half-converted import.
+    let full = step_import_shared(&text).unwrap();
+    assert_eq!(full.bodies.len(), 2);
+}
+
+#[test]
 fn large_imports_are_freed_with_their_last_user() {
     let text = boxes_step(400, "large shared import");
     assert!(text.len() > KEEP_SMALL_BYTES, "{} bytes", text.len());

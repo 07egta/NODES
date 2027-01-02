@@ -282,7 +282,10 @@ pub fn guarded() -> bool {
 /// Run third-party kernel code, converting a panic into an error.
 ///
 /// Once the work is cancelled ([`watch::cancellable`]) a guarded step does not start: it fails
-/// at once, so the steps after a cancellation cost nothing (their results are thrown away).
+/// at once, so the steps after a cancellation cost nothing. A step that already started and
+/// returns success after the cancellation is also reported as cancelled, never as a completed
+/// result; a genuine error it returned is kept. Work that a shared cache must complete (built
+/// without the thread's cancellation, see `watch::uncancellable`) still succeeds.
 pub fn guard<T>(what: &str, f: impl FnOnce() -> Result<T>) -> Result<T> {
     if watch::is_cancelled() {
         return Err(watch::cancelled_error(what));
@@ -298,6 +301,7 @@ pub fn guard<T>(what: &str, f: impl FnOnce() -> Result<T>) -> Result<T> {
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
     drop(depth);
     match r {
+        Ok(Ok(_)) if watch::is_cancelled() => Err(watch::cancelled_error(what)),
         Ok(r) => r,
         Err(p) => {
             let msg = p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_default();
